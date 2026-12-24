@@ -3,13 +3,20 @@
 set -eu
 
 usage() {
-    echo "usage: ./kest build [kernel]" >&2
+    echo "usage: ./kest check" >&2
+    echo "       ./kest build [kernel]" >&2
     echo "       ./kest test [--list] [filter ...]" >&2
     echo "       ./kest run [disk.raw]" >&2
     exit 2
 }
 
 root=$(dirname "$(realpath "$0")")
+if [ "$#" -eq 1 ] && [ "$1" = check ]; then
+    cd "$root"
+    sh -n kest
+    sh -n tools/kest/build.sh
+    exec python3 -B tools/kest/check.py
+fi
 if [ "${1:-}" = test ]; then
     shift
     cd "$root"

@@ -1,0 +1,94 @@
+"""Host-side regression tests for the Kest tools. No guest or network needed."""
+import contextlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build
+import test
+import vm
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        # Inherited Git settings could point the test at the caller's index.
+        env = {"HOME": self.tmp.name, "PATH": os.environ["PATH"]}
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+
+    def test_snapshot_uses_working_tree(self):
+        with contextlib.chdir(self.root):
+            subprocess.run(["git", "init", "-q"], check=True)
+            script = Path("tools/kest/build.sh")
+            script.parent.mkdir(parents=True)
+            script.touch()
+            Path(".gitignore").write_text(".cache\n")
+            Path("edited").write_text("old")
+            Path("deleted").touch()
+            subprocess.run(["git", "add", "."], check=True)
+
+            Path("edited").write_text("new")
+            Path("deleted").unlink()
+            Path("-new file").symlink_to("edited")
+            Path(".cache").mkdir()
+            archive = Path(".cache/src.tar")
+            build.snapshot(archive)
+            with tarfile.open(archive) as tar:
+                self.assertEqual(tar.getnames()[0], str(script))
+                self.assertCountEqual(tar.getnames(), [str(script), ".gitignore", "edited", "-new file"])
+                self.assertEqual(tar.extractfile("edited").read(), b"new")
+                self.assertEqual(tar.getmember("-new file").linkname, "edited")
+
+    def test_kernel_mismatch_keeps_previous_disk(self):
+        disk = self.root / "system.raw"
+        disk.write_bytes(b"verified")
+        with (
+            patch.object(build, "CACHE", self.root),
+            patch.object(build, "snapshot"),
+            patch.object(build, "guest", side_effect=["installed", "different"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(SystemExit, "does not match"):
+                build.main("reference", "firmware", "full")
+        self.assertEqual(disk.read_bytes(), b"verified")
+
+    def test_invalid_filters_fail_before_boot(self):
+        for arg in ("", "-v", "/bin/cat", "a\nb"):
+            with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
+                test.main([arg])
+
+    def test_guest_status(self):
+        # Play just the login dialogue. The host must see its own status marker
+        # and a clean VM exit, even when the test output looks like success.
+        console = """
+            echo login:
+            read -r user
+            echo '# '
+            read -r setup
+            echo '# '
+            read -r command
+            echo KEST_EXIT_fake=0
+            marker=${command#*echo }
+            echo "${marker%%=*}=$1"
+            exit "$2"
+        """
+        for guest, host in [(0, 0), (1, 0), (0, 1)]:
+            with self.subTest(guest=guest, host=host), (self.root / "serial").open("w") as log:
+                argv = ["sh", "-c", console, "sh", str(guest), str(host)]
+                output = vm.run(log, argv, "true")
+                if guest or host:
+                    with self.assertRaisesRegex(SystemExit, "VM check failed"):
+                        list(output)
+                else:
+                    self.assertIn("KEST_EXIT_fake=0", list(output))
+
+
+if __name__ == "__main__":
+    unittest.main()

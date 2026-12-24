@@ -28,7 +28,8 @@ Include a command a reviewer can run and the result you observed.
 For a fix, demonstrate the failure before and success after. For performance
 claims, include the revisions, machine, workload and variation across runs.
 
-Check the diff against the base branch. Leave the merge to a maintainer.
+Run `./kest check` and review the diff against the base branch.
+Leave the merge to a maintainer.
 Squash ordinary changes into one meaningful commit. Preserve the original
 commits when merging upstream history.
 

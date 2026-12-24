@@ -3,6 +3,18 @@
 Kest is a general-purpose operating system starting from FreeBSD.
 Read the [engineering principles](PRINCIPLES.md) before your first change.
 
+## Check the development tools
+
+```sh
+./kest check
+```
+
+This is the fast pull request check. It exercises the build and test tools
+on the host with temporary files and a simulated serial console. It needs
+Git, GNU tar, Python 3.11+ and pexpect. It runs offline without KVM, an OS
+image or a build cache. For OS changes, also build and run the relevant
+guest tests below.
+
 ## Boot the reference system
 
 Use an amd64 Linux host with access to `/dev/kvm`. Install QEMU, x86_64 OVMF,
