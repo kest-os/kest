@@ -34,16 +34,16 @@ jobs:
           df -h .
           test "$(df -BG --output=avail . | tail -1 | tr -d ' G')" -ge 30
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends acl qemu-system-x86 ovmf
-          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo usermod -aG kvm "$USER"
           python3 -m pip install pexpect
       - name: Build, boot and test the checked-out revision
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           test ! -e .cache/kest
-          ./kest build
-          ./kest test
+          # Use the device group for every VM, even if /dev/kvm is recreated.
+          sg kvm -c './kest build && ./kest test'
       - name: Show the last guest output
         if: failure() && hashFiles('.cache/kest/*.log') != ''
         run: tail -n 100 .cache/kest/*.log
