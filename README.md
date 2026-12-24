@@ -65,6 +65,27 @@ copy of the last verified disk. It runs the same boot and hash checks before
 replacing the disk. Use `./kest build` for changes that also require a new
 toolchain, userland or EFI loader.
 
+## Run focused tests
+
+`./kest test` boots the last verified `.cache/kest/system.raw` with disposable
+writes. It runs FreeBSD’s Kyua tests installed on that disk. Rebuild first
+to test local edits. Changes to test programs require a full `./kest build`.
+
+```sh
+./kest test
+./kest test --list sys/kern/pipe
+./kest test sys/kern/pipe/pipe_kqueue_test:pipe_kqueue__closed_write_end
+./kest test bin/cat sys/kern/pipe/pipe_ino_test
+```
+
+Without filters, Kest selects `bin/cat` and `sys/kern/pipe/pipe_kqueue_test`.
+Use `--list` to see the selected cases. Each filter names a directory,
+program or `program:case` relative to `/usr/tests`.
+
+A failed or broken test, an unmatched filter or a VM error returns a nonzero
+exit status. Kyua reports skips separately. The terminal shows failures and
+their output. The latest serial session is in `.cache/kest/test.log`.
+
 ## Source baseline
 
 The Kest branch starts at [FreeBSD releng/15.2, commit `188a89823921`](https://github.com/freebsd/freebsd-src/commit/188a89823921121b43c933fdee8060a1775d8dab)

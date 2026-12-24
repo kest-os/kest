@@ -1,14 +1,21 @@
 #!/bin/sh
-# Build and boot Kest on amd64 Linux.
+# Build, boot and test Kest on amd64 Linux.
 set -eu
 
 usage() {
     echo "usage: ./kest build [kernel]" >&2
+    echo "       ./kest test [--list] [filter ...]" >&2
     echo "       ./kest run [disk.raw]" >&2
     exit 2
 }
 
 root=$(dirname "$(realpath "$0")")
+if [ "${1:-}" = test ]; then
+    shift
+    cd "$root"
+    exec python3 -Bu tools/kest/test.py "$@"
+fi
+
 case "$#:${1:-}" in
 1:run|2:run|1:build) ;;
 2:build)
@@ -66,6 +73,6 @@ fi
 if [ "$1" = build ]; then
     image=$PWD/$image
     cd "$root"
-    exec python3 -u tools/kest/build.py "$image" "$firmware" "${2:-full}"
+    exec python3 -Bu tools/kest/build.py "$image" "$firmware" "${2:-full}"
 fi
 boot_vm "$image" qcow2

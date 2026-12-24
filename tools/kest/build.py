@@ -7,12 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-try:
-    import pexpect
-except ImportError:
-    sys.exit("Install the Python pexpect package to run ./kest build")
-
-CACHE = Path(".cache/kest")
+from vm import CACHE, run
 
 
 def snapshot(archive):
@@ -31,32 +26,14 @@ def snapshot(archive):
 def guest(log, argv, command):
     """Run one serial session and return the kernel digest printed by sha256."""
     digest = None
-    success = False
-    with pexpect.spawn(argv[0], argv[1:], timeout=120,
-                       encoding="utf-8", codec_errors="replace") as vm:
-        vm.logfile_read = log
-        if vm.expect(["Autoboot in", "login:"]) == 0:
-            vm.send("\r")
-            vm.expect("login:")
-        vm.send("root\r")
-        vm.expect("# ")
-        vm.send("set +o emacs; stty -echo\r")
-        vm.expect("# ")
-        vm.send(command + "; echo KEST_EXIT=$?; poweroff\r")
-        vm.timeout = 3600
-        for raw in vm:
-            line = raw.strip()
-            if line.startswith("KEST_EXIT="):
-                success = line == "KEST_EXIT=0"
-                vm.expect(pexpect.EOF, timeout=120)
-                break
-            if re.fullmatch("[0-9a-f]{64}", line):
-                digest = line
-                print(f"Kernel SHA-256 {digest}")
-            else:
-                print(line)
-    if not success or vm.exitstatus != 0 or not digest:
-        sys.exit("VM check failed. See .cache/kest/build.log")
+    for line in run(log, argv, command):
+        if re.fullmatch("[0-9a-f]{64}", line):
+            digest = line
+            print(f"Kernel SHA-256 {digest}")
+        else:
+            print(line)
+    if not digest:
+        sys.exit(f"Missing kernel digest. See {log.name}")
     return digest
 
 
@@ -127,7 +104,5 @@ def main(image, firmware, target):
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except (pexpect.EOF, pexpect.TIMEOUT):
-        sys.exit("Lost the VM console. See .cache/kest/build.log")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
