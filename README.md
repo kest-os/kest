@@ -26,19 +26,19 @@ copy, remove `FreeBSD-15.2-RELEASE-amd64-ufs.qcow2` from the cache and run
 
 ## Build and boot the working tree
 
-Use the same Linux host with Git, GNU tar, Python 3 and its `pexpect` package.
-Allow about 30 GiB of free space for a first build on a filesystem that
-supports sparse files.
+Use the same Linux host with Git, GNU tar, GNU coreutils, Python 3 and its
+`pexpect` package. Allow about 30 GiB of free space for a first build on a
+filesystem that supports sparse files.
 
 ```sh
 ./kest build && ./kest run .cache/kest/system.raw
 ```
 
 The builder boots a disposable copy of the reference image without networking.
-It reads tracked files and non-ignored new files from the checkout, including
-uncommitted edits. FreeBSD builds userland and the GENERIC kernel and installs
-both on a fresh disk. Kest boots that disk alone, verifies the UFS root
-and compares the kernel hash against the one recorded at install time.
+It extracts a fresh source tree into `tmpfs` inside the VM, including local
+edits and non-ignored new files. FreeBSD builds userland and the GENERIC
+kernel and installs both on a fresh disk. Kest boots that disk alone, verifies
+the UFS root and compares the kernel hash with the one recorded at install time.
 Only a successful build and boot replace `.cache/kest/system.raw`.
 Find both serial sessions in `.cache/kest/build.log`.
 
@@ -51,6 +51,19 @@ Run `./kest build` again after edits. FreeBSD reuses objects in
 builder is stopped for a clean build. To boot another amd64 UEFI raw disk
 with a serial console, pass its path to `./kest run`. Guest writes are
 discarded on exit.
+
+### Rebuild just the kernel
+
+After a successful `./kest build`, use this command for kernel and module edits.
+
+```sh
+./kest build kernel
+```
+
+Kest runs `buildkernel` with the cached toolchain, then `installkernel` on a
+copy of the last verified disk. It runs the same boot and hash checks before
+replacing the disk. Use `./kest build` for changes that also require a new
+toolchain, userland or EFI loader.
 
 ## Source baseline
 

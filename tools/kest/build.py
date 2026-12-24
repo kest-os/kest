@@ -60,19 +60,27 @@ def guest(log, argv, command):
     return digest
 
 
-def build(image, firmware, jobs, tmp, log):
+def blank_disk(path, gib):
+    with path.open("xb") as disk:
+        disk.truncate(gib << 30)
+
+
+def build(image, firmware, target, jobs, tmp, log):
+    work = CACHE / "work.raw"
+    disk = tmp / "system.raw"
+    if target == "kernel":
+        mode = "kernel"
+        subprocess.run(["cp", "--reflink=auto", CACHE / "system.raw", disk], check=True)
+    else:
+        if not work.exists():
+            blank_disk(work, 64)
+        # An interrupted first boot may have left the sparse disk unwritten.
+        mode = "new" if work.stat().st_blocks == 0 else "reuse"
+        blank_disk(disk, 12)
+    blank_disk(tmp / "swap.raw", 12)
+
     print("Archiving working tree")
     snapshot(tmp / "src.tar")
-    work = CACHE / "work.raw"
-    if not work.exists():
-        with work.open("xb") as disk:
-            disk.truncate(64 << 30)
-    # An interrupted first boot may have left the sparse disk unwritten.
-    mode = "new" if work.stat().st_blocks == 0 else "reuse"
-    for name in ("system.raw", "swap.raw"):
-        with (tmp / name).open("xb") as disk:
-            disk.truncate(12 << 30)
-
     print(f"Building with {jobs} CPUs and {jobs + 2} GiB of RAM")
     builder = [
         "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", str(jobs),
@@ -82,14 +90,13 @@ def build(image, firmware, jobs, tmp, log):
         "-drive", f"file=file:{image.replace(',', ',,')},format=qcow2,if=virtio,snapshot=on",
         "-drive", f"file={tmp}/src.tar,format=raw,if=virtio,readonly=on",
         "-drive", f"file={work},format=raw,if=virtio,cache=none",
-        "-drive", f"file={tmp}/system.raw,format=raw,if=virtio,cache=none",
+        "-drive", f"file={disk},format=raw,if=virtio,cache=none",
         "-drive", f"file={tmp}/swap.raw,format=raw,if=virtio,cache=none",
     ]
     installed = guest(log, builder,
                       "cd /tmp && tar -xqf /dev/vtbd1 tools/kest/build.sh && "
                       f"sh tools/kest/build.sh {mode}")
     print("Booting the new disk")
-    disk = tmp / "system.raw"
     booted = guest(log, ["./kest", "run", str(disk)],
                    "uname -a && mount | grep -F '/dev/gpt/kestroot on / (ufs,' "
                    "&& sha256 -q /boot/kernel/kernel")
@@ -99,7 +106,7 @@ def build(image, firmware, jobs, tmp, log):
     print("Boot with ./kest run .cache/kest/system.raw")
 
 
-def main(image, firmware):
+def main(image, firmware, target):
     # Budget one GiB per job, two more for FreeBSD and four for the host.
     ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 30
     default = min(16, os.cpu_count() or 1, max(1, ram - 6))
@@ -114,7 +121,7 @@ def main(image, firmware):
         except BlockingIOError:
             sys.exit("A build is already running in this checkout")
         with TemporaryDirectory(dir=CACHE) as tmp, (CACHE / "build.log").open("w") as log:
-            build(image, firmware, int(jobs), CACHE / Path(tmp).name, log)
+            build(image, firmware, target, int(jobs), CACHE / Path(tmp).name, log)
 
 
 if __name__ == "__main__":

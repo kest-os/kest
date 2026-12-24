@@ -2,13 +2,25 @@
 # Build and boot Kest on amd64 Linux.
 set -eu
 
-case "${1:-}:$#" in
-run:1|run:2|build:1) ;;
-*)
-    echo "usage: ./kest build" >&2
-    echo "usage: ./kest run [disk.raw]" >&2
+usage() {
+    echo "usage: ./kest build [kernel]" >&2
+    echo "       ./kest run [disk.raw]" >&2
     exit 2
+}
+
+root=$(dirname "$(realpath "$0")")
+case "$#:${1:-}" in
+1:run|2:run|1:build) ;;
+2:build)
+    [ "$2" = kernel ] || usage
+    for disk in work.raw system.raw; do
+        if [ ! -s "$root/.cache/kest/$disk" ]; then
+            echo "Missing $disk. Run ./kest build first." >&2
+            exit 1
+        fi
+    done
     ;;
+*) usage ;;
 esac
 
 firmware=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
@@ -25,7 +37,7 @@ boot_vm() {
         -nic none -no-reboot -drive "file=file:$disk,format=$2,if=virtio,snapshot=on"
 }
 
-if [ "$#" -eq 2 ]; then
+if [ "$1" = run ] && [ "$#" -eq 2 ]; then
     if [ ! -f "$2" ] || [ ! -r "$2" ]; then
         echo "Cannot read disk image: $2" >&2
         exit 1
@@ -36,7 +48,6 @@ fi
 image=FreeBSD-15.2-RELEASE-amd64-ufs.qcow2
 url=https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest
 sha256=0f2a348a891b60fd9c3c48589b7f0a142e056104739eea1ff92a1a90642a978d
-root=$(dirname "$(realpath "$0")")
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/kest
 mkdir -p "$cache"
 cd "$cache"
@@ -55,6 +66,6 @@ fi
 if [ "$1" = build ]; then
     image=$PWD/$image
     cd "$root"
-    exec python3 -u tools/kest/build.py "$image" "$firmware"
+    exec python3 -u tools/kest/build.py "$image" "$firmware" "${2:-full}"
 fi
 boot_vm "$image" qcow2

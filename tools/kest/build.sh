@@ -14,9 +14,9 @@ fi
 mkdir /work
 mount -o noatime /dev/vtbd2 /work
 cd /work
-rm -rf src
-mkdir src
-mkdir -p obj
+# Keep objects across builds, but give every snapshot an empty source tree.
+mkdir -p src obj
+mount -t tmpfs tmpfs /work/src
 tar -C src -xf /dev/vtbd1
 cd src
 export MAKEOBJDIRPREFIX=/work/obj
@@ -37,26 +37,33 @@ build() {
 }
 
 jobs=$(sysctl -n hw.ncpu)
-build -j"$jobs" buildworld
+if [ "$1" != kernel ]; then
+    build -j"$jobs" buildworld
+fi
 build -j"$jobs" buildkernel KERNCONF=GENERIC
 
-gpart create -s gpt vtbd3
-gpart add -a 1m -s 64m -t efi vtbd3
-gpart add -a 1m -t freebsd-ufs -l kestroot vtbd3
-newfs_msdos -F 32 -c 1 /dev/vtbd3p1
-newfs -U /dev/vtbd3p2 >/dev/null
-mount /dev/vtbd3p2 /mnt
-build -j"$jobs" installworld DESTDIR=/mnt
-build distribution DESTDIR=/mnt
+if [ "$1" = kernel ]; then
+    mount /dev/gpt/kestroot /mnt
+else
+    gpart create -s gpt vtbd3
+    gpart add -a 1m -s 64m -t efi vtbd3
+    gpart add -a 1m -t freebsd-ufs -l kestroot vtbd3
+    newfs_msdos -F 32 -c 1 /dev/vtbd3p1
+    newfs -U /dev/vtbd3p2 >/dev/null
+    mount /dev/vtbd3p2 /mnt
+    build -j"$jobs" installworld DESTDIR=/mnt
+    build distribution DESTDIR=/mnt
+    echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
+    echo 'hostname="kest"' > /mnt/etc/rc.conf
+    mkdir -p /mnt/boot/efi
+    mount_msdosfs /dev/vtbd3p1 /mnt/boot/efi
+    mkdir -p /mnt/boot/efi/EFI/BOOT
+    cp /mnt/boot/loader.efi /mnt/boot/efi/EFI/BOOT/BOOTX64.EFI
+    umount /mnt/boot/efi
+fi
 build -j"$jobs" installkernel KERNCONF=GENERIC DESTDIR=/mnt
-echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
-echo 'hostname="kest"' > /mnt/etc/rc.conf
-mkdir -p /mnt/boot/efi
-mount_msdosfs /dev/vtbd3p1 /mnt/boot/efi
-mkdir -p /mnt/boot/efi/EFI/BOOT
-cp /mnt/boot/loader.efi /mnt/boot/efi/EFI/BOOT/BOOTX64.EFI
-umount /mnt/boot/efi
 sha256 -q /mnt/boot/kernel/kernel
 umount /mnt
 cd /
+umount /work/src
 umount /work
