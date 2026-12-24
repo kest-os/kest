@@ -24,10 +24,21 @@ Each launch discards the previous session's writes. To download a fresh
 copy, remove `FreeBSD-15.2-RELEASE-amd64-ufs.qcow2` from the cache and run
 `./kest run` again.
 
+## Boot a local build
+
+If you already have a bootable amd64 UEFI raw disk with a serial console,
+pass its path to the same command.
+
+```sh
+./kest run ./system.raw
+```
+
+This skips the download and discards guest writes on exit. To test a source
+change, rebuild and install it on the disk before launching the VM.
+
 ## Source baseline
 
-The guest runs the official release image. Local source edits have no effect
-on this boot. The Kest branch starts at [FreeBSD releng/15.2, commit `188a89823921`](https://github.com/freebsd/freebsd-src/commit/188a89823921121b43c933fdee8060a1775d8dab)
+The Kest branch starts at [FreeBSD releng/15.2, commit `188a89823921`](https://github.com/freebsd/freebsd-src/commit/188a89823921121b43c933fdee8060a1775d8dab)
 (`release/15.2.0`). Run `git diff 188a89823921 HEAD` to see what Kest changed.
 
 FreeBSD Source:

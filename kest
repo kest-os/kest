@@ -1,21 +1,37 @@
 #!/bin/sh
-# Boot an unmodified FreeBSD image with a disposable disk.
+# Boot the reference image or a local raw disk with disposable writes.
 set -eu
 
-if [ "$#" -ne 1 ] || [ "$1" != run ]; then
-    echo "usage: ./kest run" >&2
+if [ "${1:-}" != run ] || [ "$#" -gt 2 ]; then
+    echo "usage: ./kest run [disk.raw]" >&2
     exit 2
 fi
 
-image=FreeBSD-15.2-RELEASE-amd64-ufs.qcow2
-url=https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest
-sha256=0f2a348a891b60fd9c3c48589b7f0a142e056104739eea1ff92a1a90642a978d
 firmware=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
 if [ ! -r "$firmware" ]; then
     echo "Set OVMF to the absolute path of your x86_64 OVMF firmware." >&2
     exit 1
 fi
 
+boot_vm() {
+    # QEMU uses doubled commas for literal commas in -drive options.
+    disk=$(printf '%s' "$1" | sed 's/,/,,/g')
+    exec qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 2G \
+        -bios "$firmware" -vga none -display none -serial mon:stdio \
+        -nic none -no-reboot -drive "file=file:$disk,format=$2,if=virtio,snapshot=on"
+}
+
+if [ "$#" -eq 2 ]; then
+    if [ ! -f "$2" ] || [ ! -r "$2" ]; then
+        echo "Cannot read disk image: $2" >&2
+        exit 1
+    fi
+    boot_vm "$2" raw
+fi
+
+image=FreeBSD-15.2-RELEASE-amd64-ufs.qcow2
+url=https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest
+sha256=0f2a348a891b60fd9c3c48589b7f0a142e056104739eea1ff92a1a90642a978d
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/kest
 mkdir -p "$cache"
 cd "$cache"
@@ -31,6 +47,4 @@ if [ ! -f "$image" ]; then
     )
 fi
 
-exec qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 2G \
-    -bios "$firmware" -vga none -display none -serial mon:stdio \
-    -nic none -no-reboot -drive "file=$image,format=qcow2,if=virtio,snapshot=on"
+boot_vm "$image" qcow2
