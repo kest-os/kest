@@ -24,17 +24,33 @@ Each launch discards the previous session's writes. To download a fresh
 copy, remove `FreeBSD-15.2-RELEASE-amd64-ufs.qcow2` from the cache and run
 `./kest run` again.
 
-## Boot a local build
+## Build and boot the working tree
 
-If you already have a bootable amd64 UEFI raw disk with a serial console,
-pass its path to the same command.
+Use the same Linux host with Git, GNU tar, Python 3 and its `pexpect` package.
+Allow about 30 GiB of free space for a first build on a filesystem that
+supports sparse files.
 
 ```sh
-./kest run ./system.raw
+./kest build && ./kest run .cache/kest/system.raw
 ```
 
-This skips the download and discards guest writes on exit. To test a source
-change, rebuild and install it on the disk before launching the VM.
+The builder boots a disposable copy of the reference image without networking.
+It reads tracked files and non-ignored new files from the checkout, including
+uncommitted edits. FreeBSD builds userland and the GENERIC kernel and installs
+both on a fresh disk. Kest boots that disk alone, verifies the UFS root
+and compares the kernel hash against the one recorded at install time.
+Only a successful build and boot replace `.cache/kest/system.raw`.
+Find both serial sessions in `.cache/kest/build.log`.
+
+Each build job gets one virtual CPU and 1 GiB of RAM, plus 2 GiB for the VM.
+The default uses up to 16 jobs based on host CPU and memory. Use
+`JOBS=4 ./kest build` to run with four CPUs and 6 GiB of RAM.
+
+Run `./kest build` again after edits. FreeBSD reuses objects in
+`.cache/kest/work.raw` based on timestamps. Remove that file while the
+builder is stopped for a clean build. To boot another amd64 UEFI raw disk
+with a serial console, pass its path to `./kest run`. Guest writes are
+discarded on exit.
 
 ## Source baseline
 

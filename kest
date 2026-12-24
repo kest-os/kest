@@ -1,11 +1,15 @@
 #!/bin/sh
-# Boot the reference image or a local raw disk with disposable writes.
+# Build and boot Kest on amd64 Linux.
 set -eu
 
-if [ "${1:-}" != run ] || [ "$#" -gt 2 ]; then
+case "${1:-}:$#" in
+run:1|run:2|build:1) ;;
+*)
+    echo "usage: ./kest build" >&2
     echo "usage: ./kest run [disk.raw]" >&2
     exit 2
-fi
+    ;;
+esac
 
 firmware=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
 if [ ! -r "$firmware" ]; then
@@ -32,6 +36,7 @@ fi
 image=FreeBSD-15.2-RELEASE-amd64-ufs.qcow2
 url=https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest
 sha256=0f2a348a891b60fd9c3c48589b7f0a142e056104739eea1ff92a1a90642a978d
+root=$(dirname "$(realpath "$0")")
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/kest
 mkdir -p "$cache"
 cd "$cache"
@@ -47,4 +52,9 @@ if [ ! -f "$image" ]; then
     )
 fi
 
+if [ "$1" = build ]; then
+    image=$PWD/$image
+    cd "$root"
+    exec python3 -u tools/kest/build.py "$image" "$firmware"
+fi
 boot_vm "$image" qcow2
