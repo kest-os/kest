@@ -1,3 +1,35 @@
+# Kest
+
+Kest is a general-purpose operating system starting from FreeBSD.
+Read the [engineering principles](PRINCIPLES.md) before your first change.
+
+## Boot the reference system
+
+Use an amd64 Linux host with access to `/dev/kvm`. Install QEMU, x86_64 OVMF,
+curl, xz and sha256sum. If your combined OVMF firmware lives somewhere other
+than `/usr/share/edk2/x64/OVMF.4m.fd`, set `OVMF` to its absolute path.
+
+```sh
+./kest run
+```
+
+The first run downloads the [FreeBSD 15.2-RELEASE amd64 UFS image](https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest/)
+and verifies its [published SHA-256](https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest/CHECKSUM.SHA256)
+before extracting it to `${XDG_CACHE_HOME:-$HOME/.cache}/kest/`.
+The VM uses two virtual CPUs, 2 GiB of RAM, a serial console and no network.
+
+Log in as `root` at the serial prompt. Run `uname -a` to check the revision
+and `mount -p` to see the UFS root. Run `poweroff` to quit.
+Each launch discards the previous session's writes. To download a fresh
+copy, remove `FreeBSD-15.2-RELEASE-amd64-ufs.qcow2` from the cache and run
+`./kest run` again.
+
+## Source baseline
+
+The guest runs the official release image. Local source edits have no effect
+on this boot. The Kest branch starts at [FreeBSD releng/15.2, commit `188a89823921`](https://github.com/freebsd/freebsd-src/commit/188a89823921121b43c933fdee8060a1775d8dab)
+(`release/15.2.0`). Run `git diff 188a89823921 HEAD` to see what Kest changed.
+
 FreeBSD Source:
 ---------------
 This is the top level of the FreeBSD source directory.
