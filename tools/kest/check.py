@@ -150,6 +150,7 @@ class Tools(unittest.TestCase):
             echo "$command"
             echo KEST_EXIT_fake=0
             echo 'panic: example from test output'
+            echo 'All buffers synced.'
             echo 'Rebooting...'
             [ "$1" != missing ] || exit "$2"
             marker=${command#*echo }
@@ -160,14 +161,18 @@ class Tools(unittest.TestCase):
             esac
             exit "$2"
         """
-        reboot = "Rebooting..."
+        reboot = "All buffers synced.\nRebooting..."
         cases = [
             (0, 0, reboot, "", None),
+            (0, 0, "Final sync complete\nRebooting...", "", None),
             (0, 0, reboot, "last fragment", None),
             (7, 0, reboot, "last fragment", "Guest command exited with status 7"),
             (0, 4, reboot, "", "VM exited with status 4"),
             ("missing", 0, "", "", "VM exited before reporting"),
             (0, 0, "", "", "Guest did not reboot cleanly"),
+            (0, 0, "Rebooting...", "", "Guest did not sync disks"),
+            (0, 0, "All buffers synced.\nGiving up on 2 buffers\nRebooting...", "",
+             "Guest did not sync disks"),
             (0, 0, "panic: shutdown\n" + reboot, "", "Guest panicked during shutdown"),
         ]
         for guest, host, shutdown, fragment, error in cases:

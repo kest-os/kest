@@ -67,7 +67,13 @@ def run(log, argv, command):
     # QEMU can also exit successfully on an unexpected reset.
     if "panic:" in vm.before:
         fail("Guest panicked during shutdown", vm.before)
-    if "Rebooting..." not in vm.before:
+    shutdown, reboot, _ = vm.before.rpartition("Rebooting...")
+    if not reboot:
         fail("Guest did not reboot cleanly", vm.before)
+    # bufshutdown() reports either an immediate sync or a final sync after
+    # waiting for writes. FreeBSD can still reboot if it gives up on buffers.
+    synced = "All buffers synced." in shutdown or "Final sync complete" in shutdown
+    if not synced or "Giving up on " in shutdown:
+        fail("Guest did not sync disks", vm.before)
     if status != "0":
         fail(f"Guest command exited with status {status}")
