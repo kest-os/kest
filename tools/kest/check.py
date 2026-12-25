@@ -124,6 +124,12 @@ class Tools(unittest.TestCase):
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.main([arg])
 
+    def test_vm_startup_error_reaches_terminal(self):
+        with (self.root / "serial").open("w") as log:
+            argv = ["sh", "-c", "echo 'Missing firmware' >&2; exit 1"]
+            with self.assertRaisesRegex(SystemExit, "Missing firmware"):
+                list(vm.run(log, argv, "true"))
+
     def test_guest_status(self):
         # Play just the login dialogue. The host must see its own status marker
         # and a clean VM exit, even when the test output looks like success.
@@ -141,20 +147,53 @@ class Tools(unittest.TestCase):
             read -r setup
             echo '# '
             read -r command
+            echo "$command"
             echo KEST_EXIT_fake=0
+            echo 'panic: example from test output'
+            echo 'All buffers synced.'
+            echo 'Rebooting...'
+            [ "$1" != missing ] || exit "$2"
+            # An early shutdown can discard the console's pending output.
+            case "$command" in
+                *'shutdown -r now'*) exit 0 ;;
+            esac
             marker=${command#*echo }
+            printf '%s' "$4"
             echo "${marker%%=*}=$1"
+            read -r shutdown
+            [ "$shutdown" = 'shutdown -r now' ] || exit 1
+            echo "$3"
             exit "$2"
         """
-        for guest, host in [(0, 0), (1, 0), (0, 1)]:
-            with self.subTest(guest=guest, host=host), (self.root / "serial").open("w") as log:
-                argv = ["sh", "-c", console, "sh", str(guest), str(host)]
+        reboot = "All buffers synced.\nRebooting..."
+        cases = [
+            (0, 0, reboot, "", None),
+            (0, 0, "Final sync complete\nRebooting...", "", None),
+            (0, 0, reboot, "last fragment", None),
+            (7, 0, reboot, "last fragment", "Guest command exited with status 7"),
+            (0, 4, reboot, "", "VM exited with status 4"),
+            ("missing", 0, "", "", "VM exited before reporting"),
+            (0, 0, "", "", "Guest did not reboot cleanly"),
+            (0, 0, "Rebooting...", "", "Guest did not sync disks"),
+            (0, 0, "All buffers synced.\nGiving up on 2 buffers\nRebooting...", "",
+             "Guest did not sync disks"),
+            (0, 0, "panic: shutdown\n" + reboot, "", "Guest panicked during shutdown"),
+        ]
+        for guest, host, shutdown, fragment, error in cases:
+            with (
+                self.subTest(guest=guest, host=host, shutdown=shutdown, fragment=fragment),
+                (self.root / "serial").open("w") as log,
+            ):
+                argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown, fragment]
                 output = vm.run(log, argv, "true")
-                if guest or host:
-                    with self.assertRaisesRegex(SystemExit, "VM check failed"):
+                if error:
+                    with self.assertRaisesRegex(SystemExit, error):
                         list(output)
                 else:
-                    self.assertIn("KEST_EXIT_fake=0", list(output))
+                    lines = list(output)
+                    self.assertIn("KEST_EXIT_fake=0", lines)
+                    if fragment:
+                        self.assertEqual(lines[-1], fragment)
 
 
 if __name__ == "__main__":

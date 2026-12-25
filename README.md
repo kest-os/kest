@@ -109,6 +109,12 @@ A failed or broken test, an unmatched filter or a VM error returns a nonzero
 exit status. Kyua reports skips separately. The terminal shows failures and
 their output. The latest serial session is in `.cache/kest/test.log`.
 
+Automated sessions check that FreeBSD reports a successful disk sync
+before `Rebooting...` in the serial log. QEMU exits on the reboot request.
+If the console closes early, the terminal shows its last lines and the log
+path. A guest command failure reports the command’s exit status. Save the
+log before rerunning the same command.
+
 ## Reproduce system CI
 
 The Verify workflow builds the proposed merge for ready pull requests.
