@@ -83,6 +83,13 @@ class Tools(unittest.TestCase):
         console = """
             echo login:
             read -r user
+            if [ "$1" = 0 ]; then
+                stty -echo -icanon min 0 time 10
+                printf '\033[6n'
+                reply=$(dd bs=1 count=8 2>/dev/null)
+                [ "$reply" = '\033[24;80R' ] || exit 1
+                stty icanon
+            fi
             echo '# '
             read -r setup
             echo '# '
