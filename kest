@@ -36,12 +36,7 @@ fi
 
 case "$#:${1:-}" in
 1:run|2:run|1:build) ;;
-2:build)
-    [ "$2" = kernel ] || usage
-    for disk in work.raw system.raw; do
-        [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
-    done
-    ;;
+2:build) [ "$2" = kernel ] || usage ;;
 *) usage ;;
 esac
 
@@ -49,6 +44,16 @@ esac
 if [ "$1" = build ]; then
     [ "${JOBS-1}" -gt 0 ] 2>/dev/null || fail "JOBS must be a positive integer"
     require git tar python3
+    # A sparse checkout can still contain every tracked file.
+    if git -C "$root" sparse-checkout list >/dev/null 2>&1 &&
+        git -C "$root" ls-files -t | grep -q '^S '; then
+        fail "The build needs the full source tree. Run git sparse-checkout disable."
+    fi
+    if [ "$#" -eq 2 ]; then
+        for disk in work.raw system.raw; do
+            [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
+        done
+    fi
     python3 -c 'import pexpect' 2>/dev/null || fail "Install the Python pexpect package."
 fi
 require qemu-system-x86_64
