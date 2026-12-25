@@ -53,14 +53,15 @@ class Tools(unittest.TestCase):
         Path("sys").mkdir()
         Path("sys/skipped").touch()
         subprocess.run(["git", "add", "."], check=True)
-        subprocess.run(["git", "sparse-checkout", "set", "tools/kest"], check=True)
+        subprocess.run(["git", "sparse-checkout", "set", "--sparse-index", "tools/kest"], check=True)
         self.assertFalse(Path("sys/skipped").exists())
         # Missing firmware keeps the test offline even if the guard regresses.
         os.environ["OVMF"] = str(self.root / "missing.fd")
         for args in (["build"], ["build", "kernel"]):
             result = subprocess.run(["./kest", *args], text=True, capture_output=True)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("git sparse-checkout disable", result.stderr)
+            self.assertEqual(result.stderr,
+                             "The build needs the full source tree. Run git sparse-checkout disable.\n")
 
     def test_snapshot_uses_working_tree(self):
         script = self.init_tree()
