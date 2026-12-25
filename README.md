@@ -18,8 +18,16 @@ guest tests below.
 ## Boot the reference system
 
 Use an amd64 Linux host with access to `/dev/kvm`. Install QEMU, x86_64 OVMF,
-curl, xz and sha256sum. If your combined OVMF firmware lives somewhere other
-than `/usr/share/edk2/x64/OVMF.4m.fd`, set `OVMF` to its absolute path.
+curl, xz and sha256sum. On Ubuntu 24.04 and Debian 13, this command also
+installs the tools for the host checks.
+
+```sh
+sudo apt-get install curl git ovmf python3-pexpect qemu-system-x86 xz-utils
+```
+
+Kest looks for combined firmware at `/usr/share/edk2/x64/OVMF.4m.fd`,
+then `/usr/share/ovmf/OVMF.fd`. To use another image, set `OVMF` to its
+absolute path.
 
 ```sh
 ./kest run

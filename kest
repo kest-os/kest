@@ -58,7 +58,11 @@ if [ "$1" = build ]; then
 fi
 require qemu-system-x86_64
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || fail "Kest needs read and write access to /dev/kvm."
-firmware=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
+firmware=${OVMF:-}
+if [ -z "$firmware" ]; then
+    firmware=/usr/share/edk2/x64/OVMF.4m.fd
+    [ -r "$firmware" ] || firmware=/usr/share/ovmf/OVMF.fd
+fi
 [ -r "$firmware" ] || fail "Set OVMF to the absolute path of your x86_64 OVMF firmware."
 
 boot_vm() {
