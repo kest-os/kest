@@ -111,6 +111,9 @@ their output. The latest serial session is in `.cache/kest/test.log`.
 
 Automated sessions end with `Rebooting...` in the serial log. FreeBSD
 shuts down services and syncs disks, then QEMU exits on the reboot request.
+If the console closes early, the terminal shows its last lines and the log
+path. A guest command failure reports the command’s exit status. Save the
+log before rerunning the same command.
 
 ## Reproduce system CI
 

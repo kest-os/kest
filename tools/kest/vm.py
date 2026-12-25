@@ -13,9 +13,14 @@ CACHE = Path(".cache/kest")
 
 def run(log, argv, command):
     """Stream a guest command's output and check its status and VM shutdown."""
+    def fail(reason, output=""):
+        # Startup and shutdown output goes only to the log on success.
+        tail = output.replace("\r", "").rstrip().splitlines()[-10:]
+        sys.exit("\n".join([*tail, f"{reason}. See {log.name}"]))
+
     # A test's captured output can itself contain a status line.
     marker = f"KEST_EXIT_{token_hex(8)}="
-    success = False
+    status = None
     try:
         with pexpect.spawn(argv[0], argv[1:], timeout=120,
                            encoding="utf-8", codec_errors="replace") as vm:
@@ -41,13 +46,24 @@ def run(log, argv, command):
             for raw in vm:
                 line = raw.rstrip("\r\n")
                 if line.startswith(marker):
+                    status = line.removeprefix(marker)
                     vm.expect(pexpect.EOF, timeout=120)
-                    # QEMU can also exit successfully on an unexpected reset.
-                    success = (line == marker + "0" and "Rebooting..." in vm.before
-                               and "panic:" not in vm.before)
                     break
                 yield line
-    except (pexpect.EOF, pexpect.TIMEOUT):
-        sys.exit(f"Lost the VM console. See {log.name}")
-    if not success or vm.exitstatus != 0:
-        sys.exit(f"VM check failed. See {log.name}")
+    except pexpect.EOF:
+        fail("VM console closed unexpectedly", vm.before)
+    except pexpect.TIMEOUT:
+        fail("VM console timed out", vm.before)
+    if vm.signalstatus is not None:
+        fail(f"VM stopped by signal {vm.signalstatus}")
+    if vm.exitstatus != 0:
+        fail(f"VM exited with status {vm.exitstatus}")
+    if status is None:
+        fail("VM exited before reporting the command status")
+    # QEMU can also exit successfully on an unexpected reset.
+    if "panic:" in vm.before:
+        fail("Guest panicked during shutdown", vm.before)
+    if "Rebooting..." not in vm.before:
+        fail("Guest did not reboot cleanly", vm.before)
+    if status != "0":
+        fail(f"Guest command exited with status {status}")

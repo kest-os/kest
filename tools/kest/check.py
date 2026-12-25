@@ -124,6 +124,12 @@ class Tools(unittest.TestCase):
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.main([arg])
 
+    def test_vm_startup_error_reaches_terminal(self):
+        with (self.root / "serial").open("w") as log:
+            argv = ["sh", "-c", "echo 'Missing firmware' >&2; exit 1"]
+            with self.assertRaisesRegex(SystemExit, "Missing firmware"):
+                list(vm.run(log, argv, "true"))
+
     def test_guest_status(self):
         # Play just the login dialogue. The host must see its own status marker
         # and a clean VM exit, even when the test output looks like success.
@@ -144,6 +150,7 @@ class Tools(unittest.TestCase):
             echo KEST_EXIT_fake=0
             echo 'panic: example from test output'
             echo 'Rebooting...'
+            [ "$1" != missing ] || exit "$2"
             marker=${command#*echo }
             echo "${marker%%=*}=$1"
             case "$command" in
@@ -152,17 +159,23 @@ class Tools(unittest.TestCase):
             exit "$2"
         """
         reboot = "Rebooting..."
-        cases = [(0, 0, reboot), (1, 0, reboot), (0, 1, reboot),
-                 (0, 0, ""), (0, 0, "panic: shutdown\n" + reboot)]
-        for guest, host, shutdown in cases:
+        cases = [
+            (0, 0, reboot, None),
+            (7, 0, reboot, "Guest command exited with status 7"),
+            (0, 4, reboot, "VM exited with status 4"),
+            ("missing", 0, "", "VM exited before reporting"),
+            (0, 0, "", "Guest did not reboot cleanly"),
+            (0, 0, "panic: shutdown\n" + reboot, "Guest panicked during shutdown"),
+        ]
+        for guest, host, shutdown, error in cases:
             with (
                 self.subTest(guest=guest, host=host, shutdown=shutdown),
                 (self.root / "serial").open("w") as log,
             ):
                 argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown]
                 output = vm.run(log, argv, "true")
-                if guest or host or shutdown != reboot:
-                    with self.assertRaisesRegex(SystemExit, "VM check failed"):
+                if error:
+                    with self.assertRaisesRegex(SystemExit, error):
                         list(output)
                 else:
                     self.assertIn("KEST_EXIT_fake=0", list(output))
