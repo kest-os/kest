@@ -10,17 +10,45 @@ from tempfile import TemporaryDirectory
 from vm import CACHE, run
 
 
-def snapshot(archive):
+def snapshot(tmp, target):
+    """Return the snapshot's start marker for publication after a verified boot."""
+    # An edit made during a build can predate the object built from the old
+    # source. Count changes since the snapshot started, even on a coarse clock.
+    stamp = tmp / f"{target}.stamp"
+    stamp.touch()
+    # A full build also updates the kernel. A kernel build leaves userland alone.
+    stamps = {CACHE / "full.stamp", CACHE / stamp.name}
+    since_ns = max((p.stat().st_mtime_ns for p in stamps if p.is_file()), default=0)
+
     paths = subprocess.check_output([
         "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
     ]).split(b"\0")
     # Put the guest script first so tar -q can read it before mounting /work.
     script = b"tools/kest/build.sh"
-    files = [script] + [p for p in paths if p != script and os.path.lexists(p)]
-    subprocess.run(
-        ["tar", "-cf", archive, "--no-recursion", "--null", "-T", "-"],
-        input=b"\0".join(files) + b"\0", check=True,
-    )
+    changed, unchanged = [script], []
+    for path in paths:
+        if not path or path == script:
+            continue
+        try:
+            # Linux updates ctime even when an editor preserves mtime.
+            ctime_ns = os.lstat(path).st_ctime_ns
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if ctime_ns >= since_ns:
+            changed.append(path)
+        else:
+            unchanged.append(path)
+
+    def tar(files, *options):
+        subprocess.run(
+            ["tar", *options, "-f", tmp / "src.tar", "--no-recursion", "--null", "-T", "-"],
+            input=b"\0".join(files) + b"\0", check=True,
+        )
+
+    tar(changed, "--create", "--mtime=now")
+    if unchanged:
+        tar(unchanged, "--append")
+    return stamp
 
 
 def guest(log, argv, command):
@@ -51,13 +79,18 @@ def build(image, firmware, target, jobs, tmp, log):
     else:
         if not work.exists():
             blank_disk(work, 64)
+            # No object can predate a new disk. Keep this baseline so a
+            # retry can reuse work completed before the first build failed.
+            baseline = CACHE / "full.stamp"
+            if not baseline.exists():
+                baseline.touch(exist_ok=False)
         # An interrupted first boot may have left the sparse disk unwritten.
         mode = "new" if work.stat().st_blocks == 0 else "reuse"
         blank_disk(disk, 12)
     blank_disk(tmp / "swap.raw", 12)
 
     print("Archiving working tree")
-    snapshot(tmp / "src.tar")
+    stamp = snapshot(tmp, target)
     print(f"Building with {jobs} CPUs and {jobs + 2} GiB of RAM")
     builder = [
         "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", str(jobs),
@@ -79,6 +112,7 @@ def build(image, firmware, target, jobs, tmp, log):
                    "&& sha256 -q /boot/kernel/kernel")
     if booted != installed:
         sys.exit("The booted kernel does not match the installed kernel")
+    stamp.replace(CACHE / stamp.name)
     disk.replace(CACHE / "system.raw")
     print("Boot with ./kest run .cache/kest/system.raw")
 

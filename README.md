@@ -59,10 +59,20 @@ The default uses up to 16 jobs based on host CPU and memory. Use
 `JOBS=4 ./kest build` to run with four CPUs and 6 GiB of RAM.
 
 Run `./kest build` again after edits. FreeBSD reuses objects in
-`.cache/kest/work.raw` based on timestamps. Remove that file while the
-builder is stopped for a clean build. To boot another amd64 UEFI raw disk
-with a serial console, pass its path to `./kest run`. Guest writes are
-discarded on exit.
+`.cache/kest/work.raw` based on timestamps. Kest checks each file’s Linux
+change time since the start of the last verified build. Files edited during
+or after that build get fresh modification times in the archive, even when
+an editor preserved the original timestamps on the host. Until the first
+successful build, Kest counts from the creation of the empty object disk
+so a retry after a compiler error can reuse completed work.
+
+For a clean build, remove `.cache/kest/work.raw` while the builder is
+stopped. Do this if the builder reports an unclean object disk after an
+interruption. Filesystem repair can leave partial objects in the cache.
+The last verified `system.raw` stays available throughout a clean rebuild.
+
+To boot another amd64 UEFI raw disk with a serial console, pass its path
+to `./kest run`. Guest writes are discarded on exit.
 
 ### Rebuild just the kernel
 
@@ -75,7 +85,8 @@ After a successful `./kest build`, use this command for kernel and module edits.
 Kest runs `buildkernel` with the cached toolchain, then `installkernel` on a
 copy of the last verified disk. It runs the same boot and hash checks before
 replacing the disk. Use `./kest build` for changes that also require a new
-toolchain, userland or EFI loader.
+toolchain, userland or EFI loader. A full build still checks for edits
+since the previous full build, even if you rebuilt the kernel in between.
 
 ## Run focused tests
 
