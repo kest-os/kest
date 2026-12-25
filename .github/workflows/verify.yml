@@ -1,0 +1,49 @@
+name: Verify
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - '*.md'
+      - .github/pull_request_template.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  system:
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      OVMF: /usr/share/ovmf/OVMF.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the build host
+        run: |
+          # Reclaim unused SDKs only on the disposable GitHub machine.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup
+          df -h .
+          test "$(df -BG --output=avail . | tail -1 | tr -d ' G')" -ge 30
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo usermod -aG kvm "$USER"
+          python3 -m pip install pexpect
+      - name: Build, boot and test the checked-out revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e .cache/kest
+          # Use the device group for every VM, even if /dev/kvm is recreated.
+          sg kvm -c './kest build && ./kest test'
+      - name: Show the last guest output
+        if: failure() && hashFiles('.cache/kest/*.log') != ''
+        run: tail -n 100 .cache/kest/*.log

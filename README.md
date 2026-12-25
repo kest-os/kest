@@ -98,6 +98,28 @@ A failed or broken test, an unmatched filter or a VM error returns a nonzero
 exit status. Kyua reports skips separately. The terminal shows failures and
 their output. The latest serial session is in `.cache/kest/test.log`.
 
+## Reproduce system CI
+
+The Verify workflow builds the proposed merge for ready pull requests.
+Drafts and changes limited to top-level Markdown or the PR template skip
+this build. You can also run Verify manually for a branch.
+
+To test a PR locally, replace `123` with its number. Compare the fetched
+commit with the SHA in the Actions run. Either branch may have moved.
+
+```sh
+git fetch origin refs/pull/123/merge
+git rev-parse FETCH_HEAD
+git worktree add --detach ../kest-verify FETCH_HEAD
+cd ../kest-verify
+./kest build && ./kest test
+```
+
+Use `HEAD` instead of `FETCH_HEAD` to verify your own commit. A new worktree
+shares the reference download but starts with no objects or installed disk.
+Inspect `.cache/kest/build.log` and `.cache/kest/test.log` before removing
+the worktree with `git worktree remove ../kest-verify` from the original tree.
+
 ## Source baseline
 
 The Kest branch starts at [FreeBSD releng/15.2, commit `188a89823921`](https://github.com/freebsd/freebsd-src/commit/188a89823921121b43c933fdee8060a1775d8dab)
