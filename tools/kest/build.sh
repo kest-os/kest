@@ -8,11 +8,14 @@ test "$(kenv smbios.system.product)" = KestBuilder
 swapon /dev/vtbd4
 if [ "$1" = new ]; then
     newfs -j /dev/vtbd2 >/dev/null
-else
-    fsck -p /dev/vtbd2
 fi
 mkdir /work
-mount -o noatime /dev/vtbd2 /work
+# A normal read-write mount refuses an unclean journaled UFS disk.
+# Replaying its journal can leave incomplete objects looking up to date.
+if ! mount -o noatime /dev/vtbd2 /work; then
+    echo "Cannot mount the object disk. Remove .cache/kest/work.raw and run ./kest build."
+    exit 1
+fi
 cd /work
 # Keep objects across builds, but give every snapshot an empty source tree.
 mkdir -p src obj

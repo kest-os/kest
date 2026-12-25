@@ -92,13 +92,13 @@ class Tools(unittest.TestCase):
         self.assertEqual(archived_time("kernel"), 1)
         self.assertEqual(source.stat().st_mtime, 1)
 
-    def test_interrupted_first_build_keeps_cache_baseline(self):
+    def test_failed_first_build_keeps_cache_baseline(self):
         self.init_tree()
         with (
-            patch.object(build, "guest", side_effect=SystemExit("interrupted")),
+            patch.object(build, "guest", side_effect=SystemExit("compiler error")),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            with self.assertRaisesRegex(SystemExit, "interrupted"):
+            with self.assertRaisesRegex(SystemExit, "compiler error"):
                 build.main("reference", "firmware", "full")
         self.assertTrue((build.CACHE / "full.stamp").is_file())
         self.assertFalse((build.CACHE / "system.raw").exists())

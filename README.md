@@ -64,11 +64,15 @@ change time since the start of the last verified build. Files edited during
 or after that build get fresh modification times in the archive, even when
 an editor preserved the original timestamps on the host. Until the first
 successful build, Kest counts from the creation of the empty object disk
-so a retry can reuse completed work.
+so a retry after a compiler error can reuse completed work.
 
 For a clean build, remove `.cache/kest/work.raw` while the builder is
-stopped. To boot another amd64 UEFI raw disk with a serial console, pass its
-path to `./kest run`. Guest writes are discarded on exit.
+stopped. Do this if the builder reports an unclean object disk after an
+interruption. Filesystem repair can leave partial objects in the cache.
+The last verified `system.raw` stays available throughout a clean rebuild.
+
+To boot another amd64 UEFI raw disk with a serial console, pass its path
+to `./kest run`. Guest writes are discarded on exit.
 
 ### Rebuild just the kernel
 
