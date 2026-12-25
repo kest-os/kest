@@ -31,16 +31,20 @@ def run(log, argv, command):
                 vm.expect_exact("# ")
             vm.send("set +o emacs; stty -echo -icanon\r")
             vm.expect("# ")
+            # Both QEMU launchers exit on reboot. FreeBSD still syncs disks
+            # but skips the five-second wait before cutting physical power.
+            script = f"{command}; echo {marker}$?; shutdown -r now\r"
             # A single long write can overrun the guest's serial input buffer.
-            script = f"{command}; echo {marker}$?; poweroff\r"
             for offset in range(0, len(script), 64):
                 vm.send(script[offset:offset + 64])
             vm.timeout = 3600
             for raw in vm:
                 line = raw.rstrip("\r\n")
                 if line.startswith(marker):
-                    success = line == marker + "0"
                     vm.expect(pexpect.EOF, timeout=120)
+                    # QEMU can also exit successfully on an unexpected reset.
+                    success = (line == marker + "0" and "Rebooting..." in vm.before
+                               and "panic:" not in vm.before)
                     break
                 yield line
     except (pexpect.EOF, pexpect.TIMEOUT):

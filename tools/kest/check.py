@@ -142,15 +142,26 @@ class Tools(unittest.TestCase):
             echo '# '
             read -r command
             echo KEST_EXIT_fake=0
+            echo 'panic: example from test output'
+            echo 'Rebooting...'
             marker=${command#*echo }
             echo "${marker%%=*}=$1"
+            case "$command" in
+                *'shutdown -r now') echo "$3" ;;
+            esac
             exit "$2"
         """
-        for guest, host in [(0, 0), (1, 0), (0, 1)]:
-            with self.subTest(guest=guest, host=host), (self.root / "serial").open("w") as log:
-                argv = ["sh", "-c", console, "sh", str(guest), str(host)]
+        reboot = "Rebooting..."
+        cases = [(0, 0, reboot), (1, 0, reboot), (0, 1, reboot),
+                 (0, 0, ""), (0, 0, "panic: shutdown\n" + reboot)]
+        for guest, host, shutdown in cases:
+            with (
+                self.subTest(guest=guest, host=host, shutdown=shutdown),
+                (self.root / "serial").open("w") as log,
+            ):
+                argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown]
                 output = vm.run(log, argv, "true")
-                if guest or host:
+                if guest or host or shutdown != reboot:
                     with self.assertRaisesRegex(SystemExit, "VM check failed"):
                         list(output)
                 else:
