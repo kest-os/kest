@@ -4,6 +4,22 @@ Start with the [engineering principles](PRINCIPLES.md) and the
 [build and test instructions](README.md). Pick one change that a reviewer
 can verify independently. You can open a pull request directly.
 
+## Try the tools in a small checkout
+
+For tooling work, you can run the [host checks](README.md#check-the-development-tools)
+with only the top-level files and `tools/kest`.
+
+```sh
+git clone --filter=blob:none --depth 1 --sparse https://github.com/kest-os/kest.git
+cd kest
+git sparse-checkout set tools/kest
+./kest check
+```
+
+Run `git sparse-checkout disable` to fetch the rest of the source before
+building the OS. This clone starts with one commit. Use
+`git fetch --unshallow origin` for the history back through FreeBSD.
+
 ## Work on a branch
 
 ```sh

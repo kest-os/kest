@@ -36,12 +36,7 @@ fi
 
 case "$#:${1:-}" in
 1:run|2:run|1:build) ;;
-2:build)
-    [ "$2" = kernel ] || usage
-    for disk in work.raw system.raw; do
-        [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
-    done
-    ;;
+2:build) [ "$2" = kernel ] || usage ;;
 *) usage ;;
 esac
 
@@ -49,11 +44,28 @@ esac
 if [ "$1" = build ]; then
     [ "${JOBS-1}" -gt 0 ] 2>/dev/null || fail "JOBS must be a positive integer"
     require git tar python3
+    # A sparse checkout can still contain every tracked file.
+    if git -C "$root" sparse-checkout list >/dev/null 2>&1; then
+        # Keep omitted directories collapsed. Older Git lists individual paths.
+        files=$(git -C "$root" ls-files -t --sparse 2>/dev/null || git -C "$root" ls-files -t)
+        if printf '%s\n' "$files" | grep '^S ' >/dev/null; then
+            fail "The build needs the full source tree. Run git sparse-checkout disable."
+        fi
+    fi
+    if [ "$#" -eq 2 ]; then
+        for disk in work.raw system.raw; do
+            [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
+        done
+    fi
     python3 -c 'import pexpect' 2>/dev/null || fail "Install the Python pexpect package."
 fi
 require qemu-system-x86_64
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || fail "Kest needs read and write access to /dev/kvm."
-firmware=${OVMF:-/usr/share/edk2/x64/OVMF.4m.fd}
+firmware=${OVMF:-}
+if [ -z "$firmware" ]; then
+    firmware=/usr/share/edk2/x64/OVMF.4m.fd
+    [ -r "$firmware" ] || firmware=/usr/share/ovmf/OVMF.fd
+fi
 [ -r "$firmware" ] || fail "Set OVMF to the absolute path of your x86_64 OVMF firmware."
 
 boot_vm() {

@@ -46,6 +46,23 @@ class Tools(unittest.TestCase):
         build.CACHE.mkdir(parents=True)
         return script
 
+    def test_sparse_build_explains_how_to_get_sources(self):
+        launcher = Path("kest").resolve()
+        self.init_tree()
+        shutil.copy(launcher, "kest")
+        Path("sys").mkdir()
+        Path("sys/skipped").touch()
+        subprocess.run(["git", "add", "."], check=True)
+        subprocess.run(["git", "sparse-checkout", "set", "--sparse-index", "tools/kest"], check=True)
+        self.assertFalse(Path("sys/skipped").exists())
+        # Missing firmware keeps the test offline even if the guard regresses.
+        os.environ["OVMF"] = str(self.root / "missing.fd")
+        for args in (["build"], ["build", "kernel"]):
+            result = subprocess.run(["./kest", *args], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr,
+                             "The build needs the full source tree. Run git sparse-checkout disable.\n")
+
     def test_snapshot_uses_working_tree(self):
         script = self.init_tree()
         Path("edited").write_text("old")
