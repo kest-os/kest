@@ -153,12 +153,16 @@ class Tools(unittest.TestCase):
             echo 'All buffers synced.'
             echo 'Rebooting...'
             [ "$1" != missing ] || exit "$2"
+            # An early shutdown can discard the console's pending output.
+            case "$command" in
+                *'shutdown -r now'*) exit 0 ;;
+            esac
             marker=${command#*echo }
             printf '%s' "$4"
             echo "${marker%%=*}=$1"
-            case "$command" in
-                *'shutdown -r now') echo "$3" ;;
-            esac
+            read -r shutdown
+            [ "$shutdown" = 'shutdown -r now' ] || exit 1
+            echo "$3"
             exit "$2"
         """
         reboot = "All buffers synced.\nRebooting..."

@@ -36,9 +36,7 @@ def run(log, argv, command):
                 vm.expect_exact("# ")
             vm.send("set +o emacs; stty -echo -icanon\r")
             vm.expect("# ")
-            # Both QEMU launchers exit on reboot. FreeBSD still syncs disks
-            # but skips the five-second wait before cutting physical power.
-            script = f"{command}; echo {marker}$?; shutdown -r now\r"
+            script = f"{command}; echo {marker}$?\r"
             # A single long write can overrun the guest's serial input buffer.
             for offset in range(0, len(script), 64):
                 vm.send(script[offset:offset + 64])
@@ -51,6 +49,10 @@ def run(log, argv, command):
                     if prefix:
                         yield prefix
                     status = code
+                    # Shutdown can discard queued serial output. Wait for
+                    # the status first. Both launchers exit on reboot after
+                    # disk sync, without FreeBSD's five-second poweroff wait.
+                    vm.send("shutdown -r now\r")
                     vm.expect(pexpect.EOF, timeout=120)
                     break
                 yield line
