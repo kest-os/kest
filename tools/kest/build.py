@@ -3,6 +3,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -70,6 +71,21 @@ def blank_disk(path, gib):
         disk.truncate(gib << 30)
 
 
+def builder(image, firmware, jobs, tmp, *args):
+    """Boot a disposable FreeBSD image with the source archive attached read-only."""
+    argv = [
+        "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", str(jobs),
+        "-m", f"{jobs + 2}G", "-bios", firmware, "-smbios", "type=1,product=KestBuilder",
+        "-display", "none", "-vga", "none", "-nic", "none", "-no-reboot",
+        "-monitor", "none", "-serial", "stdio",
+        "-drive", f"file=file:{image.replace(',', ',,')},format=qcow2,if=virtio,snapshot=on",
+        "-drive", f"file={tmp}/src.tar,format=raw,if=virtio,readonly=on",
+    ]
+    command = ("cd /tmp && tar -xqf /dev/vtbd1 tools/kest/build.sh && "
+               "sh tools/kest/build.sh " + shlex.join(args))
+    return argv, command
+
+
 def build(image, firmware, target, jobs, tmp, log):
     work = CACHE / "work.raw"
     disk = tmp / "system.raw"
@@ -92,20 +108,13 @@ def build(image, firmware, target, jobs, tmp, log):
     print("Archiving working tree")
     stamp = snapshot(tmp, target)
     print(f"Building with {jobs} CPUs and {jobs + 2} GiB of RAM")
-    builder = [
-        "qemu-system-x86_64", "-accel", "kvm", "-cpu", "host", "-smp", str(jobs),
-        "-m", f"{jobs + 2}G", "-bios", firmware, "-smbios", "type=1,product=KestBuilder",
-        "-display", "none", "-vga", "none", "-nic", "none", "-no-reboot",
-        "-monitor", "none", "-serial", "stdio",
-        "-drive", f"file=file:{image.replace(',', ',,')},format=qcow2,if=virtio,snapshot=on",
-        "-drive", f"file={tmp}/src.tar,format=raw,if=virtio,readonly=on",
+    argv, command = builder(image, firmware, jobs, tmp, mode)
+    argv += [
         "-drive", f"file={work},format=raw,if=virtio,cache=none",
         "-drive", f"file={disk},format=raw,if=virtio,cache=none",
         "-drive", f"file={tmp}/swap.raw,format=raw,if=virtio,cache=none",
     ]
-    installed = guest(log, builder,
-                      "cd /tmp && tar -xqf /dev/vtbd1 tools/kest/build.sh && "
-                      f"sh tools/kest/build.sh {mode}")
+    installed = guest(log, argv, command)
     print("Booting the new disk")
     booted = guest(log, ["./kest", "run", str(disk)],
                    "uname -a && mount | grep -F '/dev/gpt/kestroot on / (ufs,' "
