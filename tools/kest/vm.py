@@ -24,7 +24,11 @@ def run(log, argv, command):
                 vm.send("\r")
                 vm.expect("login:")
             vm.send("root\r")
-            vm.expect("# ")
+            # FreeBSD's resizewin asks for the cursor position at the bottom
+            # right. Report the console size instead of waiting for a timeout.
+            if vm.expect_exact(["\x1b[6n", "# "]) == 0:
+                vm.send("\x1b[24;80R")
+                vm.expect_exact("# ")
             vm.send("set +o emacs; stty -echo -icanon\r")
             vm.expect("# ")
             # A single long write can overrun the guest's serial input buffer.
