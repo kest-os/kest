@@ -148,7 +148,8 @@ log before rerunning the same command.
 
 ## Reproduce system CI
 
-The Verify workflow builds the proposed merge for ready pull requests.
+The Verify workflow tries `bin/cat` on the release VM, then builds and
+boots the proposed merge for ready pull requests.
 Drafts and changes limited to top-level Markdown or the PR template skip
 this build. You can also run Verify manually for a branch.
 
@@ -160,13 +161,13 @@ git fetch origin refs/pull/123/merge
 git rev-parse FETCH_HEAD
 git worktree add --detach ../kest-verify FETCH_HEAD
 cd ../kest-verify
-./kest build && ./kest test
+./kest try bin/cat && ./kest build && ./kest test
 ```
 
 Use `HEAD` instead of `FETCH_HEAD` to verify your own commit. A new worktree
 shares the reference download but starts with no objects or installed disk.
-Inspect `.cache/kest/build.log` and `.cache/kest/test.log` before removing
-the worktree with `git worktree remove ../kest-verify` from the original tree.
+Inspect the logs under `.cache/kest/` before removing the worktree with
+`git worktree remove ../kest-verify` from the original tree.
 
 ## Source baseline
 
