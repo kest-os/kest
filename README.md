@@ -62,7 +62,9 @@ Run `./kest build` again after edits. FreeBSD reuses objects in
 `.cache/kest/work.raw` based on timestamps. Kest checks each file’s Linux
 change time since the start of the last verified build. Files edited during
 or after that build get fresh modification times in the archive, even when
-an editor preserved the original timestamps on the host.
+an editor preserved the original timestamps on the host. Until the first
+successful build, Kest counts from the creation of the empty object disk
+so a retry can reuse completed work.
 
 For a clean build, remove `.cache/kest/work.raw` while the builder is
 stopped. To boot another amd64 UEFI raw disk with a serial console, pass its

@@ -79,6 +79,11 @@ def build(image, firmware, target, jobs, tmp, log):
     else:
         if not work.exists():
             blank_disk(work, 64)
+            # No object can predate a new disk. Keep this baseline so a
+            # retry can reuse work completed before the first build failed.
+            baseline = CACHE / "full.stamp"
+            if not baseline.exists():
+                baseline.touch(exist_ok=False)
         # An interrupted first boot may have left the sparse disk unwritten.
         mode = "new" if work.stat().st_blocks == 0 else "reuse"
         blank_disk(disk, 12)

@@ -92,10 +92,24 @@ class Tools(unittest.TestCase):
         self.assertEqual(archived_time("kernel"), 1)
         self.assertEqual(source.stat().st_mtime, 1)
 
+    def test_interrupted_first_build_keeps_cache_baseline(self):
+        self.init_tree()
+        with (
+            patch.object(build, "guest", side_effect=SystemExit("interrupted")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(SystemExit, "interrupted"):
+                build.main("reference", "firmware", "full")
+        self.assertTrue((build.CACHE / "full.stamp").is_file())
+        self.assertFalse((build.CACHE / "system.raw").exists())
+
     def test_kernel_mismatch_keeps_previous_disk(self):
         self.init_tree()
         disk = build.CACHE / "system.raw"
         disk.write_bytes(b"verified")
+        stamp = build.CACHE / "full.stamp"
+        stamp.touch()
+        os.utime(stamp, (1, 1))
         with (
             patch.object(build, "guest", side_effect=["installed", "different"]),
             contextlib.redirect_stdout(io.StringIO()),
@@ -103,7 +117,7 @@ class Tools(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "does not match"):
                 build.main("reference", "firmware", "full")
         self.assertEqual(disk.read_bytes(), b"verified")
-        self.assertFalse((build.CACHE / "full.stamp").exists())
+        self.assertEqual(stamp.stat().st_mtime, 1)
 
     def test_invalid_filters_fail_before_boot(self):
         for arg in ("", "-v", "/bin/cat", "a\nb"):
