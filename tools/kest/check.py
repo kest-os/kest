@@ -147,11 +147,13 @@ class Tools(unittest.TestCase):
             read -r setup
             echo '# '
             read -r command
+            echo "$command"
             echo KEST_EXIT_fake=0
             echo 'panic: example from test output'
             echo 'Rebooting...'
             [ "$1" != missing ] || exit "$2"
             marker=${command#*echo }
+            printf '%s' "$4"
             echo "${marker%%=*}=$1"
             case "$command" in
                 *'shutdown -r now') echo "$3" ;;
@@ -160,25 +162,29 @@ class Tools(unittest.TestCase):
         """
         reboot = "Rebooting..."
         cases = [
-            (0, 0, reboot, None),
-            (7, 0, reboot, "Guest command exited with status 7"),
-            (0, 4, reboot, "VM exited with status 4"),
-            ("missing", 0, "", "VM exited before reporting"),
-            (0, 0, "", "Guest did not reboot cleanly"),
-            (0, 0, "panic: shutdown\n" + reboot, "Guest panicked during shutdown"),
+            (0, 0, reboot, "", None),
+            (0, 0, reboot, "last fragment", None),
+            (7, 0, reboot, "last fragment", "Guest command exited with status 7"),
+            (0, 4, reboot, "", "VM exited with status 4"),
+            ("missing", 0, "", "", "VM exited before reporting"),
+            (0, 0, "", "", "Guest did not reboot cleanly"),
+            (0, 0, "panic: shutdown\n" + reboot, "", "Guest panicked during shutdown"),
         ]
-        for guest, host, shutdown, error in cases:
+        for guest, host, shutdown, fragment, error in cases:
             with (
-                self.subTest(guest=guest, host=host, shutdown=shutdown),
+                self.subTest(guest=guest, host=host, shutdown=shutdown, fragment=fragment),
                 (self.root / "serial").open("w") as log,
             ):
-                argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown]
+                argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown, fragment]
                 output = vm.run(log, argv, "true")
                 if error:
                     with self.assertRaisesRegex(SystemExit, error):
                         list(output)
                 else:
-                    self.assertIn("KEST_EXIT_fake=0", list(output))
+                    lines = list(output)
+                    self.assertIn("KEST_EXIT_fake=0", lines)
+                    if fragment:
+                        self.assertEqual(lines[-1], fragment)
 
 
 if __name__ == "__main__":

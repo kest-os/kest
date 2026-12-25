@@ -45,8 +45,12 @@ def run(log, argv, command):
             vm.timeout = 3600
             for raw in vm:
                 line = raw.rstrip("\r\n")
-                if line.startswith(marker):
-                    status = line.removeprefix(marker)
+                # A command can leave output on the same line as its status.
+                prefix, found, code = line.partition(marker)
+                if found and code.isdecimal():
+                    if prefix:
+                        yield prefix
+                    status = code
                     vm.expect(pexpect.EOF, timeout=120)
                     break
                 yield line
