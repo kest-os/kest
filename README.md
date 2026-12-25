@@ -85,6 +85,13 @@ the UFS root and compares the kernel hash with the one recorded at install time.
 Only a successful build and boot replace `.cache/kest/system.raw`.
 Find both serial sessions in `.cache/kest/build.log`.
 
+Compare the `Installed files SHA-256` lines from full builds of the same
+source, including CI. FreeBSD’s `mtree` records paths, contents, file
+types, owners, modes, flags, link counts and symlink targets on the root
+and EFI partitions before first boot. This excludes timestamps, disk
+identifiers and filesystem layout. The separate `Kernel SHA-256` lines
+check that the installed and booted kernels agree.
+
 Each build job gets one virtual CPU and 1 GiB of RAM, plus 2 GiB for the VM.
 The default uses up to 16 jobs based on host CPU and memory. Use
 `JOBS=4 ./kest build` to run with four CPUs and 6 GiB of RAM.

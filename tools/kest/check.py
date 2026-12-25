@@ -169,6 +169,15 @@ class Tools(unittest.TestCase):
         self.assertTrue((build.CACHE / "full.stamp").is_file())
         self.assertFalse((build.CACHE / "system.raw").exists())
 
+    def test_installed_files_hash_cannot_replace_the_kernel_hash(self):
+        with (
+            (self.root / "log").open("w") as log,
+            patch.object(build, "run", return_value=["Installed files SHA-256 " + "a" * 64]),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(SystemExit, "Missing kernel digest"),
+        ):
+            build.guest(log, [], "")
+
     def test_kernel_mismatch_keeps_previous_disk(self):
         self.init_tree()
         disk = build.CACHE / "system.raw"
