@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -22,6 +23,18 @@ class Tools(unittest.TestCase):
         # Inherited Git settings could point the test at the caller's index.
         env = {"HOME": self.tmp.name, "PATH": os.environ["PATH"]}
         self.enterContext(patch.dict(os.environ, env, clear=True))
+
+    def test_host_errors_before_download(self):
+        # Isolate PATH so the test cannot access QEMU or the network.
+        for name in ("dirname", "realpath"):
+            (self.root / name).symlink_to(shutil.which(name))
+        env = {"PATH": str(self.root), "HOME": str(self.root), "OVMF": "/dev/null", "JOBS": "0"}
+        for command, error in [("build", "JOBS"), ("run", "qemu-system-x86_64")]:
+            with self.subTest(command=command):
+                result = subprocess.run(["./kest", command], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
+                self.assertFalse((self.root / ".cache").exists())
 
     def test_snapshot_uses_working_tree(self):
         with contextlib.chdir(self.root):

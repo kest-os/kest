@@ -87,9 +87,7 @@ def main(image, firmware, target):
     # Budget one GiB per job, two more for FreeBSD and four for the host.
     ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 30
     default = min(16, os.cpu_count() or 1, max(1, ram - 6))
-    jobs = os.environ.get("JOBS", str(default))
-    if not jobs.isdecimal() or int(jobs) < 1:
-        sys.exit("JOBS must be a positive integer")
+    jobs = int(os.environ.get("JOBS", default))
 
     CACHE.mkdir(parents=True, exist_ok=True)
     with (CACHE / "lock").open("w") as lock:
@@ -98,7 +96,7 @@ def main(image, firmware, target):
         except BlockingIOError:
             sys.exit("A build is already running in this checkout")
         with TemporaryDirectory(dir=CACHE) as tmp, (CACHE / "build.log").open("w") as log:
-            build(image, firmware, target, int(jobs), CACHE / Path(tmp).name, log)
+            build(image, firmware, target, jobs, CACHE / Path(tmp).name, log)
 
 
 if __name__ == "__main__":
