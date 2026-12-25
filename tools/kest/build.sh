@@ -4,11 +4,18 @@ set -eu
 set -o pipefail
 
 test "$(kenv smbios.system.product)" = KestBuilder
+
+# Give each snapshot an empty source tree, even when reusing the object disk.
+extract_sources() {
+    mkdir -p "$1"
+    mount -t tmpfs tmpfs "$1"
+    # Read 1 MiB at a time from the virtual disk. tar counts 512-byte blocks.
+    tar -b 2048 -xf /dev/vtbd1 -C "$1"
+}
+
 if [ "$1" = try ]; then
-    mkdir -p /usr/src
-    mount -t tmpfs tmpfs /usr/src
+    extract_sources /usr/src
     cd /usr/src
-    tar -xf /dev/vtbd1
     # Hide the release's tests so only freshly installed cases can run.
     if [ ! -d "/usr/tests/$3" ]; then
         echo "No /usr/tests/$3 on the release VM. Use ./kest build."
@@ -37,12 +44,9 @@ if ! mount -o noatime /dev/vtbd2 /work; then
     echo "Cannot mount the object disk. Remove .cache/kest/work.raw and run ./kest build."
     exit 1
 fi
-cd /work
-# Keep objects across builds, but give every snapshot an empty source tree.
-mkdir -p src obj
-mount -t tmpfs tmpfs /work/src
-tar -C src -xf /dev/vtbd1
-cd src
+mkdir -p /work/obj
+extract_sources /work/src
+cd /work/src
 export MAKEOBJDIRPREFIX=/work/obj
 
 build() {
