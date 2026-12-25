@@ -36,41 +36,74 @@ class Tools(unittest.TestCase):
                 self.assertIn(error, result.stderr)
                 self.assertFalse((self.root / ".cache").exists())
 
-    def test_snapshot_uses_working_tree(self):
-        with contextlib.chdir(self.root):
-            subprocess.run(["git", "init", "-q"], check=True)
-            script = Path("tools/kest/build.sh")
-            script.parent.mkdir(parents=True)
-            script.touch()
-            Path(".gitignore").write_text(".cache\n")
-            Path("edited").write_text("old")
-            Path("deleted").touch()
-            subprocess.run(["git", "add", "."], check=True)
+    def init_tree(self):
+        self.enterContext(contextlib.chdir(self.root))
+        subprocess.run(["git", "init", "-q"], check=True)
+        script = Path("tools/kest/build.sh")
+        script.parent.mkdir(parents=True)
+        script.touch()
+        Path(".gitignore").write_text(".cache\n")
+        build.CACHE.mkdir(parents=True)
+        return script
 
-            Path("edited").write_text("new")
-            Path("deleted").unlink()
-            Path("-new file").symlink_to("edited")
-            Path(".cache").mkdir()
-            archive = Path(".cache/src.tar")
-            build.snapshot(archive)
-            with tarfile.open(archive) as tar:
-                self.assertEqual(tar.getnames()[0], str(script))
-                self.assertCountEqual(tar.getnames(), [str(script), ".gitignore", "edited", "-new file"])
-                self.assertEqual(tar.extractfile("edited").read(), b"new")
-                self.assertEqual(tar.getmember("-new file").linkname, "edited")
+    def test_snapshot_uses_working_tree(self):
+        script = self.init_tree()
+        Path("edited").write_text("old")
+        Path("deleted").touch()
+        subprocess.run(["git", "add", "."], check=True)
+
+        Path("edited").write_text("new")
+        Path("deleted").unlink()
+        Path("-new file").symlink_to("edited")
+        build.snapshot(Path(".cache"), "full")
+        with tarfile.open(".cache/src.tar") as tar:
+            self.assertEqual(tar.getnames()[0], str(script))
+            self.assertCountEqual(tar.getnames(), [str(script), ".gitignore", "edited", "-new file"])
+            self.assertEqual(tar.extractfile("edited").read(), b"new")
+            self.assertEqual(tar.getmember("-new file").linkname, "edited")
+
+    def test_backdated_edit_across_builds(self):
+        self.init_tree()
+        source = Path("edited")
+        source.write_text("new")
+        os.utime(source, (1, 1))
+
+        def archived_time(target):
+            build.snapshot(Path(".cache"), target)
+            with tarfile.open(".cache/src.tar") as tar:
+                return tar.getmember("edited").mtime
+
+        # An edit in the same clock tick as the snapshot counts as new.
+        changed = source.stat().st_ctime_ns
+        full = build.CACHE / "full.stamp"
+        full.touch()
+        os.utime(full, ns=(changed, changed))
+        self.assertGreater(archived_time("kernel"), 1)
+
+        # Only the kernel has been rebuilt since the edit.
+        kernel = build.CACHE / "kernel.stamp"
+        kernel.touch()
+        later = changed + 1_000_000_000
+        os.utime(kernel, ns=(later, later))
+        self.assertEqual(archived_time("kernel"), 1)
+        self.assertGreater(archived_time("full"), 1)
+        # A subsequent full build covers both targets.
+        kernel.replace(full)
+        self.assertEqual(archived_time("kernel"), 1)
+        self.assertEqual(source.stat().st_mtime, 1)
 
     def test_kernel_mismatch_keeps_previous_disk(self):
-        disk = self.root / "system.raw"
+        self.init_tree()
+        disk = build.CACHE / "system.raw"
         disk.write_bytes(b"verified")
         with (
-            patch.object(build, "CACHE", self.root),
-            patch.object(build, "snapshot"),
             patch.object(build, "guest", side_effect=["installed", "different"]),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             with self.assertRaisesRegex(SystemExit, "does not match"):
                 build.main("reference", "firmware", "full")
         self.assertEqual(disk.read_bytes(), b"verified")
+        self.assertFalse((build.CACHE / "full.stamp").exists())
 
     def test_invalid_filters_fail_before_boot(self):
         for arg in ("", "-v", "/bin/cat", "a\nb"):
