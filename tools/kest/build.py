@@ -20,7 +20,11 @@ def snapshot(tmp, target):
     # A full build also updates the kernel. A kernel build leaves userland alone.
     stamps = {CACHE / "full.stamp", CACHE / stamp.name}
     since_ns = max((p.stat().st_mtime_ns for p in stamps if p.is_file()), default=0)
+    archive(tmp, since_ns)
+    return stamp
 
+
+def archive(tmp, since_ns=0):
     paths = subprocess.check_output([
         "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
     ]).split(b"\0")
@@ -49,7 +53,6 @@ def snapshot(tmp, target):
     tar(changed, "--create", "--mtime=now")
     if unchanged:
         tar(unchanged, "--append")
-    return stamp
 
 
 def guest(log, argv, command):

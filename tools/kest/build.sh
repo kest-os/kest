@@ -3,8 +3,29 @@
 set -eu
 set -o pipefail
 
-# The drive order matches build.py. Only the object disk survives a build.
 test "$(kenv smbios.system.product)" = KestBuilder
+if [ "$1" = try ]; then
+    mkdir -p /usr/src
+    mount -t tmpfs tmpfs /usr/src
+    cd /usr/src
+    tar -xf /dev/vtbd1
+    # Hide the release's tests so only freshly installed cases can run.
+    if [ ! -d "/usr/tests/$3" ]; then
+        echo "No /usr/tests/$3 on the release VM. Use ./kest build."
+        exit 1
+    fi
+    mount -t tmpfs tmpfs "/usr/tests/$3"
+    make -s -C "$2" obj
+    # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
+    make -s -C "$2" all install 2>&1 | cat
+    if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
+        echo "No tests installed in /usr/tests/$3. Use ./kest build."
+        exit 1
+    fi
+    exit 0
+fi
+
+# The drive order matches build.py. Only the object disk survives a build.
 swapon /dev/vtbd4
 if [ "$1" = new ]; then
     newfs -j /dev/vtbd2 >/dev/null

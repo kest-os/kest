@@ -57,7 +57,7 @@ class Tools(unittest.TestCase):
         self.assertFalse(Path("sys/skipped").exists())
         # Missing firmware keeps the test offline even if the guard regresses.
         os.environ["OVMF"] = str(self.root / "missing.fd")
-        for args in (["build"], ["build", "kernel"]):
+        for args in (["build"], ["build", "kernel"], ["try", "bin/cat"]):
             result = subprocess.run(["./kest", *args], text=True, capture_output=True)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stderr,
@@ -136,10 +136,36 @@ class Tools(unittest.TestCase):
         self.assertEqual(disk.read_bytes(), b"verified")
         self.assertEqual(stamp.stat().st_mtime, 1)
 
+    def test_try_uses_only_reference_and_local_sources(self):
+        self.init_tree()
+        Path("bin/cat").mkdir(parents=True)
+        Path("bin/cat/Makefile").touch()
+        Path("bin/cat/source").write_text("edit")
+
+        def guest(log, argv, command):
+            drives = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-drive"]
+            self.assertEqual(len(drives), 2)
+            self.assertIn("file=file:ref,format=qcow2,if=virtio,snapshot=on", drives)
+            self.assertTrue(drives[1].endswith(",format=raw,if=virtio,readonly=on"))
+            with tarfile.open(drives[1].split(",")[0].removeprefix("file=")) as tar:
+                self.assertEqual(tar.extractfile("bin/cat/source").read(), b"edit")
+            self.assertIn("build.sh try bin/cat bin/cat && cd /usr/tests", command)
+            self.assertIn("kyua test -r /tmp/kest.db -- bin/cat/cat_test:align", command)
+            yield "===> tests (all)"
+            yield "1/1 passed"
+
+        with patch.object(test, "run", guest), contextlib.redirect_stdout(io.StringIO()) as out:
+            test.try_build("ref", "firmware", "bin/cat", "cat_test:align")
+        self.assertIn("1/1 passed", out.getvalue())
+        self.assertEqual(list(vm.CACHE.iterdir()), [vm.CACHE / "try.log"])
+
     def test_invalid_filters_fail_before_boot(self):
-        for arg in ("", "-v", "/bin/cat", "a\nb"):
+        self.enterContext(contextlib.chdir(self.root))
+        for arg in ("", "-v", "/bin/cat", "a\nb", "../cat", "a/../cat"):
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.main([arg])
+            with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
+                test.kyua([arg], suite="bin/cat")
 
     def test_vm_startup_error_reaches_terminal(self):
         with (self.root / "serial").open("w") as log:

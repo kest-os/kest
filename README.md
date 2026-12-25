@@ -44,6 +44,29 @@ Each launch discards the previous session's writes. To download a fresh
 copy, remove `FreeBSD-15.2-RELEASE-amd64-ufs.qcow2` from the cache and run
 `./kest run` again.
 
+## Try a userland edit
+
+With a full checkout and the tools above, you can test a small change
+before building the OS. For example, edit `bin/cat/cat.c` or a test under
+`bin/cat/tests`, then run one of these commands.
+
+```sh
+./kest try bin/cat
+./kest try bin/cat cat_test:align
+./kest try tests/sys/kern/pipe pipe_kqueue_test
+```
+
+`try` boots the FreeBSD release image with two CPUs and 4 GiB of RAM. It
+copies the working tree into the VM, builds and installs one directory,
+then runs the tests it installed. The VM hides the release’s tests for
+that directory. Filters name programs or cases within the suite. See
+`.cache/kest/try.log` for the session. All guest writes are discarded.
+
+Use this for directories that build on their own and install tests under
+the matching path in `/usr/tests` (drop a leading `tests/`). The kernel,
+headers, libraries and other programs come from the release. For changes
+that depend on rebuilding those too, use `./kest build && ./kest test`.
+
 ## Build and boot the working tree
 
 Use the same Linux host with Git, GNU tar, GNU coreutils, Python 3 and its
@@ -100,7 +123,7 @@ since the previous full build, even if you rebuilt the kernel in between.
 
 `./kest test` boots the last verified `.cache/kest/system.raw` with disposable
 writes. It runs FreeBSD’s Kyua tests installed on that disk. Rebuild first
-to test local edits. Changes to test programs require a full `./kest build`.
+to test local edits. Use a full `./kest build` to update tests on that disk.
 
 ```sh
 ./kest test
