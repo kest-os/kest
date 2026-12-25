@@ -31,7 +31,9 @@ def show_results(lines):
 
 def check_filters(filters, *, directory):
     for f in filters:
-        if not f or not f.isprintable() or f.startswith(("-", "/")) or ".." in f.split("/"):
+        program, colon, case = f.partition(":")
+        if (not program or (colon and not case) or not f.isprintable()
+                or program.startswith(("-", "/")) or ".." in program.split("/")):
             example = "cat_test:align" if directory else "bin/cat/cat_test:align"
             sys.exit(f"Use relative Kyua filters, e.g. {example}")
 

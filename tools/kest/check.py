@@ -160,13 +160,16 @@ class Tools(unittest.TestCase):
         self.assertIn("1/1 passed", out.getvalue())
         self.assertEqual(list(vm.CACHE.iterdir()), [vm.CACHE / "try.log"])
 
-    def test_invalid_filters_fail_before_boot(self):
+    def test_filter_syntax_before_boot(self):
         self.enterContext(contextlib.chdir(self.root))
-        for arg in ("", "-v", "/bin/cat", "a\nb", "../cat", "a/../cat"):
+        for arg in ("", "-v", "/bin/cat", "a\nb", "../cat", "a/../cat",
+                    ":align", "cat_test:", "sub/..:align"):
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.main([arg])
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.kyua([arg], suite="bin/cat")
+        # Only the first colon separates the program from the case name.
+        self.assertIn("bin/cat/cat_test:case:", test.kyua(["cat_test:case:"], suite="bin/cat"))
 
     def test_try_checks_filters_before_download(self):
         launcher = Path("kest").resolve()
@@ -178,11 +181,13 @@ class Tools(unittest.TestCase):
         Path("bin/cat/Makefile").touch()
         os.environ["PYTHONUSERBASE"] = site.getuserbase()
         os.environ["OVMF"] = str(self.root / "missing.fd")
-        result = subprocess.run(["./kest", "try", "bin/cat", "cat_test:align", "../other"],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stderr, "Use relative Kyua filters, e.g. cat_test:align\n")
-        self.assertFalse(Path(".cache").exists())
+        for arg in ("../other", "cat_test:", ":align"):
+            with self.subTest(arg=arg):
+                result = subprocess.run(["./kest", "try", "bin/cat", "cat_test:align", arg],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "Use relative Kyua filters, e.g. cat_test:align\n")
+                self.assertFalse(Path(".cache").exists())
 
     def test_vm_startup_error_reaches_terminal(self):
         with (self.root / "serial").open("w") as log:
