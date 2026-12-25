@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import tarfile
 import tempfile
@@ -166,6 +167,22 @@ class Tools(unittest.TestCase):
                 test.main([arg])
             with self.subTest(arg=arg), self.assertRaisesRegex(SystemExit, "Kyua filters"):
                 test.kyua([arg], suite="bin/cat")
+
+    def test_try_checks_filters_before_download(self):
+        launcher = Path("kest").resolve()
+        self.enterContext(contextlib.chdir(self.root))
+        subprocess.run(["git", "init", "-q"], check=True)
+        shutil.copy(launcher, "kest")
+        Path("tools").symlink_to(launcher.parent / "tools")
+        Path("bin/cat").mkdir(parents=True)
+        Path("bin/cat/Makefile").touch()
+        os.environ["PYTHONUSERBASE"] = site.getuserbase()
+        os.environ["OVMF"] = str(self.root / "missing.fd")
+        result = subprocess.run(["./kest", "try", "bin/cat", "cat_test:align", "../other"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "Use relative Kyua filters, e.g. cat_test:align\n")
+        self.assertFalse(Path(".cache").exists())
 
     def test_vm_startup_error_reaches_terminal(self):
         with (self.root / "serial").open("w") as log:

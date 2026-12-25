@@ -29,11 +29,15 @@ def show_results(lines):
             print(line)
 
 
-def kyua(filters, listing=False, suite=None):
+def check_filters(filters, *, directory):
     for f in filters:
         if not f or not f.isprintable() or f.startswith(("-", "/")) or ".." in f.split("/"):
-            sys.exit("Use relative Kyua filters, e.g. bin/cat/cat_test:align")
+            example = "cat_test:align" if directory else "bin/cat/cat_test:align"
+            sys.exit(f"Use relative Kyua filters, e.g. {example}")
 
+
+def kyua(filters, listing=False, suite=None):
+    check_filters(filters, directory=bool(suite))
     if suite:
         filters = [f"{suite}/{f}" for f in filters] or [suite]
     args = shlex.join(filters)
@@ -77,7 +81,9 @@ def try_build(image, firmware, directory, *filters):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "try":
+        if sys.argv[1] == "check-try":
+            check_filters(sys.argv[2:], directory=True)
+        elif sys.argv[1] == "try":
             try_build(*sys.argv[2:])
         else:
             main(sys.argv[2:])
