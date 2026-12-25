@@ -1,5 +1,6 @@
 """Build the working tree in FreeBSD and boot the result before publishing it."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
@@ -11,20 +12,50 @@ from tempfile import TemporaryDirectory
 from vm import CACHE, run
 
 
-def snapshot(tmp, target):
+def snapshot(tmp, target, *, new=False):
     """Return the snapshot's start marker for publication after a verified boot."""
     # An edit made during a build can predate the object built from the old
     # source. Count changes since the snapshot started, even on a coarse clock.
     stamp = tmp / f"{target}.stamp"
     stamp.touch()
-    # A full build also updates the kernel. A kernel build leaves userland alone.
-    stamps = {CACHE / "full.stamp", CACHE / stamp.name}
-    since_ns = max((p.stat().st_mtime_ns for p in stamps if p.is_file()), default=0)
-    archive(tmp, since_ns)
+
+    def verified(name):
+        path = CACHE / f"{name}.stamp"
+        return path.stat().st_mtime_ns if path.exists() else 0
+
+    full = verified("full")
+    last = max(full, verified("kernel"))
+    since = last if target == "kernel" else full
+
+    # Moving a directory preserves its files' change times. Track the parent
+    # of each file by device and inode, even if an ancestor was renamed.
+    history = CACHE / "directories.json"
+    previous = json.loads(history.read_bytes()) if not new and history.exists() else {}
+    current = {}
+
+    def changed(path, ctime_ns):
+        directory = os.fsdecode(os.path.dirname(path)) or "."
+        if directory not in current:
+            st = os.stat(directory)
+            identity = [st.st_dev, st.st_ino]
+            entry = previous.get(directory)
+            # The most recent verified build may still have objects for
+            # the old directory. A new object disk has none.
+            if not entry or entry[:2] != identity:
+                entry = identity + [0 if new else last]
+            current[directory] = entry
+        return max(ctime_ns, current[directory][2]) >= since
+
+    archive(tmp, changed)
+    # A failed make can still update objects. Record this attempt before
+    # booting so restoring the original directory also triggers a rebuild.
+    record = tmp / history.name
+    record.write_text(json.dumps(current))
+    record.replace(history)
     return stamp
 
 
-def archive(tmp, since_ns=0):
+def archive(tmp, refresh=None):
     paths = subprocess.check_output([
         "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
     ]).split(b"\0")
@@ -37,9 +68,10 @@ def archive(tmp, since_ns=0):
         try:
             # Linux updates ctime even when an editor preserves mtime.
             ctime_ns = os.lstat(path).st_ctime_ns
+            fresh = refresh is None or refresh(path, ctime_ns)
         except (FileNotFoundError, NotADirectoryError):
             continue
-        if ctime_ns >= since_ns:
+        if fresh:
             changed.append(path)
         else:
             unchanged.append(path)
@@ -109,7 +141,7 @@ def build(image, firmware, target, jobs, tmp, log):
     blank_disk(tmp / "swap.raw", 12)
 
     print("Archiving working tree")
-    stamp = snapshot(tmp, target)
+    stamp = snapshot(tmp, target, new=(mode == "new"))
     print(f"Building with {jobs} CPUs and {jobs + 2} GiB of RAM")
     argv, command = builder(image, firmware, jobs, tmp, mode)
     argv += [
