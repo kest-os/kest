@@ -11,8 +11,8 @@ From the Linux host (recommended):
 
 Inside a running Kest guest:
 
-  kyua test -k /usr/tests/Kyuafile [filter ...]
-  kyua report --verbose --results-filter=failed,broken
+  cd /usr/tests && kyua test [filter ...]
+  cd /usr/tests && kyua report --verbose --results-filter=failed,broken
 
 Layout & Discovery
 ==================
@@ -29,8 +29,9 @@ Layout & Discovery
   (for example, lib/libcrypt/tests/). Cross-subsystem and kernel tests live
   under tests/sys/ and tests/etc/.
 
-* The top-level /usr/tests/Kyuafile and intermediate directory Kyuafiles
-  auto-discover */Kyuafile at runtime so directories stay decoupled.
+* The top-level /usr/tests/Kyuafile (and tests/etc/Kyuafile) auto-discover
+  */Kyuafile at runtime; subdirectory Kyuafiles are generated explicitly from
+  TESTS_SUBDIRS and ATF_TESTS_* / PLAIN_TESTS_* via <bsd.test.mk>.
 
 Authoring Rules
 ===============

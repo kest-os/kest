@@ -44,15 +44,40 @@ def parse_src_conf(text):
 
 
 def parse_kernel_conf(text):
-    """Parse active kernel config directives into sets by keyword."""
-    parsed = {"options": set(), "makeoptions": set(), "device": set()}
+    """Parse kernel config directives in order, honoring no* removals."""
+    parsed = {"options": {}, "makeoptions": {}, "device": set(), "includes": []}
+    add_map = {
+        "option": "options", "options": "options",
+        "makeoption": "makeoptions", "makeoptions": "makeoptions",
+    }
+    del_map = {
+        "nooption": "options", "nooptions": "options",
+        "nomakeoption": "makeoptions", "nomakeoptions": "makeoptions",
+    }
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         parts = line.split(None, 1)
-        if len(parts) == 2 and parts[0] in parsed:
-            parsed[parts[0]].add(parts[1].strip())
+        if len(parts) < 2:
+            continue
+        kw, rest = parts[0], parts[1]
+        items = [tok.strip().strip('"') for tok in rest.split(",") if tok.strip()]
+        if kw in add_map:
+            bucket = parsed[add_map[kw]]
+            for item in items:
+                key, sep, val = item.partition("=")
+                bucket[key.strip()] = val.strip() if sep else True
+        elif kw in del_map:
+            bucket = parsed[del_map[kw]]
+            for item in items:
+                bucket.pop(item.partition("=")[0].strip(), None)
+        elif kw in ("device", "devices"):
+            parsed["device"].update(items)
+        elif kw in ("nodevice", "nodevices"):
+            parsed["device"].difference_update(items)
+        elif kw == "include":
+            parsed["includes"].append(rest.strip())
     return parsed
 
 
@@ -474,7 +499,39 @@ class Tools(unittest.TestCase):
         self.assertIn("panic: unattended fault", err.getvalue())
         self.assertIn("#1 stack_frame_1", err.getvalue())
 
-        # 4. Harmless userland output starting with 'KDB: enter:' followed by newline still succeeds.
+        # 4. Breakpoint / Watchpoint DDB banners (without panic:) fail immediately.
+        for banner in ("Breakpoint at   foo+0x10: int3", "Watchpoint at   bar+0x4: movq"):
+            script = f"""
+                echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+                echo '[ thread pid 10 tid 100010 ]'
+                echo '{banner}'
+                printf 'db> '
+                sleep 30
+            """
+            with self.subTest(banner=banner), (self.root / "bp_ddb").open("w") as log:
+                self.assert_vm_error(vm.run(log, ["sh", "-c", script], "true"),
+                                     "Guest entered kernel debugger (DDB)")
+
+        # 5. A panic that stalls without rebooting or entering DDB fails after PANIC_GRACE_TIMEOUT.
+        stalled = """
+            echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+            echo 'panic: stalled fault'
+            echo 'cpuid = 0'
+            echo 'KDB: stack backtrace:'
+            echo '#0 stalled_frame'
+            sleep 30
+        """
+        with (
+            patch.object(vm, "PANIC_GRACE_TIMEOUT", 0.5),
+            (self.root / "stalled").open("w") as log,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            with self.assertRaises(SystemExit):
+                list(vm.run(log, ["sh", "-c", stalled], "true"))
+        self.assertIn("Guest panicked (stalled before reboot)", err.getvalue())
+        self.assertIn("#0 stalled_frame", err.getvalue())
+
+        # 6. Harmless userland output starting with 'KDB: enter:' followed by newline still succeeds.
         harmless = """
             echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
             echo 'KDB: enter: harmless test line'
@@ -500,12 +557,20 @@ class Tools(unittest.TestCase):
             "# options WITNESS\n"
             "options WITNESS_SKIPSPIN\n"
             "options KDB_UNATTENDED # unattended panic reboot\n"
+            "options PANIC_REBOOT_WAIT_TIME=0\n"
             "makeoptions NO_MODULES=yes\n"
+            "device epair\n"
+            "nooptions KDB_UNATTENDED\n"
+            "options PANIC_REBOOT_WAIT_TIME=15\n"
+            "nomakeoptions NO_MODULES\n"
+            "nodevice epair\n"
         )
         self.assertNotIn("WITNESS", kern["options"])
         self.assertIn("WITNESS_SKIPSPIN", kern["options"])
-        self.assertIn("KDB_UNATTENDED", kern["options"])
-        self.assertIn("NO_MODULES=yes", kern["makeoptions"])
+        self.assertNotIn("KDB_UNATTENDED", kern["options"])
+        self.assertEqual(kern["options"]["PANIC_REBOOT_WAIT_TIME"], "15")
+        self.assertNotIn("NO_MODULES", kern["makeoptions"])
+        self.assertNotIn("epair", kern["device"])
 
     def test_sparse_checkout_detection_and_missing_kernel_conf(self):
         self.init_tree()
@@ -526,11 +591,13 @@ class Tools(unittest.TestCase):
         kernel = Path("sys/amd64/conf/KEST")
         self.assertTrue(kernel.is_file(), "Missing sys/amd64/conf/KEST in complete checkout")
         conf = parse_kernel_conf(kernel.read_text())
-        for opt in ("INVARIANTS", "INVARIANT_SUPPORT", "WITNESS", "KDB", "KDB_TRACE",
-                    "KDB_UNATTENDED", "PANIC_REBOOT_WAIT_TIME=0", "DDB", "VIMAGE"):
-            self.assertIn(opt, conf["options"], f"Missing active option {opt} in KEST")
-        for mopt in ("NO_MODULES=yes", "DEBUG=-g"):
-            self.assertIn(mopt, conf["makeoptions"], f"Missing active makeoption {mopt} in KEST")
+        self.assertEqual(conf["includes"], [], "KEST must remain self-contained (no include)")
+        for opt in ("INVARIANTS", "INVARIANT_SUPPORT", "WITNESS", "KDB",
+                    "KDB_TRACE", "KDB_UNATTENDED", "DDB", "VIMAGE"):
+            self.assertIs(conf["options"].get(opt), True, f"Missing active option {opt} in KEST")
+        self.assertEqual(conf["options"].get("PANIC_REBOOT_WAIT_TIME"), "0")
+        self.assertEqual(conf["makeoptions"].get("NO_MODULES"), "yes")
+        self.assertEqual(conf["makeoptions"].get("DEBUG"), "-g")
         shells = [line.strip() for line in Path("etc/shells").read_text().splitlines()
                   if line.strip() and not line.strip().startswith("#")]
         self.assertIn("/bin/sh", shells)

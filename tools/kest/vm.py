@@ -10,6 +10,8 @@ except ImportError:
     sys.exit("Install the Python pexpect package to build or test Kest")
 
 CACHE = Path(".cache/kest")
+PANIC_GRACE_TIMEOUT = 15
+_DDB_BANNERS = ("KDB: enter:", "Stopped at", "Breakpoint at", "Watchpoint at")
 
 
 class _EnteredDDB(Exception):
@@ -86,6 +88,7 @@ def run(log, argv, command):
             for offset in range(0, len(script), 64):
                 vm.send(script[offset:offset + 64])
             vm.timeout = 3600
+            panicked = False
             partial = ""
             while True:
                 match = vm.expect_exact(["\n", "db> ", pexpect.EOF])
@@ -94,7 +97,7 @@ def run(log, argv, command):
                     prior = "\n".join(recent)
                     if not chunk.strip("\r") and (
                         _has_kernel_panic(prior)
-                        or any(l.startswith(("KDB: enter:", "Stopped at")) for l in recent)
+                        or any(l.startswith(_DDB_BANNERS) for l in recent)
                     ):
                         raise _EnteredDDB(prior + "\ndb> ")
                     partial = chunk + "db> "
@@ -107,6 +110,10 @@ def run(log, argv, command):
                         yield line
                     break
                 recent.append(line)
+                if not panicked and _has_kernel_panic("\n".join(recent)):
+                    # Bound stalled panics so a hang before reboot cannot wait an hour.
+                    panicked = True
+                    vm.timeout = PANIC_GRACE_TIMEOUT
                 # A command can leave output on the same line as its status.
                 prefix, found, code = line.partition(marker)
                 if found and code.isdecimal():
@@ -129,7 +136,9 @@ def run(log, argv, command):
         fail("VM console closed unexpectedly", vm.before or "")
     except pexpect.TIMEOUT:
         combined = "\n".join(recent) + "\n" + (vm.before or "")
-        fail("VM console timed out", combined, panic=_has_kernel_panic(combined))
+        if panicked or _has_kernel_panic(combined):
+            fail("Guest panicked (stalled before reboot)", combined, panic=True)
+        fail("VM console timed out", combined)
     if vm.signalstatus is not None:
         fail(f"VM stopped by signal {vm.signalstatus}")
     if vm.exitstatus != 0:

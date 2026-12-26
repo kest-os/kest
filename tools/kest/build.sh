@@ -22,9 +22,48 @@ if [ "$1" = try ]; then
         exit 1
     fi
     mount -t tmpfs tmpfs "/usr/tests/$3"
+    # Record every non-test file installed by make so INTERNALPROG or a
+    # skipped install cannot silently test the release VM's old binary.
+    cat > /tmp/kest-install <<'EOF'
+#!/bin/sh
+set -eu
+/usr/bin/install "$@"
+for arg do
+    case "$arg" in
+    -d) exit 0 ;;
+    --) break ;;
+    esac
+done
+eval "dest=\${$#}"
+case "$dest" in
+/usr/tests/*|/usr/lib/debug/*|/usr/share/man/*) ;;
+/*) printf '%s\n' "$dest" >> /tmp/kest-installed ;;
+esac
+EOF
+    chmod +x /tmp/kest-install
+    : > /tmp/kest-installed
+    case "$2" in
+    tests/*) ;;
+    *)
+        internal=$(make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" -V INTERNALPROG)
+        if [ -n "$internal" ]; then
+            echo "INTERNALPROG suppresses installation in $2. Use ./kest build."
+            exit 1
+        fi
+        ;;
+    esac
     make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
-    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" all install 2>&1 | cat
+    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" all install INSTALL=/tmp/kest-install 2>&1 | cat
+    case "$2" in
+    tests/*) ;;
+    *)
+        if [ ! -s /tmp/kest-installed ]; then
+            echo "No system artifact installed by $2 (only tests). Use ./kest build."
+            exit 1
+        fi
+        ;;
+    esac
     if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
         echo "No tests installed in /usr/tests/$3. Use ./kest build."
         exit 1

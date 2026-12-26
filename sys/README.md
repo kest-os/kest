@@ -30,10 +30,11 @@ From the repository root:
 | `dev/` | Active drivers (`acpi`, `pci`, `uart`, `virtio/*`, `random`, `kvm_clock`, etc.) |
 | `net/`, `netinet/`, `netinet6/`, `netlink/` | Core networking, IPv4/IPv6, `epair`/`VIMAGE`, BPF, netlink |
 | `ddb/`, `gdb/` | Interactive kernel debugger (`DDB`) and remote GDB stub |
+| `security/` | Audit and MAC syscall stubs compiled as standard kernel sources |
 | `contrib/` | Vendored kernel code (ACPICA, ConcurrencyKit, LZ4, zlib, zstd, etc.) |
 | `tools/` | Kernel code generators (see `sys/tools/syscalls/README.md` for `syscalls.master`) |
 
 Other directories currently retained in `sys/` (such as `cam/`, `compat/`,
-`net80211/`, `netgraph/`, `netipsec/`, `netpfil/`, `opencrypto/`, `security/`)
-are not compiled into `KEST` today; their headers remain coupled to kept
-userland tools or `/usr/include` installs.
+`net80211/`, `netgraph/`, `netipsec/`, `netpfil/`, `opencrypto/`) are not
+compiled into `KEST` today; their headers remain coupled to kept userland tools
+or `/usr/include` installs.

@@ -1,73 +1,14 @@
-#
-#
-# The common user-driven targets are (for a complete list, see build(7)):
-#
-# universe            - *Really* build *everything* (buildworld and
-#                       all kernels on all architectures).  Define
-#                       MAKE_JUST_KERNELS or WITHOUT_WORLDS to only build kernels,
-#                       MAKE_JUST_WORLDS or WITHOUT_KERNELS to only build userland.
-# tinderbox           - Same as universe, but presents a list of failed build
-#                       targets and exits with an error if there were any.
-# worlds	      - Same as universe, except just makes the worlds.
-# kernels	      - Same as universe, except just makes the kernels.
-# buildworld          - Rebuild *everything*, including glue to help do
-#                       upgrades.
-# installworld        - Install everything built by "buildworld".
-# world               - buildworld + installworld, no kernel.
-# buildkernel         - Rebuild the kernel and the kernel-modules.
-# installkernel       - Install the kernel and the kernel-modules.
-# installkernel.debug
-# reinstallkernel     - Reinstall the kernel and the kernel-modules.
-# reinstallkernel.debug
-# kernel              - buildkernel + installkernel.
-# kernel-toolchain    - Builds the subset of world necessary to build a kernel
-# kernel-toolchains   - Build kernel-toolchain for all universe targets.
-# doxygen             - Build API documentation of the kernel, needs doxygen, TeX, and graphviz.
-# checkworld          - Run test suite on installed world.
-# check-old           - List obsolete directories/files/libraries.
-# check-old-dirs      - List obsolete directories.
-# check-old-files     - List obsolete files.
-# check-old-libs      - List obsolete libraries.
-# delete-old          - Delete obsolete directories/files.
-# delete-old-dirs     - Delete obsolete directories.
-# delete-old-files    - Delete obsolete files.
-# delete-old-libs     - Delete obsolete libraries.
-# list-old-dirs       - Raw list of possibly obsolete directories.
-# list-old-files      - Raw list of possibly obsolete files.
-# list-old-libs       - Raw list of possibly obsolete libraries.
-# targets             - Print a list of supported TARGET/TARGET_ARCH pairs
-#                       for world and kernel targets.
-# toolchains          - Build a toolchain for all world and kernel targets.
-# makeman             - Regenerate src.conf(5)
-# sysent              - (Re)build syscall entries from syscalls.master.
-# xdev                - xdev-build + xdev-install for the architecture
-#                       specified with TARGET and TARGET_ARCH.
-# xdev-build          - Build cross-development tools.
-# xdev-install        - Install cross-development tools.
-# xdev-links          - Create traditional links in /usr/bin for cc, etc
-# native-xtools       - Create host binaries that produce target objects
-#                       for use in qemu user-mode jails.  TARGET and
-#                       TARGET_ARCH should be defined.
-# native-xtools-install
-#                     - Install the files to the given DESTDIR/NXTP where
-#                       NXTP defaults to /nxb-bin.
-#
-# This makefile is simple by design. The FreeBSD make automatically reads
-# the /usr/share/mk/sys.mk unless the -m argument is specified on the
-# command line. By keeping this makefile simple, it doesn't matter too
-# much how different the installed mk files are from those in the source
-# tree. This makefile executes a child make process, forcing it to use
-# the mk files from the source tree which are supposed to DTRT.
-#
-# Most user-driven targets are implemented in Makefile.inc1.
+# Top-level OS Makefile.
 #
 # To build, boot, and test Kest from a Linux host, use ./kest (see README.md).
 # tools/kest/build.sh invokes buildworld/buildkernel/installworld/installkernel
 # inside the disposable builder VM with SRCCONF=tools/kest/src.conf and
 # KERNCONF=KEST.
 #
-# Targets that begin with underscore are internal targets intended for
-# developer convenience only.
+# This wrapper forwards user-driven targets to Makefile.inc1 while forcing make
+# to load share/mk from this source tree rather than the host builder.
+#
+# Targets beginning with an underscore are internal implementation details.
 #
 
 # Include jobs.mk early if we need it.
