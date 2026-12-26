@@ -1,19 +1,31 @@
 # Working on Kest
 
-Read [PRINCIPLES.md](PRINCIPLES.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
-[README.md](README.md) documents the commands and the FreeBSD baseline.
+Read [PRINCIPLES.md](PRINCIPLES.md) and [README.md](README.md) first.
 
-- Start with the smallest test that can distinguish the two behaviors.
-- The `kest` script dispatches to `tools/kest/`. The host runs Python and
-  QEMU. Only the disposable FreeBSD builder runs `tools/kest/build.sh`.
-- `./kest try bin/cat` builds one directory and runs its tests on the
-  FreeBSD release VM. Other components still come from the release.
-- `./kest test` runs the last verified disk. Rebuild after edits, including
-  edits to installed tests. Report what actually ran and what you skipped.
-- Keep changes to imported code narrow enough to review against FreeBSD.
+## Layout & Tooling
 
-## Code Review Rules
+- `./kest` dispatches to `tools/kest/` (Python + QEMU on the Linux host).
+- Only the disposable FreeBSD builder VM executes `tools/kest/build.sh`.
+- Kest is an independent OS bootstrapped from FreeBSD 15.2 (`188a89823921`).
+  Do not preserve legacy FreeBSD compatibility, unused architectures, or dead
+  subsystems just to keep upstream diffs narrow.
 
-- Flag checks that can pass with a stale disk, unmatched test or failed guest.
-- Flag paths where a failed build can replace a verified image.
-- Flag writes to host devices or shared images from the VM tooling.
+## Workflow
+
+- Start with the smallest check that distinguishes broken from fixed.
+- Run `./kest check` after any change to `./kest` or `tools/kest/`.
+- `./kest try <dir>` builds and tests one standalone userland directory on the
+  release VM (other libraries and kernel still come from the release).
+- `./kest build` builds and boot-verifies the full OS; `./kest build kernel`
+  rebuilds and boot-verifies only the kernel.
+- `./kest test` and `./kest exec` run against the last verified image in
+  `.cache/kest/system.raw`. Rebuild after edits before testing, and report
+  exactly what ran and what was skipped.
+
+## Review Rules
+
+- Flag any path that can false-pass (stale disk, unmatched test, skipped install,
+  swallowed exit status, or unclean guest shutdown).
+- Flag any path where a failed build can overwrite `.cache/kest/system.raw`.
+- Flag any VM tooling that writes to host devices or shared reference images.
+- Flag unnecessary complexity, legacy bloat, or outdated documentation.

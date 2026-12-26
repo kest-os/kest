@@ -14,31 +14,34 @@ require() {
 }
 
 usage() {
-    echo "usage: ./kest check" >&2
-    echo "       ./kest try directory [filter ...]" >&2
-    echo "       ./kest build [kernel]" >&2
-    echo "       ./kest test [--list] [filter ...]" >&2
-    echo "       ./kest run [disk.raw]" >&2
-    exit 2
+    echo 'Usage
+  ./kest check                      Check the tools offline.
+  ./kest try dir [filter ...]       Build and test a directory on the release.
+  ./kest build [kernel]             Build and boot the tree or just the kernel.
+  ./kest test [--list] [filter ...] Run tests on the last verified build.
+  ./kest exec command [arg ...]     Run a command on the last verified build.
+  ./kest run [disk.raw]             Boot a snapshot of the release or a disk.'
+    exit "$1"
 }
 
 root=$(dirname "$(realpath "$0")")
-if [ "$#" -eq 1 ] && [ "$1" = check ]; then
+case "$#:${1:-}" in
+1:-h|1:--help) usage 0 ;;
+1:check)
     cd "$root"
     sh -n kest
     sh -n tools/kest/build.sh
     exec python3 -B tools/kest/check.py
-fi
-if [ "${1:-}" = test ]; then
+    ;;
+1:exec) usage 2 >&2 ;;
+*:test|*:exec)
     cd "$root"
     exec python3 -Bu tools/kest/test.py "$@"
-fi
-
-case "$#:${1:-}" in
+    ;;
 1:run|2:run|1:build) ;;
-2:build) [ "$2" = kernel ] || usage ;;
-*:try) [ "$#" -ge 2 ] || usage ;;
-*) usage ;;
+2:build) [ "$2" = kernel ] || usage 2 >&2 ;;
+*:try) [ "$#" -ge 2 ] || usage 2 >&2 ;;
+*) usage 2 >&2 ;;
 esac
 
 # Reject unusable hosts before downloading the reference VM.

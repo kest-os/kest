@@ -83,13 +83,19 @@ else
     build distribution DESTDIR=/mnt
     echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
     echo 'hostname="kest"' > /mnt/etc/rc.conf
+fi
+build -j"$jobs" installkernel KERNCONF=GENERIC DESTDIR=/mnt
+if [ "$1" != kernel ]; then
     mkdir -p /mnt/boot/efi
     mount_msdosfs /dev/vtbd3p1 /mnt/boot/efi
     mkdir -p /mnt/boot/efi/EFI/BOOT
     cp /mnt/boot/loader.efi /mnt/boot/efi/EFI/BOOT/BOOTX64.EFI
+    # Include the EFI partition. Omit timestamps and mtree's host header.
+    echo "Hashing installed files"
+    files=$(LC_ALL=C mtree -cn -k type,uid,gid,mode,flags,nlink,link,sha256digest -p /mnt | sha256)
+    echo "Installed files SHA-256 $files"
     umount /mnt/boot/efi
 fi
-build -j"$jobs" installkernel KERNCONF=GENERIC DESTDIR=/mnt
 sha256 -q /mnt/boot/kernel/kernel
 umount /mnt
 cd /
