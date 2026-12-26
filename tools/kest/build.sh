@@ -81,7 +81,7 @@ EOF
         done
     }
     record_release_links() {
-        [ -e "$1" ] || return 0
+        [ -e "$1" ] && [ ! -d "$1" ] || return 0
         old_ino=$(stat -f '%d:%i' "$1")
         for root_dir in /bin /sbin /usr/bin /usr/sbin /usr/libexec /lib /usr/lib; do
             [ -d "$root_dir" ] || continue
@@ -100,10 +100,19 @@ EOF
             echo "INTERNALPROG suppresses installation in $try_dir. Use ./kest build."
             exit 1
         fi
+        # Record the directory's canonical release binary too so renaming PROG,
+        # PROGNAME, or BINDIR cannot leave the release VM's old binary behind.
+        case "$try_dir" in
+        bin/*|sbin/*) record_release_links "/$try_dir" ;;
+        usr.bin/*) record_release_links "/usr/bin/${try_dir#usr.bin/}" ;;
+        usr.sbin/*) record_release_links "/usr/sbin/${try_dir#usr.sbin/}" ;;
+        libexec/*) record_release_links "/usr/libexec/${try_dir#libexec/}" ;;
+        esac
         prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
         if [ -n "$prog" ]; then
             bindir=$(try_make -V BINDIR)
             progname=$(try_make -V PROGNAME)
+            record_release_links "${bindir%/}/$prog"
             record_release_links "${bindir%/}/${progname:-$prog}"
         fi
         progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
