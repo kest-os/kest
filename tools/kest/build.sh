@@ -80,6 +80,17 @@ EOF
             fi
         done
     }
+    record_release_links() {
+        [ -e "$1" ] || return 0
+        old_ino=$(stat -f '%d:%i' "$1")
+        for root_dir in /bin /sbin /usr/bin /usr/sbin /usr/libexec /lib /usr/lib; do
+            [ -d "$root_dir" ] || continue
+            find "$root_dir" -xdev -samefile "$1" 2>/dev/null | while IFS= read -r alias_path; do
+                printf '%s %s\n' "$old_ino" "$alias_path" >> /tmp/kest-release-links
+            done
+        done
+    }
+    : > /tmp/kest-release-links
     case "$try_dir" in
     tests/*) ;;
     *)
@@ -87,6 +98,38 @@ EOF
         if [ -n "$internal" ]; then
             echo "INTERNALPROG suppresses installation in $try_dir. Use ./kest build."
             exit 1
+        fi
+        prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
+        if [ -n "$prog" ]; then
+            bindir=$(try_make -V BINDIR)
+            progname=$(try_make -V PROGNAME)
+            record_release_links "${bindir%/}/${progname:-$prog}"
+        fi
+        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
+            default_bindir=$(try_make -V BINDIR)
+            for p in $progs; do
+                p_bin=$(try_make -V "BINDIR.$p")
+                p_name=$(try_make -V "PROGNAME.$p")
+                expected="${p_bin:-$default_bindir}"
+                record_release_links "${expected%/}/${p_name:-$p}"
+            done
+        fi
+        scripts=$(try_make -V SCRIPTS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$scripts" | tr -d '[:space:]')" ]; then
+            default_sdir=$(try_make -V SCRIPTSDIR)
+            for s in $scripts; do
+                stail=${s##*/}
+                s_dir=$(try_make -V "SCRIPTSDIR_$stail")
+                s_name=$(try_make -V "SCRIPTSNAME_$stail")
+                expected="${s_dir:-$default_sdir}"
+                record_release_links "${expected%/}/${s_name:-${stail%.*}}"
+            done
+        fi
+        shlib=$(try_make -V SHLIB_NAME)
+        if [ -n "$shlib" ]; then
+            shlibdir=$(try_make -V SHLIBDIR)
+            record_release_links "${shlibdir%/}/$shlib"
         fi
         ;;
     esac
@@ -97,10 +140,7 @@ EOF
     tests/*) ;;
     *)
         checked=0
-        prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
-        if [ -n "$prog" ]; then
-            bindir=$(try_make -V BINDIR)
-            progname=$(try_make -V PROGNAME)
+        if [ -n "${prog:-}" ]; then
             expected="${bindir%/}/${progname:-$prog}"
             checked=1
             if ! grep -Fxq "$expected" /tmp/kest-installed; then
@@ -108,9 +148,7 @@ EOF
                 exit 1
             fi
         fi
-        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
-        if [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
-            default_bindir=$(try_make -V BINDIR)
+        if [ -n "$(printf '%s' "${progs:-}" | tr -d '[:space:]')" ]; then
             for p in $progs; do
                 p_bin=$(try_make -V "BINDIR.$p")
                 p_name=$(try_make -V "PROGNAME.$p")
@@ -123,9 +161,7 @@ EOF
                 fi
             done
         fi
-        scripts=$(try_make -V SCRIPTS | tr '\n' ' ')
-        if [ -n "$(printf '%s' "$scripts" | tr -d '[:space:]')" ]; then
-            default_sdir=$(try_make -V SCRIPTSDIR)
+        if [ -n "$(printf '%s' "${scripts:-}" | tr -d '[:space:]')" ]; then
             for s in $scripts; do
                 stail=${s##*/}
                 s_dir=$(try_make -V "SCRIPTSDIR_$stail")
@@ -139,9 +175,7 @@ EOF
                 fi
             done
         fi
-        shlib=$(try_make -V SHLIB_NAME)
-        if [ -n "$shlib" ]; then
-            shlibdir=$(try_make -V SHLIBDIR)
+        if [ -n "${shlib:-}" ]; then
             expected="${shlibdir%/}/$shlib"
             checked=1
             if ! grep -Fxq "$expected" /tmp/kest-installed; then
@@ -163,6 +197,14 @@ EOF
             echo "No system artifact installed by $try_dir (only tests). Use ./kest build."
             exit 1
         fi
+        # Remove any stale release hard link to an old replaced inode that the
+        # working tree no longer installs (e.g. removed LINKS= alias).
+        while read -r old_ino alias_path; do
+            [ -n "$alias_path" ] && [ -e "$alias_path" ] || continue
+            if ! grep -Fxq "$alias_path" /tmp/kest-installed && [ "$(stat -f '%d:%i' "$alias_path")" = "$old_ino" ]; then
+                rm -f "$alias_path"
+            fi
+        done < /tmp/kest-release-links
         ;;
     esac
     if [ ! -f "/usr/tests/$try_suite/Kyuafile" ]; then
