@@ -179,11 +179,9 @@ SUBDIR=	alias \
 # NB: keep these sorted by MK_* knobs
 
 SUBDIR.${MK_BSD_CPIO}+=	cpio
-SUBDIR.${MK_DIALOG}+=	dpv
 .if ${MK_GNU_DIFF} == "no"
 SUBDIR+=		diff3
 .endif
-SUBDIR.${MK_HESIOD}+=	hesinfo
 SUBDIR.${MK_ICONV}+=	iconv
 SUBDIR.${MK_ICONV}+=	mkcsmapper
 SUBDIR.${MK_ICONV}+=	mkesdb

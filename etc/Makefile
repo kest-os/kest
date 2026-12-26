@@ -11,17 +11,6 @@ NLS_ALIASES=	POSIX C \
 UPDATE_DEPENDFILE=	no
 
 SUBDIR+=termcap
-.if ${MK_SENDMAIL} != "no"
-SUBDIR+=sendmail
-.endif
-
-# NB: keep these sorted by MK_* knobs
-
-ETCMAIL=aliases
-.if ${MK_SENDMAIL} != "no"
-ETCMAIL_SENDMAIL+=Makefile README access.sample virtusertable.sample \
-	mailertable.sample
-.endif
 
 # Special top level files for FreeBSD
 FREEBSD=COPYRIGHT
@@ -53,11 +42,7 @@ distribution:
 	@echo "set DESTDIR before running \"make ${.TARGET}\""
 	@false
 .endif
-.if ${MK_MITKRB5} != "no"
-	${_+_}cd ${.CURDIR}/gss-krb5; ${MAKE} install
-.else
 	${_+_}cd ${.CURDIR}/gss; ${MAKE} install
-.endif
 	${_+_}cd ${.CURDIR}/mtree; ${MAKE} install
 	${_+_}cd ${SRCTOP}/share/termcap; ${MAKE} etc-termcap
 	${_+_}cd ${SRCTOP}/usr.sbin/rmt; ${MAKE} etc-rmt
@@ -72,32 +57,11 @@ distribution:
 			${DESTDIR}/etc/unbound; \
 	fi
 .endif
-.if ${MK_SENDMAIL} != "no"
-	${_+_}cd ${.CURDIR}/sendmail; ${MAKE} distribution
-.endif
 .if ${MK_KERBEROS} != "no"
 	cd ${.CURDIR}/root; \
 	    ${INSTALL} -o ${BINOWN} -g ${BINGRP} -m 644 \
 		-T "package=runtime,config" \
 		dot.k5login ${DESTDIR}/root/.k5login;
-.endif
-
-.if ${MK_MAIL} != "no"
-	cd ${.CURDIR}/mail; ${INSTALL} -o ${BINOWN} -g ${BINGRP} -m 644 \
-	    -T "package=runtime,config" ${ETCMAIL} ${DESTDIR}/etc/mail
-# If NO_ROOT is defined, we are doing a stage install and always need to
-# install the /etc/aliases symlink, otherwise, don't overwrite the user's
-# existing symlink.
-	if [ "${NO_ROOT:Dtrue}" = true -o \( -f ${DESTDIR}/etc/mail/aliases -a \
-	   ! -f ${DESTDIR}/etc/aliases \) ]; then \
-		${INSTALL_SYMLINK} -Tpackage=runtime mail/aliases \
-			${DESTDIR}/etc/aliases; \
-	fi
-.endif	# ${MK_MAIL} != "no"
-
-.if ${MK_SENDMAIL} != "no"
-	cd ${.CURDIR}/mail; ${INSTALL} -o ${BINOWN} -g ${BINGRP} -m 644 \
-		-T "package=sendmail" ${ETCMAIL_SENDMAIL} ${DESTDIR}/etc/mail
 .endif
 	cd ${.CURDIR}/..; ${INSTALL} -o ${BINOWN} -g ${BINGRP} -m 444 \
 		-T "package=runtime" ${FREEBSD} ${DESTDIR}/

@@ -18,9 +18,8 @@ MLINKS=		crypt.3 crypt_get_format.3 crypt.3 crypt_r.3 \
 CFLAGS+=	-I${SRCTOP}/lib/libmd \
 		-I${SRCTOP}/sys/crypto/sha2
 
-# Pull in the strong crypto, if it is present.
-.if exists(${SRCTOP}/secure/lib/libcrypt) && ${MK_CRYPT} != "no"
-.PATH:		${SRCTOP}/secure/lib/libcrypt
+# Pull in DES and Blowfish support when enabled.
+.if ${MK_CRYPT} != "no"
 SRCS+=		crypt-des.c crypt-blowfish.c blowfish.c
 CFLAGS+=	-I${.CURDIR} -DHAS_DES -DHAS_BLOWFISH
 .endif

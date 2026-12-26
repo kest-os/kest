@@ -125,10 +125,8 @@ SUBDIR_DEPEND_libcam= libsbuf
 SUBDIR_DEPEND_libcasper= libnv
 SUBDIR_DEPEND_libcrypt= libmd
 SUBDIR_DEPEND_libdevstat= libkvm
-SUBDIR_DEPEND_libdpv= libfigpar ncurses libutil
 SUBDIR_DEPEND_libedit= ncurses
 SUBDIR_DEPEND_libgeom= libexpat libsbuf
-SUBDIR_DEPEND_libmagic= libz
 SUBDIR_DEPEND_libmemstat= libkvm
 SUBDIR_DEPEND_libpam= libcrypt ${_libradius} librpcsvc libtacplus libutil ${_libypclnt} ${_libcom_err}
 SUBDIR_DEPEND_libpjdlog= libutil
@@ -146,9 +144,7 @@ SUBDIR_DEPEND_nss_tacplus= libtacplus
 
 # NB: keep these sorted by MK_* knobs
 
-SUBDIR.${MK_BEARSSL}+=	libbearssl libsecureboot
-SUBDIR.${MK_DIALOG}+=	libdpv libfigpar
-SUBDIR.${MK_FILE}+=	libmagic
+SUBDIR.${MK_DIALOG}+=	libfigpar
 SUBDIR.${MK_ICONV}+=	libiconv_modules
 
 # The libraries under libclang_rt can only be built by clang.

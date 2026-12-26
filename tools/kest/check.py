@@ -335,13 +335,12 @@ class Tools(unittest.TestCase):
                                 continue
                             if not (path.parent / tok).is_dir():
                                 orphaned_subdirs.append(f"{rel}:{lineno}: {tok}")
-                if not rel.startswith("gnu/"):
-                    m = path_re.match(text)
-                    if m:
-                        for tok in m.group(1).split():
-                            if tok.startswith("${SRCTOP}/") and "$" not in tok[10:]:
-                                if not Path(tok[10:]).exists():
-                                    dangling_paths.append(f"{rel}:{lineno}: {tok}")
+                m = path_re.match(text)
+                if m:
+                    for tok in m.group(1).split():
+                        if tok.startswith("${SRCTOP}/") and "$" not in tok[10:]:
+                            if not Path(tok[10:]).exists():
+                                dangling_paths.append(f"{rel}:{lineno}: {tok}")
         self.assertEqual(orphaned_subdirs, [], "Orphaned SUBDIR entries")
         self.assertEqual(dangling_paths, [], "Dangling .PATH ${SRCTOP} entries")
 
