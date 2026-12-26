@@ -52,7 +52,7 @@ export MAKEOBJDIRPREFIX=/work/obj
 build() {
     echo "make $*"
     # During long parallel builds, show one current target per minute.
-    if ! make "$@" 2>&1 | tee /work/make.log | awk '
+    if ! make SRCCONF=/work/src/tools/kest/src.conf __MAKE_CONF=/dev/null "$@" 2>&1 | tee /work/make.log | awk '
         /^>>>|error:/ || (/^--- .* ---$/ && systime() - last >= 60) {
             print
             fflush()
@@ -68,7 +68,7 @@ jobs=$(sysctl -n hw.ncpu)
 if [ "$1" != kernel ]; then
     build -j"$jobs" buildworld
 fi
-build -j"$jobs" buildkernel KERNCONF=GENERIC
+build -j"$jobs" buildkernel KERNCONF=KEST
 
 if [ "$1" = kernel ]; then
     mount /dev/gpt/kestroot /mnt
@@ -84,7 +84,7 @@ else
     echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
     echo 'hostname="kest"' > /mnt/etc/rc.conf
 fi
-build -j"$jobs" installkernel KERNCONF=GENERIC DESTDIR=/mnt
+build -j"$jobs" installkernel KERNCONF=KEST DESTDIR=/mnt
 if [ "$1" != kernel ]; then
     mkdir -p /mnt/boot/efi
     mount_msdosfs /dev/vtbd3p1 /mnt/boot/efi

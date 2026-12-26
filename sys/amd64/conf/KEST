@@ -1,0 +1,75 @@
+#
+# KEST -- Minimal, debug-instrumented amd64 kernel for Kest.
+#
+
+cpu		HAMMER
+ident		KEST
+
+makeoptions	DEBUG=-g		# Kernel symbols for panic backtraces
+makeoptions	NO_MODULES=yes		# Build only what Kest uses
+
+# Core scheduler and SMP
+options 	SCHED_ULE
+options 	PREEMPTION
+options 	SMP
+
+# Networking
+options 	INET
+options 	INET6
+
+# Filesystems and storage
+options 	FFS
+options 	SOFTUPDATES
+options 	UFS_DIRHASH
+options 	TMPFS
+options 	MSDOSFS
+options 	PSEUDOFS
+options 	PROCFS
+options 	P9FS
+options 	GEOM_LABEL
+
+# POSIX, IPC, and Capsicum
+options 	SYSVSHM
+options 	SYSVMSG
+options 	SYSVSEM
+options 	_KPOSIX_PRIORITY_SCHEDULING
+options 	CAPABILITY_MODE
+options 	CAPABILITIES
+options 	KTRACE
+options 	STACK
+options 	PRINTF_BUFR_SIZE=128
+options 	INCLUDE_CONFIG_FILE
+
+# Runtime bug oracles (always on in development builds)
+options 	KDB
+options 	KDB_TRACE
+options 	DDB
+options 	INVARIANTS
+options 	INVARIANT_SUPPORT
+options 	WITNESS
+options 	WITNESS_SKIPSPIN
+options 	DEADLKRES
+options 	QUEUE_MACRO_DEBUG_TRASH
+options 	MALLOC_DEBUG_MAXZONES=8
+
+# Platform and console
+device		acpi
+device		pci
+device		uart
+
+# Core pseudo-devices and entropy
+device		loop
+device		ether
+device		bpf
+device		md
+device		rdrand_rng
+
+# VirtIO and KVM
+device		virtio
+device		virtio_pci
+device		virtio_blk
+device		vtnet
+device		virtio_console
+device		virtio_random
+device		virtio_p9fs
+device		kvm_clock
