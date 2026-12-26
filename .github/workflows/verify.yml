@@ -41,7 +41,7 @@ jobs:
           test -z "$(git status --porcelain)"
           test ! -e .cache/kest
           # Use the device group for every VM, even if /dev/kvm is recreated.
-          sg kvm -c './kest build && ./kest test'
+          sg kvm -c './kest try bin/cat && ./kest build && ./kest test'
       - name: Show the last guest output
         if: failure() && hashFiles('.cache/kest/*.log') != ''
         run: tail -n 100 .cache/kest/*.log

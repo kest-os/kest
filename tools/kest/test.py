@@ -1,8 +1,12 @@
-"""Run selected FreeBSD tests on the last verified Kest disk."""
+"""Run FreeBSD tests on a verified disk or try one directory on the release VM."""
 import fcntl
+from pathlib import Path
 import shlex
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
+import build
 from vm import CACHE, run
 
 SMOKE = ["bin/cat", "sys/kern/pipe/pipe_kqueue_test"]
@@ -11,8 +15,11 @@ SMOKE = ["bin/cat", "sys/kern/pipe/pipe_kqueue_test"]
 def show_results(lines):
     # Keep the verbose report in the log. Show the failing cases and their output.
     show = True
+    report = False
     for line in lines:
-        if line.startswith("===> "):
+        if line == "===> Execution context":
+            report = True
+        if report and line.startswith("===> "):
             show = False
             if ":" in line:
                 print(line)
@@ -22,34 +29,65 @@ def show_results(lines):
             print(line)
 
 
+def check_filters(filters, *, directory):
+    for f in filters:
+        program, colon, case = f.partition(":")
+        if (not program or (colon and not case) or not f.isprintable()
+                or program.startswith(("-", "/")) or ".." in program.split("/")):
+            example = "cat_test:align" if directory else "bin/cat/cat_test:align"
+            sys.exit(f"Use relative Kyua filters, e.g. {example}")
+
+
+def kyua(filters, listing=False, suite=None):
+    check_filters(filters, directory=bool(suite))
+    if suite:
+        filters = [f"{suite}/{f}" for f in filters] or [suite]
+    args = shlex.join(filters)
+    if listing:
+        return f"cd /usr/tests && kyua list -- {args}"
+    # Print failure details before the disposable VM loses the results database.
+    return (f"cd /usr/tests && (kyua test -r /tmp/kest.db -- {args} || "
+            "{ kyua report -r /tmp/kest.db --verbose --results-filter=failed,broken; false; })")
+
+
+def execute(name, argv, command):
+    # Lock before truncating so concurrent invocations never mix output.
+    with (CACHE / name).open("a") as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        log.truncate(0)
+        show_results(run(log, argv, command))
+
+
 def main(filters):
     listing = filters[:1] == ["--list"]
     if listing:
         filters = filters[1:]
-    if any(not f or not f.isprintable() or f.startswith(("-", "/")) for f in filters):
-        sys.exit("Use Kyua filters relative to /usr/tests, e.g. bin/cat/cat_test:align")
-
+    command = kyua(filters or SMOKE, listing)
     disk = CACHE / "system.raw"
     if not disk.is_file():
         sys.exit("Missing system.raw. Run ./kest build first.")
+    execute("test.log", ["./kest", "run", str(disk)], command)
 
-    args = shlex.join(filters or SMOKE)
-    if listing:
-        command = f"kyua list -- {args}"
-    else:
-        # Print failure details before the disposable VM loses the results database.
-        command = (f"kyua test -r /tmp/kest.db -- {args} || "
-                   "{ kyua report -r /tmp/kest.db --verbose --results-filter=failed,broken; false; }")
 
-    # Lock before truncating so concurrent invocations never mix output.
-    with (CACHE / "test.log").open("a") as log:
-        fcntl.flock(log, fcntl.LOCK_EX)
-        log.truncate(0)
-        show_results(run(log, ["./kest", "run", str(disk)], "cd /usr/tests && " + command))
+def try_build(image, firmware, directory, *filters):
+    suite = directory.removeprefix("tests/")
+    command = kyua(filters, suite=suite)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=CACHE) as name:
+        tmp = CACHE / Path(name).name
+        print(f"Building {directory} on the disposable FreeBSD release VM")
+        build.archive(tmp)
+        argv, setup = build.builder(image, firmware, 2, tmp, "try", directory, suite)
+        execute("try.log", argv, setup + " && " + command)
 
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1:])
-    except OSError as error:
+        if sys.argv[1] == "check-try":
+            check_filters(sys.argv[2:], directory=True)
+        elif sys.argv[1] == "try":
+            try_build(*sys.argv[2:])
+        else:
+            main(sys.argv[2:])
+    except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

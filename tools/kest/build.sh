@@ -3,8 +3,36 @@
 set -eu
 set -o pipefail
 
-# The drive order matches build.py. Only the object disk survives a build.
 test "$(kenv smbios.system.product)" = KestBuilder
+
+# Give each snapshot an empty source tree, even when reusing the object disk.
+extract_sources() {
+    mkdir -p "$1"
+    mount -t tmpfs tmpfs "$1"
+    # Read 1 MiB at a time from the virtual disk. tar counts 512-byte blocks.
+    tar -b 2048 -xf /dev/vtbd1 -C "$1"
+}
+
+if [ "$1" = try ]; then
+    extract_sources /usr/src
+    cd /usr/src
+    # Hide the release's tests so only freshly installed cases can run.
+    if [ ! -d "/usr/tests/$3" ]; then
+        echo "No /usr/tests/$3 on the release VM. Use ./kest build."
+        exit 1
+    fi
+    mount -t tmpfs tmpfs "/usr/tests/$3"
+    make -s -C "$2" obj
+    # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
+    make -s -C "$2" all install 2>&1 | cat
+    if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
+        echo "No tests installed in /usr/tests/$3. Use ./kest build."
+        exit 1
+    fi
+    exit 0
+fi
+
+# The drive order matches build.py. Only the object disk survives a build.
 swapon /dev/vtbd4
 if [ "$1" = new ]; then
     newfs -j /dev/vtbd2 >/dev/null
@@ -16,12 +44,9 @@ if ! mount -o noatime /dev/vtbd2 /work; then
     echo "Cannot mount the object disk. Remove .cache/kest/work.raw and run ./kest build."
     exit 1
 fi
-cd /work
-# Keep objects across builds, but give every snapshot an empty source tree.
-mkdir -p src obj
-mount -t tmpfs tmpfs /work/src
-tar -C src -xf /dev/vtbd1
-cd src
+mkdir -p /work/obj
+extract_sources /work/src
+cd /work/src
 export MAKEOBJDIRPREFIX=/work/obj
 
 build() {

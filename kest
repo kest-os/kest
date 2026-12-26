@@ -15,6 +15,7 @@ require() {
 
 usage() {
     echo "usage: ./kest check" >&2
+    echo "       ./kest try directory [filter ...]" >&2
     echo "       ./kest build [kernel]" >&2
     echo "       ./kest test [--list] [filter ...]" >&2
     echo "       ./kest run [disk.raw]" >&2
@@ -29,7 +30,6 @@ if [ "$#" -eq 1 ] && [ "$1" = check ]; then
     exec python3 -B tools/kest/check.py
 fi
 if [ "${1:-}" = test ]; then
-    shift
     cd "$root"
     exec python3 -Bu tools/kest/test.py "$@"
 fi
@@ -37,12 +37,13 @@ fi
 case "$#:${1:-}" in
 1:run|2:run|1:build) ;;
 2:build) [ "$2" = kernel ] || usage ;;
+*:try) [ "$#" -ge 2 ] || usage ;;
 *) usage ;;
 esac
 
 # Reject unusable hosts before downloading the reference VM.
-if [ "$1" = build ]; then
-    [ "${JOBS-1}" -gt 0 ] 2>/dev/null || fail "JOBS must be a positive integer"
+if [ "$1" != run ]; then
+    [ "$1" = try ] || [ "${JOBS-1}" -gt 0 ] 2>/dev/null || fail "JOBS must be a positive integer"
     require git tar python3
     # A sparse checkout can still contain every tracked file.
     if git -C "$root" sparse-checkout list >/dev/null 2>&1; then
@@ -52,12 +53,23 @@ if [ "$1" = build ]; then
             fail "The build needs the full source tree. Run git sparse-checkout disable."
         fi
     fi
-    if [ "$#" -eq 2 ]; then
-        for disk in work.raw system.raw; do
-            [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
-        done
+    if [ "$1" = try ]; then
+        dir=${2%/}
+        dir=${dir#./}
+        case "/$dir/" in
+        *//*|*/./*|*/../*|*[!a-zA-Z0-9_./+-]*) fail "Use a source directory like bin/cat." ;;
+        esac
+        [ -f "$root/$dir/Makefile" ] || fail "Missing $dir/Makefile."
+        # Import the VM client and validate the filters before fetching an image.
+        (shift 2; python3 -B "$root/tools/kest/test.py" check-try "$@")
+    else
+        if [ "$#" -eq 2 ]; then
+            for disk in work.raw system.raw; do
+                [ -s "$root/.cache/kest/$disk" ] || fail "Missing $disk. Run ./kest build first."
+            done
+        fi
+        python3 -c 'import pexpect' 2>/dev/null || fail "Install the Python pexpect package."
     fi
-    python3 -c 'import pexpect' 2>/dev/null || fail "Install the Python pexpect package."
 fi
 require qemu-system-x86_64
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || fail "Kest needs read and write access to /dev/kvm."
@@ -100,9 +112,13 @@ if [ ! -f "$image" ]; then
     )
 fi
 
-if [ "$1" = build ]; then
+if [ "$1" != run ]; then
     image=$PWD/$image
     cd "$root"
+    if [ "$1" = try ]; then
+        shift 2
+        exec python3 -Bu tools/kest/test.py try "$image" "$firmware" "$dir" "$@"
+    fi
     exec python3 -Bu tools/kest/build.py "$image" "$firmware" "${2:-full}"
 fi
 boot_vm "$image" qcow2
