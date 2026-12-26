@@ -154,6 +154,16 @@ def main(filters):
     show_results(installed("test.log", command), marker=marker)
 
 
+def baseline_makefile(directory):
+    """Return the committed release/baseline Makefile for directory, if available."""
+    target = f"{directory}/Makefile"
+    for ref in ("releng/15.2", "main", "HEAD"):
+        probe = subprocess.run(["git", "show", f"{ref}:{target}"], capture_output=True)
+        if probe.returncode == 0:
+            return probe.stdout
+    return None
+
+
 def try_build(image, firmware, directory, *filters):
     suite = directory.removeprefix("tests/")
     marker = f"KEST_RESULTS_{token_hex(8)}"
@@ -163,6 +173,12 @@ def try_build(image, firmware, directory, *filters):
         tmp = CACHE / Path(name).name
         print(f"Building {directory} on the disposable FreeBSD release VM")
         build.archive(tmp)
+        if baseline := baseline_makefile(directory):
+            (tmp / ".kest-baseline.mk").write_bytes(baseline)
+            subprocess.run(
+                ["tar", "--append", "-f", tmp / "src.tar", "-C", tmp, ".kest-baseline.mk"],
+                check=True,
+            )
         argv, setup = build.builder(image, firmware, 2, tmp, "try", directory, suite)
         show_results(execute("try.log", argv, setup + " && " + command), marker=marker)
 

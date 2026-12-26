@@ -91,6 +91,58 @@ EOF
             done
         done
     }
+    record_link_dests() {
+        while [ "$#" -ge 2 ]; do
+            record_release_links "$2"
+            shift 2
+        done
+    }
+    record_make_targets() {
+        # Usage: record_make_targets [extra make args...]
+        r_prog=$(try_make "$@" -V PROG -V PROG_CXX 2>/dev/null | awk 'NF { print; exit }')
+        if [ -n "$r_prog" ]; then
+            r_bin=$(try_make "$@" -V BINDIR 2>/dev/null || true)
+            r_name=$(try_make "$@" -V PROGNAME 2>/dev/null || true)
+            [ -n "$r_bin" ] && record_release_links "${r_bin%/}/$r_prog"
+            [ -n "$r_bin" ] && record_release_links "${r_bin%/}/${r_name:-$r_prog}"
+        fi
+        r_progs=$(try_make "$@" -V PROGS -V PROGS_CXX 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_progs" | tr -d '[:space:]')" ]; then
+            r_dbin=$(try_make "$@" -V BINDIR 2>/dev/null || true)
+            for p in $r_progs; do
+                p_bin=$(try_make "$@" -V "BINDIR.$p" 2>/dev/null || true)
+                p_name=$(try_make "$@" -V "PROGNAME.$p" 2>/dev/null || true)
+                p_dir=${p_bin:-$r_dbin}
+                [ -n "$p_dir" ] && record_release_links "${p_dir%/}/${p_name:-$p}"
+            done
+        fi
+        r_scripts=$(try_make "$@" -V SCRIPTS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_scripts" | tr -d '[:space:]')" ]; then
+            r_sdir=$(try_make "$@" -V SCRIPTSDIR 2>/dev/null || true)
+            for s in $r_scripts; do
+                stail=${s##*/}
+                s_dir=$(try_make "$@" -V "SCRIPTSDIR_$stail" 2>/dev/null || true)
+                s_name=$(try_make "$@" -V "SCRIPTSNAME_$stail" 2>/dev/null || true)
+                s_base=${s_dir:-$r_sdir}
+                [ -n "$s_base" ] && record_release_links "${s_base%/}/${s_name:-${stail%.*}}"
+            done
+        fi
+        r_shlib=$(try_make "$@" -V SHLIB_NAME 2>/dev/null || true)
+        if [ -n "$r_shlib" ]; then
+            r_shdir=$(try_make "$@" -V SHLIBDIR 2>/dev/null || true)
+            [ -n "$r_shdir" ] && record_release_links "${r_shdir%/}/$r_shlib"
+        fi
+        r_links=$(try_make "$@" -V LINKS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_links" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            record_link_dests $r_links
+        fi
+        r_symlinks=$(try_make "$@" -V SYMLINKS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_symlinks" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            record_link_dests $r_symlinks
+        fi
+    }
     : > /tmp/kest-release-links
     case "$try_dir" in
     tests/*) ;;
@@ -100,49 +152,32 @@ EOF
             echo "INTERNALPROG suppresses installation in $try_dir. Use ./kest build."
             exit 1
         fi
-        # Record the directory's canonical release binary too so renaming PROG,
-        # PROGNAME, or BINDIR cannot leave the release VM's old binary behind.
+        # Record release files owned by the canonical directory path, the
+        # committed baseline Makefile (e.g. usr.bin/xinstall -> /usr/bin/install),
+        # and the working-tree Makefile so renames or dropped aliases cannot
+        # leave stale release files behind.
         case "$try_dir" in
         bin/*|sbin/*) record_release_links "/$try_dir" ;;
         usr.bin/*) record_release_links "/usr/bin/${try_dir#usr.bin/}" ;;
         usr.sbin/*) record_release_links "/usr/sbin/${try_dir#usr.sbin/}" ;;
         libexec/*) record_release_links "/usr/libexec/${try_dir#libexec/}" ;;
         esac
+        if [ -f /usr/src/.kest-baseline.mk ]; then
+            record_make_targets -f /usr/src/.kest-baseline.mk
+        fi
+        record_make_targets
         prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
-        if [ -n "$prog" ]; then
-            bindir=$(try_make -V BINDIR)
-            progname=$(try_make -V PROGNAME)
-            record_release_links "${bindir%/}/$prog"
-            record_release_links "${bindir%/}/${progname:-$prog}"
-        fi
+        bindir=$(try_make -V BINDIR)
+        progname=$(try_make -V PROGNAME)
         progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
-        if [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
-            default_bindir=$(try_make -V BINDIR)
-            for p in $progs; do
-                p_bin=$(try_make -V "BINDIR.$p")
-                p_name=$(try_make -V "PROGNAME.$p")
-                expected="${p_bin:-$default_bindir}"
-                record_release_links "${expected%/}/${p_name:-$p}"
-            done
-        fi
+        default_bindir=$bindir
         scripts=$(try_make -V SCRIPTS | tr '\n' ' ')
-        if [ -n "$(printf '%s' "$scripts" | tr -d '[:space:]')" ]; then
-            default_sdir=$(try_make -V SCRIPTSDIR)
-            for s in $scripts; do
-                stail=${s##*/}
-                s_dir=$(try_make -V "SCRIPTSDIR_$stail")
-                s_name=$(try_make -V "SCRIPTSNAME_$stail")
-                expected="${s_dir:-$default_sdir}"
-                record_release_links "${expected%/}/${s_name:-${stail%.*}}"
-            done
-        fi
+        default_sdir=$(try_make -V SCRIPTSDIR)
         shlib=$(try_make -V SHLIB_NAME)
-        if [ -n "$shlib" ]; then
-            shlibdir=$(try_make -V SHLIBDIR)
-            record_release_links "${shlibdir%/}/$shlib"
-        fi
+        shlibdir=$(try_make -V SHLIBDIR)
         ;;
     esac
+    rm -f /usr/src/.kest-baseline.mk
     try_make obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
     try_make all install INSTALL=/tmp/kest-install 2>&1 | cat

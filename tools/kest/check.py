@@ -334,7 +334,12 @@ class Tools(unittest.TestCase):
     def test_try_uses_only_reference_and_local_sources(self):
         self.init_tree()
         Path("bin/cat").mkdir(parents=True)
-        Path("bin/cat/Makefile").touch()
+        Path("bin/cat/Makefile").write_text("PROG=cat\n")
+        Path("bin/cat/source").write_text("base")
+        subprocess.run(["git", "add", "."], check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example",
+                        "commit", "-q", "-m", "base"], check=True)
+        Path("bin/cat/Makefile").write_text("PROG=cat\nPROGNAME=cat-new\n")
         Path("bin/cat/source").write_text("edit")
 
         def guest(log, argv, command):
@@ -344,6 +349,7 @@ class Tools(unittest.TestCase):
             self.assertTrue(drives[1].endswith(",format=raw,if=virtio,readonly=on"))
             with tarfile.open(drives[1].split(",")[0].removeprefix("file=")) as tar:
                 self.assertEqual(tar.extractfile("bin/cat/source").read(), b"edit")
+                self.assertEqual(tar.extractfile(".kest-baseline.mk").read(), b"PROG=cat\n")
             self.assertIn("build.sh try bin/cat bin/cat && cd /usr/tests", command)
             self.assertIn("kyua test -r /tmp/kest.db -- bin/cat/cat_test:align", command)
             m = re.search(r"KEST_RESULTS_[0-9a-f]{16}", command)
