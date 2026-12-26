@@ -1,4 +1,4 @@
-"""Run FreeBSD tests on a verified disk or try one directory on the release VM."""
+"""Run tests or a command on a verified disk, or try one directory on the release."""
 import fcntl
 from pathlib import Path
 import shlex
@@ -55,7 +55,24 @@ def execute(name, argv, command):
     with (CACHE / name).open("a") as log:
         fcntl.flock(log, fcntl.LOCK_EX)
         log.truncate(0)
-        show_results(run(log, argv, command))
+        yield from run(log, argv, command)
+
+
+def installed(name, command):
+    disk = CACHE / "system.raw"
+    if not disk.is_file():
+        sys.exit("Missing system.raw. Run ./kest build first.")
+    return execute(name, ["./kest", "run", str(disk)], command)
+
+
+def run_command(args):
+    if not args or not args[0] or not all(arg.isprintable() for arg in args):
+        sys.exit("Use a program and printable arguments, e.g. ./kest exec uname -a")
+    # The login shell must survive exec to report status and shut down.
+    # Reserve stdin for the VM client and ask tools like LLDB for plain text.
+    command = f"(TERM=dumb exec -- {shlex.join(args)} </dev/null)"
+    for line in installed("exec.log", command):
+        print(line)
 
 
 def main(filters):
@@ -63,10 +80,7 @@ def main(filters):
     if listing:
         filters = filters[1:]
     command = kyua(filters or SMOKE, listing)
-    disk = CACHE / "system.raw"
-    if not disk.is_file():
-        sys.exit("Missing system.raw. Run ./kest build first.")
-    execute("test.log", ["./kest", "run", str(disk)], command)
+    show_results(installed("test.log", command))
 
 
 def try_build(image, firmware, directory, *filters):
@@ -78,7 +92,7 @@ def try_build(image, firmware, directory, *filters):
         print(f"Building {directory} on the disposable FreeBSD release VM")
         build.archive(tmp)
         argv, setup = build.builder(image, firmware, 2, tmp, "try", directory, suite)
-        execute("try.log", argv, setup + " && " + command)
+        show_results(execute("try.log", argv, setup + " && " + command))
 
 
 if __name__ == "__main__":
@@ -87,6 +101,8 @@ if __name__ == "__main__":
             check_filters(sys.argv[2:], directory=True)
         elif sys.argv[1] == "try":
             try_build(*sys.argv[2:])
+        elif sys.argv[1] == "exec":
+            run_command(sys.argv[2:])
         else:
             main(sys.argv[2:])
     except (OSError, subprocess.CalledProcessError) as error:

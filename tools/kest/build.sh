@@ -52,14 +52,15 @@ export MAKEOBJDIRPREFIX=/work/obj
 build() {
     echo "make $*"
     # During long parallel builds, show one current target per minute.
-    if ! make "$@" 2>&1 | tee /work/make.log | awk '
+    if ! make SRCCONF=/work/src/tools/kest/src.conf __MAKE_CONF=/dev/null "$@" 2>&1 | tee /work/make.log | awk '
         /^>>>|error:/ || (/^--- .* ---$/ && systime() - last >= 60) {
             print
             fflush()
             last = systime()
         }
     '; then
-        tail -n 60 /work/make.log
+        grep -E -B 2 -A 2 'Error code|Fatal errors|No such file|cannot open|don'\''t know how' /work/make.log | tail -n 30 || true
+        tail -n 20 /work/make.log
         exit 1
     fi
 }
@@ -68,7 +69,7 @@ jobs=$(sysctl -n hw.ncpu)
 if [ "$1" != kernel ]; then
     build -j"$jobs" buildworld
 fi
-build -j"$jobs" buildkernel KERNCONF=GENERIC
+build -j"$jobs" buildkernel KERNCONF=KEST
 
 if [ "$1" = kernel ]; then
     mount /dev/gpt/kestroot /mnt
@@ -82,14 +83,27 @@ else
     build -j"$jobs" installworld DESTDIR=/mnt
     build distribution DESTDIR=/mnt
     echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
-    echo 'hostname="kest"' > /mnt/etc/rc.conf
+    printf '%s\n' \
+        'hostname="kest"' \
+        'devmatch_enable="NO"' \
+        'background_fsck="NO"' > /mnt/etc/rc.conf
+    printf '%s\n' \
+        'autoboot_delay="0"' \
+        'beastie_disable="YES"' > /mnt/boot/loader.conf
+    echo 'Kest (amd64)' > /mnt/etc/motd.template
+fi
+build -j"$jobs" installkernel KERNCONF=KEST DESTDIR=/mnt
+if [ "$1" != kernel ]; then
     mkdir -p /mnt/boot/efi
     mount_msdosfs /dev/vtbd3p1 /mnt/boot/efi
     mkdir -p /mnt/boot/efi/EFI/BOOT
     cp /mnt/boot/loader.efi /mnt/boot/efi/EFI/BOOT/BOOTX64.EFI
+    # Include the EFI partition. Omit timestamps and mtree's host header.
+    echo "Hashing installed files"
+    files=$(LC_ALL=C mtree -cn -k type,uid,gid,mode,flags,nlink,link,sha256digest -p /mnt | sha256)
+    echo "Installed files SHA-256 $files"
     umount /mnt/boot/efi
 fi
-build -j"$jobs" installkernel KERNCONF=GENERIC DESTDIR=/mnt
 sha256 -q /mnt/boot/kernel/kernel
 umount /mnt
 cd /

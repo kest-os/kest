@@ -25,11 +25,19 @@ class Tools(unittest.TestCase):
         env = {"HOME": self.tmp.name, "PATH": os.environ["PATH"]}
         self.enterContext(patch.dict(os.environ, env, clear=True))
 
-    def test_host_errors_before_download(self):
+    def test_help_and_errors_before_download(self):
         # Isolate PATH so the test cannot access QEMU or the network.
         for name in ("dirname", "realpath"):
             (self.root / name).symlink_to(shutil.which(name))
         env = {"PATH": str(self.root), "HOME": str(self.root), "OVMF": "/dev/null", "JOBS": "0"}
+        help_text = subprocess.run(["./kest", "--help"], env=env, text=True, capture_output=True)
+        self.assertEqual(help_text.returncode, 0)
+        self.assertIn("last verified", help_text.stdout)
+        self.assertIn("./kest exec", help_text.stdout)
+        self.assertEqual(help_text.stderr, "")
+        missing = subprocess.run(["./kest", "exec"], env=env, text=True, capture_output=True)
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stderr, help_text.stdout)
         for command, error in [("build", "JOBS"), ("run", "qemu-system-x86_64")]:
             with self.subTest(command=command):
                 result = subprocess.run(["./kest", command], env=env, capture_output=True, text=True)
@@ -169,6 +177,15 @@ class Tools(unittest.TestCase):
         self.assertTrue((build.CACHE / "full.stamp").is_file())
         self.assertFalse((build.CACHE / "system.raw").exists())
 
+    def test_installed_files_hash_cannot_replace_the_kernel_hash(self):
+        with (
+            (self.root / "log").open("w") as log,
+            patch.object(build, "run", return_value=["Installed files SHA-256 " + "a" * 64]),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(SystemExit, "Missing kernel digest"),
+        ):
+            build.guest(log, [], "")
+
     def test_kernel_mismatch_keeps_previous_disk(self):
         self.init_tree()
         disk = build.CACHE / "system.raw"
@@ -237,13 +254,60 @@ class Tools(unittest.TestCase):
                 self.assertEqual(result.stderr, "Use relative Kyua filters, e.g. cat_test:align\n")
                 self.assertFalse(Path(".cache").exists())
 
+    def test_exec_on_verified_disk(self):
+        self.enterContext(contextlib.chdir(self.root))
+        for args in ([], [""], ["echo", "a\nb"], ["echo", "\x01c"]):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "printable"):
+                test.run_command(args)
+        with self.assertRaisesRegex(SystemExit, "Missing system.raw"):
+            test.run_command(["uname"])
+        vm.CACHE.mkdir(parents=True)
+        disk = vm.CACHE / "system.raw"
+        disk.touch()
+
+        def guest(log, argv, command):
+            self.assertEqual(log.name, str(vm.CACHE / "exec.log"))
+            self.assertEqual(argv, ["./kest", "run", str(disk)])
+            self.assertEqual(command, "(TERM=dumb exec -- echo 'a b' '' '$HOME; exit' </dev/null)")
+            yield "Results saved to /tmp/output"
+            yield ""
+
+        with patch.object(test, "run", guest), contextlib.redirect_stdout(io.StringIO()) as out:
+            test.run_command(["echo", "a b", "", "$HOME; exit"])
+        self.assertEqual(out.getvalue(), "Results saved to /tmp/output\n\n")
+
+    def assert_vm_error(self, lines, message, status=1):
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            list(lines)
+        self.assertEqual(raised.exception.code, status)
+        self.assertIn(message, err.getvalue())
+
     def test_vm_startup_error_reaches_terminal(self):
         with (self.root / "serial").open("w") as log:
             argv = ["sh", "-c", "echo 'Missing firmware' >&2; exit 1"]
-            with self.assertRaisesRegex(SystemExit, "Missing firmware"):
-                list(vm.run(log, argv, "true"))
+            self.assert_vm_error(vm.run(log, argv, "true"), "Missing firmware")
+
+    def test_kest_build_config(self):
+        src_conf = Path("tools/kest/src.conf").read_text()
+        self.assertIn("WITHOUT_TOOLCHAIN=yes", src_conf)
+        self.assertIn("WITHOUT_CROSS_COMPILER=yes", src_conf)
+        kernel = Path("sys/amd64/conf/KEST")
+        if kernel.exists():
+            text = kernel.read_text()
+            for opt in ("INVARIANTS", "WITNESS", "NO_MODULES=yes"):
+                self.assertIn(opt, text)
 
     def test_guest_status(self):
+        # The local shell reads a PTY, so it needs no delay between sends.
+        class Console(vm.pexpect.spawn):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.delaybeforesend = None
+
+        self.enterContext(patch.object(vm.pexpect, "spawn", Console))
         # Play just the login dialogue. The host must see its own status marker
         # and a clean VM exit, even when the test output looks like success.
         console = """
@@ -280,28 +344,29 @@ class Tools(unittest.TestCase):
         """
         reboot = "All buffers synced.\nRebooting..."
         cases = [
-            (0, 0, reboot, "", None),
-            (0, 0, "Final sync complete\nRebooting...", "", None),
-            (0, 0, reboot, "last fragment", None),
-            (7, 0, reboot, "last fragment", "Guest command exited with status 7"),
-            (0, 4, reboot, "", "VM exited with status 4"),
-            ("missing", 0, "", "", "VM exited before reporting"),
-            (0, 0, "", "", "Guest did not reboot cleanly"),
-            (0, 0, "Rebooting...", "", "Guest did not sync disks"),
-            (0, 0, "All buffers synced.\nGiving up on 2 buffers\nRebooting...", "",
+            (0, 0, reboot, "", 0, None),
+            (0, 0, "Final sync complete\nRebooting...", "", 0, None),
+            (0, 0, reboot, "last fragment", 0, None),
+            (7, 0, reboot, "last fragment", 7, "Guest command exited with status 7"),
+            (255, 0, reboot, "", 255, "Guest command exited with status 255"),
+            (256, 0, reboot, "", 1, "Invalid guest status"),
+            (7, 4, reboot, "", 1, "VM exited with status 4"),
+            ("missing", 0, "", "", 1, "VM exited before reporting"),
+            (0, 0, "", "", 1, "Guest did not reboot cleanly"),
+            (0, 0, "Rebooting...", "", 1, "Guest did not sync disks"),
+            (0, 0, "All buffers synced.\nGiving up on 2 buffers\nRebooting...", "", 1,
              "Guest did not sync disks"),
-            (0, 0, "panic: shutdown\n" + reboot, "", "Guest panicked during shutdown"),
+            (0, 0, "panic: shutdown\n" + reboot, "", 1, "Guest panicked during shutdown"),
         ]
-        for guest, host, shutdown, fragment, error in cases:
+        for guest, host, shutdown, fragment, expected, error in cases:
             with (
                 self.subTest(guest=guest, host=host, shutdown=shutdown, fragment=fragment),
                 (self.root / "serial").open("w") as log,
             ):
                 argv = ["sh", "-c", console, "sh", str(guest), str(host), shutdown, fragment]
                 output = vm.run(log, argv, "true")
-                if error:
-                    with self.assertRaisesRegex(SystemExit, error):
-                        list(output)
+                if expected:
+                    self.assert_vm_error(output, error, expected)
                 else:
                     lines = list(output)
                     self.assertIn("KEST_EXIT_fake=0", lines)

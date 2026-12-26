@@ -129,7 +129,7 @@ def build(image, firmware, target, jobs, tmp, log):
         subprocess.run(["cp", "--reflink=auto", CACHE / "system.raw", disk], check=True)
     else:
         if not work.exists():
-            blank_disk(work, 64)
+            blank_disk(work, 16)
             # No object can predate a new disk. Keep this baseline so a
             # retry can reuse work completed before the first build failed.
             baseline = CACHE / "full.stamp"
@@ -137,8 +137,8 @@ def build(image, firmware, target, jobs, tmp, log):
                 baseline.touch(exist_ok=False)
         # An interrupted first boot may have left the sparse disk unwritten.
         mode = "new" if work.stat().st_blocks == 0 else "reuse"
-        blank_disk(disk, 12)
-    blank_disk(tmp / "swap.raw", 12)
+        blank_disk(disk, 4)
+    blank_disk(tmp / "swap.raw", 4)
 
     print("Archiving working tree")
     stamp = snapshot(tmp, target, new=(mode == "new"))
