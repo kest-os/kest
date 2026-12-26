@@ -81,7 +81,6 @@ SUBDIR=	alias \
 	lsvfs \
 	lzmainfo \
 	m4 \
-	mandoc \
 	mdo \
 	mesg \
 	ministat \

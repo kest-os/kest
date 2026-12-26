@@ -34,12 +34,10 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	lib9p \
 	libalias \
 	libarchive \
-	libauditd \
 	libbegemot \
 	libblocksruntime \
 	libbsddialog \
 	libbsdstat \
-	libbsm \
 	libbz2 \
 	libcalendar \
 	libcam \
@@ -121,7 +119,6 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 
 SUBDIR_DEPEND_geom=	libufs
 SUBDIR_DEPEND_libarchive= libz libbz2 libexpat liblzma libmd libzstd
-SUBDIR_DEPEND_libauditdm= libbsm
 SUBDIR_DEPEND_libbsddialog= ncurses
 SUBDIR_DEPEND_libc++:= libcxxrt
 # libssp_nonshared doesn't need to be linked into libc on every arch, but it is
