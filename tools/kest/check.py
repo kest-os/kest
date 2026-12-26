@@ -354,6 +354,21 @@ class Tools(unittest.TestCase):
         ):
             test.try_build("ref", "firmware", "bin/cat", "cat_test:align")
 
+        # A failed lazy blob fetch when the path exists in the release tree must fail closed.
+        real_run = subprocess.run
+
+        def fail_blob_show(cmd, *args, **kwargs):
+            if cmd[:2] == ["git", "show"] and cmd[2] == f"{release_rev}:bin/cat/Makefile":
+                return subprocess.CompletedProcess(cmd, 128, b"", b"fetch failed")
+            return real_run(cmd, *args, **kwargs)
+
+        with (
+            patch.object(test, "RELEASE_REV", release_rev),
+            patch.object(subprocess, "run", side_effect=fail_blob_show),
+            self.assertRaisesRegex(SystemExit, "Failed to read bin/cat/Makefile"),
+        ):
+            test.baseline_makefile("bin/cat")
+
         def guest(log, argv, command):
             drives = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-drive"]
             self.assertEqual(len(drives), 2)

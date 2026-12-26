@@ -167,10 +167,20 @@ def baseline_makefile(directory):
             f"Missing FreeBSD 15.2 baseline commit {RELEASE_REV[:12]} for ./kest try.\n"
             f"Run: git fetch --filter=blob:none --depth 1 origin {RELEASE_REV}"
         )
-    probe = subprocess.run(["git", "show", f"{RELEASE_REV}:{directory}/Makefile"],
-                           capture_output=True)
-    # A brand-new Kest directory has no FreeBSD 15.2 release counterpart to shadow.
-    return probe.stdout if probe.returncode == 0 else None
+    target = f"{directory}/Makefile"
+    # Confirm path existence from the local tree before reading the blob so a
+    # failed lazy blob fetch under --filter=blob:none fails closed.
+    tree = subprocess.run(["git", "ls-tree", "--name-only", RELEASE_REV, "--", target],
+                          capture_output=True, text=True)
+    if tree.returncode != 0:
+        sys.exit(f"Failed to inspect FreeBSD 15.2 baseline {RELEASE_REV[:12]} for {target}")
+    if not tree.stdout.strip():
+        # A brand-new Kest directory has no FreeBSD 15.2 release counterpart to shadow.
+        return None
+    probe = subprocess.run(["git", "show", f"{RELEASE_REV}:{target}"], capture_output=True)
+    if probe.returncode != 0:
+        sys.exit(f"Failed to read {target} from FreeBSD 15.2 baseline {RELEASE_REV[:12]}")
+    return probe.stdout
 
 
 def try_build(image, firmware, directory, *filters):
