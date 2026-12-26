@@ -55,44 +55,37 @@ def parse_kernel_conf(text):
         "nomakeoption": "makeoptions", "nomakeoptions": "makeoptions",
     }
     known_scalar = {"cpu", "ident", "machine", "maxusers", "profile"}
-    # Join indented continuation lines per config(5) before splitting on ';'.
-    logical = []
-    for raw in text.splitlines():
-        stripped = raw.split("#", 1)[0].rstrip()
-        if not stripped.strip():
+    # Match usr.sbin/config/lang.l: strip # comments, collapse only a newline
+    # immediately followed by space/tab, and treat all other newlines as ';'.
+    no_comments = re.sub(r"#[^\n]*", "", text.replace("\r\n", "\n"))
+    normalized = re.sub(r"\n(?=[ \t])", " ", no_comments).replace("\n", ";")
+    for stmt in normalized.split(";"):
+        stmt = stmt.strip()
+        if not stmt:
             continue
-        if stripped[0].isspace() and logical:
-            logical[-1] += " " + stripped.strip()
-        else:
-            logical.append(stripped.strip())
-    for line in logical:
-        for stmt in line.split(";"):
-            stmt = stmt.strip()
-            if not stmt:
-                continue
-            parts = stmt.split(None, 1)
-            if len(parts) < 2:
-                parsed["unknown"].append(stmt)
-                continue
-            kw, rest = parts[0], parts[1]
-            items = [tok.strip().strip('"') for tok in rest.split(",") if tok.strip()]
-            if kw in add_map:
-                bucket = parsed[add_map[kw]]
-                for item in items:
-                    key, sep, val = item.partition("=")
-                    bucket[key.strip()] = val.strip() if sep else True
-            elif kw in del_map:
-                bucket = parsed[del_map[kw]]
-                for item in items:
-                    bucket.pop(item.partition("=")[0].strip(), None)
-            elif kw in ("device", "devices"):
-                parsed["device"].update(items)
-            elif kw in ("nodevice", "nodevices"):
-                parsed["device"].difference_update(items)
-            elif kw == "include":
-                parsed["includes"].append(rest.strip())
-            elif kw not in known_scalar:
-                parsed["unknown"].append(stmt)
+        parts = stmt.split(None, 1)
+        if len(parts) < 2:
+            parsed["unknown"].append(stmt)
+            continue
+        kw, rest = parts[0], parts[1]
+        items = [tok.strip().strip('"') for tok in rest.split(",") if tok.strip()]
+        if kw in add_map:
+            bucket = parsed[add_map[kw]]
+            for item in items:
+                key, sep, val = item.partition("=")
+                bucket[key.strip()] = val.strip() if sep else True
+        elif kw in del_map:
+            bucket = parsed[del_map[kw]]
+            for item in items:
+                bucket.pop(item.partition("=")[0].strip(), None)
+        elif kw in ("device", "devices"):
+            parsed["device"].update(items)
+        elif kw in ("nodevice", "nodevices"):
+            parsed["device"].difference_update(items)
+        elif kw == "include":
+            parsed["includes"].append(rest.strip())
+        elif kw not in known_scalar:
+            parsed["unknown"].append(stmt)
     return parsed
 
 
@@ -594,8 +587,10 @@ class Tools(unittest.TestCase):
             "options PANIC_REBOOT_WAIT_TIME=0\n"
             "makeoptions NO_MODULES=yes\n"
             "device epair\n"
-            "nooptions KDB_UNATTENDED;\n"
-            "nooptions\n"
+            "\n"
+            "\tnooptions KDB_UNATTENDED;\n"
+            "# blank/comment line separates statements per lang.l\n"
+            "\tnooptions\n"
             "\tDDB\n"
             "options PANIC_REBOOT_WAIT_TIME=15\n"
             "nomakeoptions NO_MODULES;\n"

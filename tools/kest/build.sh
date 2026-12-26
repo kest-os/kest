@@ -73,29 +73,50 @@ EOF
     case "$2" in
     tests/*) ;;
     *)
+        checked=0
         prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
-        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
         if [ -n "$prog" ]; then
             bindir=$(try_make -V BINDIR)
             progname=$(try_make -V PROGNAME)
             expected="${bindir%/}/${progname:-$prog}"
+            checked=1
             if ! grep -Fxq "$expected" /tmp/kest-installed; then
                 echo "Expected executable $expected was not installed by $2. Use ./kest build."
                 exit 1
             fi
-        elif [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
+        fi
+        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
             default_bindir=$(try_make -V BINDIR)
             for p in $progs; do
                 p_bin=$(try_make -V "BINDIR.$p")
                 p_name=$(try_make -V "PROGNAME.$p")
                 expected="${p_bin:-$default_bindir}"
                 expected="${expected%/}/${p_name:-$p}"
+                checked=1
                 if ! grep -Fxq "$expected" /tmp/kest-installed; then
                     echo "Expected executable $expected was not installed by $2. Use ./kest build."
                     exit 1
                 fi
             done
-        elif ! grep -Evq '^/(usr/tests|usr/lib/debug|usr/share/man)/' /tmp/kest-installed; then
+        fi
+        scripts=$(try_make -V SCRIPTS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$scripts" | tr -d '[:space:]')" ]; then
+            default_sdir=$(try_make -V SCRIPTSDIR)
+            for s in $scripts; do
+                stail=${s##*/}
+                s_dir=$(try_make -V "SCRIPTSDIR_$stail")
+                s_name=$(try_make -V "SCRIPTSNAME_$stail")
+                expected="${s_dir:-$default_sdir}"
+                expected="${expected%/}/${s_name:-${stail%.*}}"
+                checked=1
+                if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                    echo "Expected script $expected was not installed by $2. Use ./kest build."
+                    exit 1
+                fi
+            done
+        fi
+        if [ "$checked" -eq 0 ] && ! grep -Evq '^/(usr/tests|usr/lib/debug|usr/share/man)/' /tmp/kest-installed; then
             echo "No system artifact installed by $2 (only tests). Use ./kest build."
             exit 1
         fi
