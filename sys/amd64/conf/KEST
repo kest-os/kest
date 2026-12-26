@@ -16,6 +16,7 @@ options 	SMP
 # Networking
 options 	INET
 options 	INET6
+options 	VIMAGE
 
 # Filesystems and storage
 options 	FFS
@@ -60,6 +61,7 @@ device		uart
 # Core pseudo-devices and entropy
 device		loop
 device		ether
+device		epair
 device		bpf
 device		md
 device		rdrand_rng
