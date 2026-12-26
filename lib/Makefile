@@ -121,11 +121,9 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 # libraries, those libraries should be listed as build order dependencies here.
 
 SUBDIR_DEPEND_geom=	libufs
-SUBDIR_DEPEND_googletest= libregex
 SUBDIR_DEPEND_libarchive= libz libbz2 libexpat liblzma libmd libzstd
 SUBDIR_DEPEND_libauditdm= libbsm
 SUBDIR_DEPEND_libbsddialog= ncurses
-SUBDIR_DEPEND_libbsnmp= ${_libnetgraph}
 SUBDIR_DEPEND_libc++:= libcxxrt
 # libssp_nonshared doesn't need to be linked into libc on every arch, but it is
 # small enough to build that this bit of serialization is likely insignificant.
@@ -138,20 +136,17 @@ SUBDIR_DEPEND_libdpv= libfigpar ncurses libutil
 SUBDIR_DEPEND_libedit= ncurses
 SUBDIR_DEPEND_libgeom= libexpat libsbuf
 .if ${MK_MITKRB5} == "no"
-SUBDIR_DEPEND_librpcsec_gss= libgssapi
 .endif
 SUBDIR_DEPEND_libmagic= libz
 SUBDIR_DEPEND_libmemstat= libkvm
 SUBDIR_DEPEND_libpam= libcrypt ${_libradius} librpcsvc libtacplus libutil ${_libypclnt} ${_libcom_err}
 SUBDIR_DEPEND_libpjdlog= libutil
 SUBDIR_DEPEND_libprocstat= libkvm libutil
-SUBDIR_DEPEND_libradius= libmd
 SUBDIR_DEPEND_libsmb= libkiconv
 # See comment above about libssp_nonshared
 SUBDIR_DEPEND_libsys= libcompiler_rt libssp_nonshared
 SUBDIR_DEPEND_libtacplus= libmd
 SUBDIR_DEPEND_libulog= libmd
-SUBDIR_DEPEND_libunbound= ${_libldns}
 SUBDIR_DEPEND_liblzma= libthr
 .if ${MK_OFED} != "no"
 SUBDIR_DEPEND_libpcap= ofed
@@ -162,34 +157,15 @@ SUBDIR_DEPEND_virtual_oss= libsamplerate
 # NB: keep these sorted by MK_* knobs
 
 SUBDIR.${MK_BEARSSL}+=	libbearssl libsecureboot
-SUBDIR.${MK_BLACKLIST}+=libblacklist
-SUBDIR.${MK_BLOCKLIST}+=libblocklist
-SUBDIR.${MK_BLUETOOTH}+=libbluetooth libsdp
-SUBDIR.${MK_BSNMP}+=	libbsnmp
 
-.if !defined(COMPAT_LIBCOMPAT)
-.if ${MK_CLANG} != "no" || ${MK_LLD} != "no" || \
-    ${MK_LLDB} != "no" || ${MK_LLVM_BINUTILS} != "no"
-SUBDIR+=	clang
-.endif
-.endif
-
-SUBDIR.${MK_CUSE}+= 	libcuse
-SUBDIR.${MK_TOOLCHAIN}+=libpe
 SUBDIR.${MK_DIALOG}+=	libdpv libfigpar
 SUBDIR.${MK_FDT}+=	libfdt
 SUBDIR.${MK_FILE}+=	libmagic
-SUBDIR.${MK_GPIO}+=	libgpio
 .if ${MK_MITKRB5} == "no"
-SUBDIR.${MK_KERBEROS}+=	libgssapi
 .endif
-SUBDIR.${MK_KERBEROS}+=	librpcsec_gss
 SUBDIR.${MK_ICONV}+=	libiconv_modules
 .if ${MK_MITKRB5} == "no"
-SUBDIR.${MK_KERBEROS}+=	libcom_err
 .endif
-SUBDIR.${MK_LDNS}+=	libldns
-SUBDIR.${MK_STATS}+=	libstats
 
 # The libraries under libclang_rt can only be built by clang.
 .if (${COMPILER_TYPE} == "clang" || make(clean) || make(cleandir)) && \
@@ -203,49 +179,28 @@ _libclang_rt=	libclang_rt
 .if ${MACHINE_CPUARCH} != "i386"
 SUBDIR.${MK_EFI}+=	libefivar
 .endif
-SUBDIR.${MK_GOOGLETEST}+=	googletest
-SUBDIR.${MK_NETGRAPH}+=	libnetgraph
-SUBDIR.${MK_NIS}+=	libypclnt
 
 .if ${MACHINE_CPUARCH} == "i386" || ${MACHINE_CPUARCH} == "amd64"
 _libvgl=	libvgl
 .endif
 
 .if ${MACHINE_CPUARCH} == "aarch64"
-SUBDIR.${MK_PMC}+=	libopencsd
 .endif
 
 .if ${MACHINE_CPUARCH} == "amd64"
-SUBDIR.${MK_PMC}+=	libipt
 .endif
 
 .if ${MACHINE_CPUARCH} == "amd64" || ${MACHINE_CPUARCH} == "aarch64" || \
     ${MACHINE_CPUARCH} == "riscv"
-SUBDIR.${MK_BHYVE}+=	libvmmapi
 .endif
 
-.if ${MACHINE_ARCH} != "powerpc" && ${MACHINE_CPUARCH} != "arm"
-SUBDIR.${MK_OPENMP}+=	libomp
-.endif
 .if ${MK_USB} != "no"
-SUBDIR.${MK_OPENSSH}+=	libcbor libfido2
 .endif
-SUBDIR.${MK_OPENSSL}+=	libmp
-SUBDIR.${MK_PF}+=	libpfctl
-SUBDIR.${MK_PMC}+=	libpmc libpmcstat
-SUBDIR.${MK_RADIUS_SUPPORT}+=	libradius
-SUBDIR.${MK_SENDMAIL}+=	libmilter libsm libsmdb libsmutil
-SUBDIR.${MK_TELNET}+=	libtelnet
-SUBDIR.${MK_SOUND}+=	libmixer
 SUBDIR.${MK_CUSE}.${MK_SOUND}+=	libsamplerate virtual_oss
 SUBDIR.${MK_TESTS_SUPPORT}+=	atf
 SUBDIR.${MK_TESTS_SUPPORT}+=	liblutok
 SUBDIR.${MK_TESTS}+=	tests
-SUBDIR.${MK_UNBOUND}+=	libunbound
-SUBDIR.${MK_USB}+=	libusbhid libusb
-SUBDIR.${MK_OFED}+=	ofed
 SUBDIR.${MK_VERIEXEC}+=	libveriexec
-SUBDIR.${MK_ZFS}+=	libbe
 
 .if !make(install)
 SUBDIR_PARALLEL=

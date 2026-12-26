@@ -59,7 +59,8 @@ build() {
             last = systime()
         }
     '; then
-        tail -n 60 /work/make.log
+        grep -E -B 2 -A 2 'error:|Error code|Fatal errors|No such file|cannot open|Stop\.|don'\''t know how' /work/make.log | tail -n 30 || true
+        tail -n 30 /work/make.log
         exit 1
     fi
 }
