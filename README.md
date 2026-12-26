@@ -93,9 +93,14 @@ Run `./kest build` again after edits. FreeBSD reuses objects in
 `.cache/kest/work.raw` based on timestamps. Kest checks each file’s Linux
 change time since the start of the last verified build. Files edited during
 or after that build get fresh modification times in the archive, even when
-an editor preserved the original timestamps on the host. Until the first
-successful build, Kest counts from the creation of the empty object disk
-so a retry after a compiler error can reuse completed work.
+an editor preserved the original timestamps on the host. Moving a directory
+can leave its files’ change times untouched. Kest tracks directory identities
+in `.cache/kest/directories.json` so replacing a directory refreshes its files.
+
+Until the first successful build, Kest counts from the creation of the
+empty object disk so a retry after a compiler error can reuse completed
+work. If you have an older object disk without directory history, expect
+the first full build to refresh all inputs.
 
 For a clean build, remove `.cache/kest/work.raw` while the builder is
 stopped. Do this if the builder reports an unclean object disk after an

@@ -91,6 +91,8 @@ class Tools(unittest.TestCase):
             with tarfile.open(".cache/src.tar") as tar:
                 return tar.getmember("edited").mtime
 
+        # Observe the directory before testing changes to the file alone.
+        build.snapshot(Path(".cache"), "full")
         # An edit in the same clock tick as the snapshot counts as new.
         changed = source.stat().st_ctime_ns
         full = build.CACHE / "full.stamp"
@@ -109,6 +111,52 @@ class Tools(unittest.TestCase):
         kernel.replace(full)
         self.assertEqual(archived_time("kernel"), 1)
         self.assertEqual(source.stat().st_mtime, 1)
+
+        # An existing disk without directory history needs a refresh.
+        (build.CACHE / "directories.json").unlink()
+        self.assertGreater(archived_time("full"), 1)
+        # An empty disk has no stale objects. A first retry can reuse work.
+        build.snapshot(Path(".cache"), "full", new=True)
+        self.assertEqual(archived_time("full"), 1)
+
+    def test_moving_a_directory_refreshes_its_files(self):
+        self.init_tree()
+        source = Path("lib/sub/file")
+        saved, other = Path(".cache/saved"), Path(".cache/other")
+        for root, data in ((Path("lib"), "original"), (other, "different")):
+            path = root / "sub/file"
+            path.parent.mkdir(parents=True)
+            path.write_text(data)
+            os.utime(path, (1, 1))
+
+        tick = max(source.stat().st_ctime_ns, (other / "sub/file").stat().st_ctime_ns)
+
+        def capture(target, *, failed=False):
+            nonlocal tick
+            stamp = build.snapshot(Path(".cache"), target)
+            with tarfile.open(".cache/src.tar") as tar:
+                self.assertEqual(tar.extractfile(str(source)).read(), source.read_bytes())
+                refreshed = tar.getmember(str(source)).mtime > 1
+            if not failed:
+                # Keep the verified snapshots in separate clock ticks.
+                tick += 1_000_000_000
+                os.utime(stamp, ns=(tick, tick))
+                stamp.replace(build.CACHE / stamp.name)
+            return refreshed
+
+        capture("full")
+        self.assertFalse(capture("kernel"))
+        Path("lib").rename(saved)
+        other.rename("lib")
+        # A failed full build may update objects used by a kernel retry.
+        self.assertTrue(capture("full", failed=True))
+        self.assertTrue(capture("kernel", failed=True))
+        Path("lib").rename(other)
+        saved.rename("lib")
+        self.assertTrue(capture("kernel"))
+        self.assertFalse(capture("kernel"))
+        self.assertTrue(capture("full"))
+        self.assertFalse(capture("full"))
 
     def test_failed_first_build_keeps_cache_baseline(self):
         self.init_tree()
