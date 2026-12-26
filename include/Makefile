@@ -41,11 +41,11 @@ LHDRS=	aio.h errno.h fcntl.h linker_set.h poll.h stdatomic.h stdint.h \
 LDIRS=	geom net net80211 netgraph netinet netinet6 \
 	netipsec netlink netsmb nfs nfsclient nfsserver sys vm
 
-LSUBDIRS=	dev/acpica dev/agp dev/ciss dev/filemon dev/firewire \
+LSUBDIRS=	dev/acpica dev/agp dev/filemon \
 	dev/hwpmc dev/hyperv \
-	dev/ic dev/iicbus dev/io dev/mfi dev/mmc dev/ntsync \
-	dev/ofw dev/pbio dev/pci ${_dev_powermac_nvram} dev/ppbus dev/pwm \
-	dev/smbus dev/speaker dev/tcp_log dev/veriexec dev/vkbd dev/wg \
+	dev/ic dev/io dev/mmc \
+	dev/pci \
+	dev/tcp_log dev/veriexec \
 	fs/devfs fs/fdescfs fs/msdosfs fs/nfs fs/nullfs \
 	fs/procfs fs/smbfs fs/udf fs/unionfs \
 	geom/cache geom/concat geom/eli geom/gate geom/journal geom/label \
@@ -65,8 +65,6 @@ LSUBDIRS=	dev/acpica dev/agp dev/ciss dev/filemon dev/firewire \
 	security/mac_veriexec \
 	sys/disk \
 	ufs/ffs ufs/ufs
-
-LSUBSUBDIRS=	dev/mpt/mpilib
 
 .PATH: ${SRCTOP}/sys/dev/acpica
 ACPICA=		acpi_hpet.h \
@@ -157,11 +155,6 @@ EVDEV=		input.h \
 		uinput.h
 EVDEVDIR=	${INCLUDEDIR}/dev/evdev
 
-.PATH: ${SRCTOP}/sys/dev/hid
-HID=		hid.h \
-		hidraw.h
-HIDDIR=		${INCLUDEDIR}/dev/hid
-
 .PATH: ${SRCTOP}/sys/dev/hyperv/include ${SRCTOP}/sys/dev/hyperv/utilities
 HYPERV=		hv_snapshot.h \
 		hyperv.h
@@ -183,11 +176,6 @@ NVMFDIR=	${INCLUDEDIR}/dev/nvmf
 .PATH: ${SRCTOP}/sys/dev/pci
 PCI=		pcireg.h
 PCIDIR=		${INCLUDEDIR}/dev/pci
-
-.PATH: ${SRCTOP}/sys/dev/ufshci
-UFSHCI=		ufshci.h \
-		ufshci_ioctl.h
-UFSHCIDIR=	${INCLUDEDIR}/dev/ufshci
 
 .PATH: ${SRCTOP}/sys/dev/veriexec
 VERIEXEC=	veriexec_ioctl.h
@@ -230,18 +218,6 @@ RPCDIR=		${INCLUDEDIR}/rpc
 TEKEN=		teken.h
 TEKENDIR=	${INCLUDEDIR}/teken
 
-.PATH: ${ZFSTOP}/include/sys
-NVPAIR=		nvpair.h
-NVPAIRDIR=	${INCLUDEDIR}/sys
-
-.PATH: ${SRCTOP}/sys/dev/mlx5
-MLX5=		mlx5io.h
-MLX5DIR=	${INCLUDEDIR}/dev/mlx5
-
-.PATH: ${SRCTOP}/sys/dev/wg
-WG=		if_wg.h
-WGDIR=		${INCLUDEDIR}/dev/wg
-
 INCSGROUPS=	INCS \
 		ACPICA \
 		AGP \
@@ -254,7 +230,6 @@ INCSGROUPS=	INCS \
 		CRYPTO \
 		EVDEV \
 		FS9660 \
-		HID \
 		HYPERV \
 		OPENCRYPTO \
 		NVME \
@@ -263,9 +238,7 @@ INCSGROUPS=	INCS \
 		RPC \
 		SECAUDIT \
 		TEKEN \
-		UFSHCI \
-		VERIEXEC \
-		WG
+		VERIEXEC
 
 .if ${MK_IPFILTER} != "no"
 INCSGROUPS+=	IPFILTER
@@ -303,21 +276,6 @@ INCS+=	hesiod.h
 # Handle the #define aliases for libiconv
 .if ${MK_ICONV} == "yes"
 INCS+=		iconv.h
-.endif
-
-.if ${MK_USB} != "no"
-LSUBDIRS+=	dev/usb
-.endif
-
-.if ${MACHINE_CPUARCH} == "amd64" || ${MACHINE_CPUARCH} == "aarch64" || \
-    ${MACHINE_CPUARCH} == "riscv"
-.if ${MK_BHYVE} != "no"
-LSUBDIRS+=	dev/vmm
-.endif
-.endif
-
-.if ${MACHINE_CPUARCH} == "powerpc" && ${MACHINE_ARCH} != "powerpcspe"
-_dev_powermac_nvram=	dev/powermac_nvram
 .endif
 
 # Define SHARED to indicate whether you want symbolic links to the system
@@ -376,10 +334,10 @@ compat:
 .endfor
 
 copies: .PHONY .META
-	cd ${SDESTDIR}${INCLUDEDIR}; find ${LDIRS} ${LSUBDIRS} ${LSUBSUBDIRS} crypto \
+	cd ${SDESTDIR}${INCLUDEDIR}; find ${LDIRS} ${LSUBDIRS} crypto \
 	    machine machine/pc ${_MARCHS} -maxdepth 1 -mindepth 1 -type l \
 	    -name "*.h" -print -delete || true
-.for i in ${LDIRS} ${LSUBDIRS:Ndev/agp:Ndev/acpica:Ndev/evdev:Ndev/hid:Ndev/hyperv:Ndev/pci:Ndev/veriexec:Ndev/wg} ${LSUBSUBDIRS}
+.for i in ${LDIRS} ${LSUBDIRS:Ndev/agp:Ndev/acpica:Ndev/evdev:Ndev/hyperv:Ndev/pci:Ndev/veriexec}
 	cd ${SRCTOP}/sys; \
 	${INSTALL} -C ${TAG_ARGS:D${TAG_ARGS},dev} -o ${BINOWN} -g ${BINGRP} -m 444 $i/*.h \
 	    ${SDESTDIR}${INCLUDEDIR}/$i
@@ -415,7 +373,7 @@ symlinks: .PHONY .META
 	cd ${SRCTOP}; ${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
 	    $$(printf '../../../%s ' sys/$i/*.h) ${SDESTDIR}${INCLUDEDIR}/$i
 .endfor
-.for i in ${LSUBDIRS:Ndev/agp:Ndev/acpica:Ndev/evdev:Ndev/hid:Ndev/hyperv:Ndev/pci:Ndev/veriexec:Ndev/wg}
+.for i in ${LSUBDIRS:Ndev/agp:Ndev/acpica:Ndev/evdev:Ndev/hyperv:Ndev/pci:Ndev/veriexec}
 	cd ${SRCTOP}; ${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
 	    $$(printf '../../../../%s ' sys/$i/*.h) ${SDESTDIR}${INCLUDEDIR}/$i
 .endfor
@@ -427,9 +385,6 @@ symlinks: .PHONY .META
 	${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
 	    $$(printf '../../../../sys/dev/evdev/%s ' input.h input-event-codes.h uinput.h) \
 	    ${SDESTDIR}${INCLUDEDIR}/dev/evdev;
-	${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
-	    $$(printf '../../../../sys/dev/hid/%s ' hid.h hidraw.h) \
-	    ${SDESTDIR}${INCLUDEDIR}/dev/hid; \
 	${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} ../../../../sys/dev/hyperv/include/hyperv.h \
 	    ${SDESTDIR}${INCLUDEDIR}/dev/hyperv; \
 	${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} ../../../../sys/dev/hyperv/utilities/hv_snapshot.h \
@@ -438,10 +393,6 @@ symlinks: .PHONY .META
 	    ${SDESTDIR}${INCLUDEDIR}/dev/pci; \
 	${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} ../../../../sys/dev/veriexec/veriexec_ioctl.h \
 	    ${SDESTDIR}${INCLUDEDIR}/dev/veriexec;
-.for i in ${LSUBSUBDIRS}
-	cd ${SRCTOP}; ${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
-	    $$(printf '../../../../../%s ' sys/$i/*.h) ${SDESTDIR}${INCLUDEDIR}/$i
-.endfor
 .if ${MK_IPFILTER} != "no"
 	cd ${SRCTOP}; ${INSTALL_SYMLINK} ${TAG_ARGS:D${TAG_ARGS},dev} \
 	    $$(printf '../../../%s ' sys/netpfil/ipfilter/netinet/*.h) \

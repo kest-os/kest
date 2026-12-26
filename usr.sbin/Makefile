@@ -5,7 +5,6 @@ SUBDIR=	adduser \
 	binmiscctl \
 	boottrace \
 	camdd \
-	cdcontrol \
 	chkgrp \
 	chown \
 	chroot \
@@ -13,25 +12,19 @@ SUBDIR=	adduser \
 	clear_locks \
 	crashinfo \
 	cron \
-	ctld \
-	ctladm \
 	daemon \
-	dconschat \
 	devctl \
 	devinfo \
 	diskinfo \
-	dumpcis \
 	etcupdate \
 	extattr \
 	extattrctl \
 	fifolog \
 	fstyp \
-	fwcontrol \
 	fwget \
 	getfmac \
 	getpmac \
 	gstat \
-	i2c \
 	ifmcstat \
 	iostat \
 	iovctl \
@@ -39,12 +32,8 @@ SUBDIR=	adduser \
 	mailwrapper \
 	makefs \
 	memcontrol \
-	mfiutil \
-	mlxcontrol \
 	mountd \
 	mount_smbfs \
-	mpsutil \
-	mptutil \
 	mtest \
 	newsyslog \
 	nfscbd \
@@ -64,7 +53,6 @@ SUBDIR=	adduser \
 	pstat \
 	pw \
 	pwd_mkdb \
-	pwm \
 	quot \
 	rarpd \
 	rmt \
@@ -76,13 +64,10 @@ SUBDIR=	adduser \
 	rwhod \
 	service \
 	services_mkdb \
-	sesutil \
 	setfib \
 	setfmac \
 	setpmac \
-	smbmsg \
 	snapinfo \
-	spi \
 	spray \
 	syslogd \
 	sysrc \

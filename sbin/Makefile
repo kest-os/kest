@@ -14,7 +14,6 @@ SUBDIR=adjkerntz \
 	dump \
 	dumpfs \
 	dumpon \
-	etherswitchcfg \
 	ffsinfo \
 	fsck \
 	fsck_ffs \
@@ -63,7 +62,6 @@ SUBDIR=adjkerntz \
 	swapon \
 	sysctl \
 	tunefs \
-	umbctl \
 	umount
 
 .if ${MK_INET} != "no" || ${MK_INET6} != "no"
