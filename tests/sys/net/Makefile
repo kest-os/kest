@@ -13,7 +13,9 @@ ATF_TESTS_SH+=	if_gif
 ATF_TESTS_SH+=	if_lagg_test
 ATF_TESTS_SH+=	if_stf
 ATF_TESTS_SH+=	if_tun_test
+TEST_METADATA.if_tun_test+=	required_kmods="if_tuntap"
 ATF_TESTS_SH+=	if_vlan
+TEST_METADATA.if_vlan+=		required_kmods="if_vlan"
 ATF_TESTS_SH+=	if_wg
 
 TESTS_SUBDIRS+=	bpf
