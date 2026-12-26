@@ -59,63 +59,15 @@
 # tree. This makefile executes a child make process, forcing it to use
 # the mk files from the source tree which are supposed to DTRT.
 #
-# Most of the user-driven targets (as listed above) are implemented in
-# Makefile.inc1.  The exceptions are universe, tinderbox and targets.
+# Most user-driven targets are implemented in Makefile.inc1.
 #
-# If you want to build your system from source, be sure that /usr/obj has
-# at least 6 GB of disk space available.  A complete 'universe' build of
-# r340283 (2018-11) required 167 GB of space.  ZFS lz4 compression
-# achieved a 2.18x ratio, reducing actual space to 81 GB.
-#
-# For individuals wanting to build from the sources currently on their
-# system, the simple instructions are:
-#
-# 1.  `cd /usr/src'  (or to the directory containing your source tree).
-# 2.  Define `HISTORICAL_MAKE_WORLD' variable (see README).
-# 3.  `make world'
-#
-# For individuals wanting to upgrade their sources (even if only a
-# delta of a few days):
-#
-#  1.  `cd /usr/src'       (or to the directory containing your source tree).
-#  2.  `make buildworld'
-#  3.  `make buildkernel KERNCONF=YOUR_KERNEL_HERE'     (default is GENERIC).
-#  4.  `make installkernel KERNCONF=YOUR_KERNEL_HERE'   (default is GENERIC).
-#       [steps 3. & 4. can be combined by using the "kernel" target]
-#  5.  `reboot'        (in single user mode: boot -s from the loader prompt).
-#  6.  `etcupdate -p'
-#  7.  `make installworld'
-#  8.  `etcupdate -B'
-#  9.  `make delete-old'
-# 10.  `reboot'
-# 11.  `make delete-old-libs' (in case no 3rd party program uses them anymore)
-#
-# For individuals wanting to build from source with GCC from ports, first
-# install the appropriate GCC cross toolchain package:
-#   `pkg install ${TARGET_ARCH}-gccN`
-#
-# Once you have installed the necessary cross toolchain, simply pass
-# CROSS_TOOLCHAIN=${TARGET_ARCH}-gccN while building with the above steps,
-# e.g., `make buildworld CROSS_TOOLCHAIN=amd64-gcc13`.
-#
-# The ${TARGET_ARCH}-gccN packages are provided as flavors of the
-# devel/freebsd-gccN ports.
-#
-# See src/UPDATING `COMMON ITEMS' for more complete information.
-#
-# If TARGET=machine (e.g. powerpc64, arm64, ...) is specified you can
-# cross build world for other machine types using the buildworld target,
-# and once the world is built you can cross build a kernel using the
-# buildkernel target.
-#
-# Define the user-driven targets. These are listed here in alphabetical
-# order, but that's not important.
+# To build, boot, and test Kest from a Linux host, use ./kest (see README.md).
+# tools/kest/build.sh invokes buildworld/buildkernel/installworld/installkernel
+# inside the disposable builder VM with SRCCONF=tools/kest/src.conf and
+# KERNCONF=KEST.
 #
 # Targets that begin with underscore are internal targets intended for
-# developer convenience only.  They are intentionally not documented and
-# completely subject to change without notice.
-#
-# For more information, see the build(7) manual page.
+# developer convenience only.
 #
 
 # Include jobs.mk early if we need it.

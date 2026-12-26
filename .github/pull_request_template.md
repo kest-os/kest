@@ -8,8 +8,8 @@
 
 ## Verification
 
-<!-- Give commands and results. For fixes, show the failure before the change. -->
+<!-- Exact commands run, passed/xfail/skipped/failed/broken counts, negative controls, and measured evidence for any speed or size claims. -->
 
 ## Risks
 
-<!-- What could break? What remains untested? -->
+<!-- What could break? What coverage was skipped or remains untested? -->

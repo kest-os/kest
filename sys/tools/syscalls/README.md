@@ -16,8 +16,8 @@ standalone scripts to generate specific files.
 **All files:**
 `# /usr/libexec/flua /usr/src/sys/tools/syscalls/main.lua /usr/src/sys/kern/syscalls.master`
 <br>
-**syscalls.h:**
-`# /usr/libexec/flua /usr/src/sys/tools/syscalls/scripts/syscalls.h /usr/src/sys/kern/syscalls.master`
+**syscall.h:**
+`# /usr/libexec/flua /usr/src/sys/tools/syscalls/scripts/syscall_h.lua /usr/src/sys/kern/syscalls.master`
 
 ## Organization
 * `root`
