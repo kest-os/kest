@@ -10,7 +10,6 @@ SUBDIR=	alias \
 	bintrans \
 	brandelf \
 	bsdcat \
-	bsddialog \
 	bsdiff \
 	bzip2 \
 	bzip2recover \
@@ -182,7 +181,6 @@ SUBDIR=	alias \
 
 SUBDIR.${MK_BSD_CPIO}+=	cpio
 SUBDIR.${MK_DIALOG}+=	dpv
-SUBDIR+=		gh-bc
 .if ${MK_GNU_DIFF} == "no"
 SUBDIR+=		diff3
 .endif

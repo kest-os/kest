@@ -91,7 +91,6 @@ SUBDIR=	adduser \
 	tcpsso \
 	traceroute \
 	trim \
-	tzsetup \
 	ugidfw \
 	valectl \
 	vigr \
