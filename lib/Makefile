@@ -108,7 +108,6 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	libutil++ \
 	libuvmem \
 	${_libvgl} \
-	libwrap \
 	libxo \
 	liby \
 	libyaml \
