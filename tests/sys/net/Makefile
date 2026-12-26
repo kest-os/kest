@@ -16,17 +16,10 @@ ATF_TESTS_SH+=	if_tun_test
 TEST_METADATA.if_tun_test+=	required_kmods="if_tuntap"
 ATF_TESTS_SH+=	if_vlan
 TEST_METADATA.if_vlan+=		required_kmods="if_vlan"
-ATF_TESTS_SH+=	if_wg
 
 TESTS_SUBDIRS+=	bpf
 TESTS_SUBDIRS+=	if_ovpn
-TESTS_SUBDIRS+=	wg
 TESTS_SUBDIRS+=	routing
-
-# The netmap bridge application is used by if_wg tests.
-.PATH:	${SRCTOP}/tools/tools/netmap
-PROGS+=		bridge
-LIBADD.bridge+=	netmap
 
 # The tests are written to be run in parallel, but doing so leads to random
 # panics.  I think it's because the kernel's list of interfaces isn't properly

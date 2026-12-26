@@ -531,6 +531,12 @@ class Tools(unittest.TestCase):
             self.assertIn(opt, conf["options"], f"Missing active option {opt} in KEST")
         for mopt in ("NO_MODULES=yes", "DEBUG=-g"):
             self.assertIn(mopt, conf["makeoptions"], f"Missing active makeoption {mopt} in KEST")
+        shells = [line.strip() for line in Path("etc/shells").read_text().splitlines()
+                  if line.strip() and not line.strip().startswith("#")]
+        self.assertIn("/bin/sh", shells)
+        if src.get("WITHOUT_TCSH") == "yes":
+            self.assertNotIn("/bin/csh", shells)
+            self.assertNotIn("/bin/tcsh", shells)
 
     def test_makefile_coherence(self):
         if is_sparse_checkout():
