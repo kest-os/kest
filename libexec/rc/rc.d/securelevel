@@ -3,7 +3,7 @@
 #
 
 # PROVIDE: securelevel
-# REQUIRE: adjkerntz ipfw pf sysctl_lastload
+# REQUIRE: adjkerntz sysctl_lastload
 
 . /etc/rc.subr
 

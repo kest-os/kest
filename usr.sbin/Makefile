@@ -69,7 +69,6 @@ SUBDIR=	adduser \
 	snapinfo \
 	spray \
 	syslogd \
-	sysrc \
 	tcpdrop \
 	tcpdump \
 	tcpsso \

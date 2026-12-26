@@ -1315,8 +1315,6 @@
         ..
         syslogd
         ..
-        sysrc
-        ..
         traceroute
         ..
     ..

@@ -15,7 +15,7 @@ _vnet_check_req()
 {
 	type=$1
 
-	if kldstat -q -n if_${type}.ko; then
+	if kldstat -q -m if_${type}; then
 		return
 	fi
 
@@ -31,12 +31,9 @@ vnet_init()
 		atf_skip "This test requires VIMAGE"
 	fi
 
-	# Check if we can create if_epair or if_bridge interfaces.
-	# We may be running in a jail already, unable to load modules.
-	# If so, skip this test because it very likely (but not certainly)
-	# wants at least one of those
+	# Check if we can create if_epair interfaces.
+	# Tests that need if_bridge call vnet_init_bridge separately.
 	_vnet_check_req epair
-	_vnet_check_req bridge
 }
 
 vnet_mkepair()
