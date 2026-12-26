@@ -22,9 +22,9 @@ if [ "$1" = try ]; then
         exit 1
     fi
     mount -t tmpfs tmpfs "/usr/tests/$3"
-    make -s -C "$2" obj
+    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
-    make -s -C "$2" all install 2>&1 | cat
+    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" all install 2>&1 | cat
     if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
         echo "No tests installed in /usr/tests/$3. Use ./kest build."
         exit 1
@@ -104,7 +104,17 @@ if [ "$1" != kernel ]; then
     echo "Installed files SHA-256 $files"
     umount /mnt/boot/efi
 fi
-sha256 -q /mnt/boot/kernel/kernel
+kernel_build_id() {
+    readelf -n "$1" | awk '/Build ID:/ { print $NF; exit }'
+}
+built=/work/obj/work/src/amd64.amd64/sys/KEST/kernel
+installed=/mnt/boot/kernel/kernel
+cmp -s "$built" "$installed"
+build_id=$(kernel_build_id "$built")
+installed_id=$(kernel_build_id "$installed")
+[ -n "$build_id" ] && [ "$build_id" = "$installed_id" ]
+echo "Kernel build-id $installed_id"
+echo "Kernel SHA-256 $(sha256 -q "$installed")"
 umount /mnt
 cd /
 umount /work/src

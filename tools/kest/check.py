@@ -178,14 +178,29 @@ class Tools(unittest.TestCase):
         self.assertTrue((build.CACHE / "full.stamp").is_file())
         self.assertFalse((build.CACHE / "system.raw").exists())
 
-    def test_installed_files_hash_cannot_replace_the_kernel_hash(self):
+    def test_kernel_identity_requires_build_id_and_hash(self):
+        bid, digest = "a" * 40, "b" * 64
+        incomplete = [
+            ["Installed files SHA-256 " + digest],
+            ["Kernel SHA-256 " + digest],
+            ["Kernel build-id " + bid],
+        ]
+        for lines in incomplete:
+            with (
+                self.subTest(lines=lines),
+                (self.root / "log").open("w") as log,
+                patch.object(build, "run", return_value=lines),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(SystemExit, "Missing kernel identity"),
+            ):
+                build.guest(log, [], "")
         with (
             (self.root / "log").open("w") as log,
-            patch.object(build, "run", return_value=["Installed files SHA-256 " + "a" * 64]),
+            patch.object(build, "run",
+                         return_value=[f"Kernel build-id {bid}", f"Kernel SHA-256 {digest}"]),
             contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaisesRegex(SystemExit, "Missing kernel digest"),
         ):
-            build.guest(log, [], "")
+            self.assertEqual(build.guest(log, [], ""), (bid, digest))
 
     def test_kernel_mismatch_keeps_previous_disk(self):
         self.init_tree()
@@ -194,11 +209,37 @@ class Tools(unittest.TestCase):
         stamp = build.CACHE / "full.stamp"
         stamp.touch()
         os.utime(stamp, (1, 1))
+        # Even if the file hash matches, a different running kern.build_id must fail.
         with (
-            patch.object(build, "guest", side_effect=["installed", "different"]),
+            patch.object(build, "guest", side_effect=[("a" * 40, "c" * 64), ("b" * 40, "c" * 64)]),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             with self.assertRaisesRegex(SystemExit, "does not match"):
+                build.main("reference", "firmware", "full")
+        self.assertEqual(disk.read_bytes(), b"verified")
+        self.assertEqual(stamp.stat().st_mtime, 1)
+
+    def test_disk_publish_failure_keeps_previous_stamp(self):
+        self.init_tree()
+        disk = build.CACHE / "system.raw"
+        disk.write_bytes(b"verified")
+        stamp = build.CACHE / "full.stamp"
+        stamp.touch()
+        os.utime(stamp, (1, 1))
+        real_replace = Path.replace
+
+        def fail_disk_replace(self_path, target):
+            if target == build.CACHE / "system.raw":
+                raise OSError("disk publish failed")
+            return real_replace(self_path, target)
+
+        identity = ("a" * 40, "c" * 64)
+        with (
+            patch.object(build, "guest", side_effect=[identity, identity]),
+            patch.object(Path, "replace", fail_disk_replace),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(OSError, "disk publish failed"):
                 build.main("reference", "firmware", "full")
         self.assertEqual(disk.read_bytes(), b"verified")
         self.assertEqual(stamp.stat().st_mtime, 1)
