@@ -110,7 +110,7 @@ utf8_head()
 }
 utf8_body()
 {
-	export LC_ALL=en_US.UTF-8
+	export LC_ALL=C.UTF-8
 
 	atf_check -o inline:":ba\n:Ba\n:BA\n:BA\n" \
 		cut -b 6,7,8 "$(atf_get_srcdir)/d_utf8.in"

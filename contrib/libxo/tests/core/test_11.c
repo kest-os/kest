@@ -44,7 +44,7 @@ main (int argc, char **argv)
 {
     int unit_test = 1;
     int fire = 0;
-    const char *tzone = "EST";
+    const char *tzone = "EST5";
 
     argc = xo_parse_args(argc, argv);
     if (argc < 0)

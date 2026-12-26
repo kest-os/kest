@@ -191,7 +191,7 @@ ATF_TC_BODY(strvis_overflow_mb, tc)
 	char dst[sizeof(src) + 1];
 	int n;
 
-	setlocale(LC_CTYPE, "en_US.UTF-8");
+	setlocale(LC_CTYPE, "C.UTF-8");
 
 	/* Arbitrary */
 	memset(dst, STRVIS_OVERFLOW_MARKER, sizeof(dst));

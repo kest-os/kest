@@ -83,7 +83,7 @@ multibyte_head() {
 }
 
 multibyte_body() {
-	export LANG=en_US.UTF-8
+	export LANG=C.UTF-8
 
 	h_check tolower
 	h_check toupper

@@ -72,7 +72,7 @@ ATF_TC_BODY(strcoll_vs_strxfrm, tc)
 	char	*curloc;
 	int	i, j;
 
-	curloc = setlocale(LC_ALL, "en_US.UTF-8");
+	curloc = setlocale(LC_ALL, "C.UTF-8");
 	ATF_CHECK_MSG(curloc != NULL, "Fail to set locale");
 
 	/* Ensure new random() values on every run */

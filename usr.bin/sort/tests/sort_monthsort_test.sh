@@ -20,7 +20,7 @@ monthsort_english_head()
 }
 monthsort_english_body()
 {
-	export LC_TIME="en_US.UTF-8"
+	export LC_TIME="C.UTF-8"
 
 	cat >expout <<EOF
 January

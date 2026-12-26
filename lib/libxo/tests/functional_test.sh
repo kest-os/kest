@@ -44,8 +44,8 @@ check()
 	fi
 
 	atf_check -s exit:0 -e file:${err_file} -o file:${out_file} \
-	    env LC_ALL=en_US.UTF-8 \
-	        TZ="EST" "${SRCDIR}/${tc}" --libxo${libxo_options}\
+	    env LC_ALL=C.UTF-8 \
+	        TZ="EST5" "${SRCDIR}/${tc}" --libxo${libxo_options}\
 
 }
 

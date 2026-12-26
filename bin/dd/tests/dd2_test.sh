@@ -28,7 +28,7 @@ max_seek_body()
 	esac
 
 	touch f.in
-	seek=$(bc -e "2^63 / 4096 - 1")
+	seek=$(((1 << 51) - 1))
 	atf_check -s exit:0 -e ignore dd if=f.in of=f.out bs=4096 seek=$seek
 }
 
@@ -40,7 +40,7 @@ seek_overflow_head()
 seek_overflow_body()
 {
 	touch f.in
-	seek=$(bc -e "2^63 / 4096")
+	seek=$((1 << 51))
 	atf_check -s not-exit:0 -e match:"seek offsets cannot be larger than" \
 		dd if=f.in of=f.out bs=4096 seek=$seek
 	atf_check -s not-exit:0 -e match:"seek offsets cannot be larger than" \
