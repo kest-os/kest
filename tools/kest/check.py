@@ -1,4 +1,4 @@
-"""Host-side regression tests for the Kest tools. No guest or network needed."""
+"""Offline host checks for Kest tools and OS tree coherence."""
 import contextlib
 import io
 import os
@@ -15,6 +15,45 @@ from unittest.mock import patch
 import build
 import test
 import vm
+
+
+def is_sparse_checkout():
+    """Return True only when Git sparse-checkout actually omits tracked files."""
+    probe = subprocess.run(["git", "sparse-checkout", "list"],
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        return False
+    files = subprocess.run(["git", "ls-files", "-t", "--sparse"],
+                           capture_output=True, text=True)
+    if files.returncode != 0:
+        files = subprocess.run(["git", "ls-files", "-t"],
+                               capture_output=True, text=True)
+    return any(line.startswith("S ") for line in files.stdout.splitlines())
+
+
+def parse_src_conf(text):
+    """Parse active KEY=VALUE assignments, ignoring comments and blank lines."""
+    values = {}
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def parse_kernel_conf(text):
+    """Parse active kernel config directives into sets by keyword."""
+    parsed = {"options": set(), "makeoptions": set(), "device": set()}
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0] in parsed:
+            parsed[parts[0]].add(parts[1].strip())
+    return parsed
 
 
 class Tools(unittest.TestCase):
@@ -451,30 +490,69 @@ class Tools(unittest.TestCase):
         self.assertIn("KDB: enter: harmless test line", lines)
         self.assertIn("next line", lines)
 
+    def test_config_parsers_reject_comments_and_substrings(self):
+        src = parse_src_conf("# WITHOUT_TOOLCHAIN=yes\nWITHOUT_LIB32=no\nWITH_SYSTEM_LINKER=yes # inline\n")
+        self.assertNotIn("WITHOUT_TOOLCHAIN", src)
+        self.assertEqual(src["WITHOUT_LIB32"], "no")
+        self.assertEqual(src["WITH_SYSTEM_LINKER"], "yes")
+
+        kern = parse_kernel_conf(
+            "# options WITNESS\n"
+            "options WITNESS_SKIPSPIN\n"
+            "options KDB_UNATTENDED # unattended panic reboot\n"
+            "makeoptions NO_MODULES=yes\n"
+        )
+        self.assertNotIn("WITNESS", kern["options"])
+        self.assertIn("WITNESS_SKIPSPIN", kern["options"])
+        self.assertIn("KDB_UNATTENDED", kern["options"])
+        self.assertIn("NO_MODULES=yes", kern["makeoptions"])
+
+    def test_sparse_checkout_detection_and_missing_kernel_conf(self):
+        self.init_tree()
+        Path("sys/amd64/conf").mkdir(parents=True)
+        Path("sys/amd64/conf/KEST").touch()
+        subprocess.run(["git", "add", "."], check=True)
+        self.assertFalse(is_sparse_checkout())
+        subprocess.run(["git", "sparse-checkout", "set", "--sparse-index", "tools/kest"], check=True)
+        self.assertTrue(is_sparse_checkout())
+
     def test_kest_build_config(self):
-        src_conf = Path("tools/kest/src.conf").read_text()
-        for opt in ("WITHOUT_TOOLCHAIN=yes", "WITHOUT_CROSS_COMPILER=yes", "WITHOUT_LIB32=yes"):
-            self.assertIn(opt, src_conf)
+        src = parse_src_conf(Path("tools/kest/src.conf").read_text())
+        for key in ("WITHOUT_TOOLCHAIN", "WITHOUT_CROSS_COMPILER",
+                    "WITH_SYSTEM_COMPILER", "WITH_SYSTEM_LINKER", "WITHOUT_LIB32"):
+            self.assertEqual(src.get(key), "yes", f"Expected {key}=yes in tools/kest/src.conf")
+        if is_sparse_checkout():
+            self.skipTest("sparse checkout omits sys/amd64/conf/KEST")
         kernel = Path("sys/amd64/conf/KEST")
-        if kernel.exists():
-            text = kernel.read_text()
-            for opt in ("INVARIANTS", "WITNESS", "VIMAGE", "NO_MODULES=yes"):
-                self.assertIn(opt, text)
+        self.assertTrue(kernel.is_file(), "Missing sys/amd64/conf/KEST in complete checkout")
+        conf = parse_kernel_conf(kernel.read_text())
+        for opt in ("INVARIANTS", "INVARIANT_SUPPORT", "WITNESS", "KDB", "KDB_TRACE",
+                    "KDB_UNATTENDED", "PANIC_REBOOT_WAIT_TIME=0", "DDB", "VIMAGE"):
+            self.assertIn(opt, conf["options"], f"Missing active option {opt} in KEST")
+        for mopt in ("NO_MODULES=yes", "DEBUG=-g"):
+            self.assertIn(mopt, conf["makeoptions"], f"Missing active makeoption {mopt} in KEST")
 
     def test_makefile_coherence(self):
-        if not Path("sys/amd64/conf/KEST").exists():
-            return  # Sparse tools-only checkout.
-        tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-        subdir_re = re.compile(r"^\s*SUBDIR(?:\.[^\s+:=]+)?\s*[+?:]?=\s*(.*)$")
+        if is_sparse_checkout():
+            self.skipTest("sparse checkout omits OS Makefiles")
+        self.assertTrue(Path("sys/amd64/conf/KEST").is_file(),
+                        "Missing sys/amd64/conf/KEST in complete checkout")
+        # Include untracked nonignored files so new edits are validated before git add.
+        files = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"], text=True
+        ).splitlines()
+        subdir_re = re.compile(r"^\s*(?:SUBDIR|TESTS_SUBDIRS)(?:\.[^\s+:=]+)?\s*[+?:]?=\s*(.*)$")
         path_re = re.compile(r"^\s*\.PATH(?:\.[^:\s]+)?:\s*(.*)$")
         orphaned_subdirs, dangling_paths = [], []
-        for rel in tracked:
+        for rel in files:
             if rel.startswith(("contrib/", "sys/contrib/")):
                 continue
             base = os.path.basename(rel)
             if not (base == "Makefile" or base.startswith("Makefile.") or base.endswith(".mk")):
                 continue
             path = Path(rel)
+            if not path.is_file():
+                continue
             lines = path.read_text(errors="replace").splitlines()
             joined, buf, start = [], "", 1
             for lineno, line in enumerate(lines, 1):
@@ -501,7 +579,7 @@ class Tools(unittest.TestCase):
                         if tok.startswith("${SRCTOP}/") and "$" not in tok[10:]:
                             if not Path(tok[10:]).exists():
                                 dangling_paths.append(f"{rel}:{lineno}: {tok}")
-        self.assertEqual(orphaned_subdirs, [], "Orphaned SUBDIR entries")
+        self.assertEqual(orphaned_subdirs, [], "Orphaned SUBDIR/TESTS_SUBDIRS entries")
         self.assertEqual(dangling_paths, [], "Dangling .PATH ${SRCTOP} entries")
 
         top_makefiles = [
@@ -533,8 +611,10 @@ class Tools(unittest.TestCase):
         self.assertEqual(empty_ifs, [], "Empty .if/.endif blocks")
 
     def test_kernel_coherence(self):
-        if not Path("sys/amd64/conf/KEST").exists():
-            return  # Sparse tools-only checkout.
+        if is_sparse_checkout():
+            self.skipTest("sparse checkout omits sys/")
+        self.assertTrue(Path("sys/amd64/conf/KEST").is_file(),
+                        "Missing sys/amd64/conf/KEST in complete checkout")
         std_files, missing_std = set(), []
         for cf in ("sys/conf/files", "sys/conf/files.amd64", "sys/conf/files.x86"):
             for lineno, line in enumerate(Path(cf).read_text(errors="replace").splitlines(), 1):
@@ -549,7 +629,9 @@ class Tools(unittest.TestCase):
                         std_files.add(str(src))
         self.assertEqual(missing_std, [], "Missing standard files in sys/conf/files*")
 
-        tracked = subprocess.check_output(["git", "ls-files", "sys/"], text=True).splitlines()
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "sys/"], text=True
+        ).splitlines()
         inc_re = re.compile(r'^\s*#\s*include\s+[<"]([^>"]+)[>"]')
         if_re = re.compile(r"^\s*#\s*if")
         ifndef_re = re.compile(r"^\s*#\s*ifndef\s+_[A-Za-z0-9_]+")
