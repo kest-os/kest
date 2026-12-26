@@ -426,20 +426,7 @@ SUBDIR+=	${_DIR}
 SUBDIR+=.WAIT
 .endif
 SUBDIR+=bin
-.if ${MK_CDDL} != "no"
-SUBDIR+=cddl
-.endif
 SUBDIR+=gnu include
-.if ${MK_KERBEROS} != "no"
-.if ${MK_MITKRB5} != "no"
-SUBDIR+=krb5
-.else
-SUBDIR+=kerberos5
-.endif
-.endif
-.if ${MK_RESCUE} != "no"
-SUBDIR+=rescue
-.endif
 SUBDIR+=sbin
 .if ${MK_CRYPT} != "no"
 SUBDIR+=secure

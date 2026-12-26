@@ -57,11 +57,5 @@ TAGS ${.CURDIR}/TAGS: ${.CURDIR}/cscope.files
 .if !(make(cscope) || make(cscope-clean) || make(cscope-hook) || make(TAGS))
 .include <src.opts.mk>
 
-# Loadable kernel modules
-
-.if defined(MODULES_WITH_WORLD)
-SUBDIR+=modules
-.endif
-
 .include <bsd.subdir.mk>
 .endif
