@@ -1,0 +1,53 @@
+name: Full Suite
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the build host
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup
+          df -h .
+          test "$(df -BG --output=avail . | tail -1 | tr -d ' G')" -ge 15
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo usermod -aG kvm "$USER"
+          python3 -m pip install pexpect
+      - name: Build and run the full Kyua test suite
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e .cache/kest
+          sg kvm -c './kest check && ./kest build && ./kest test --all' 2>&1 | tee /tmp/full-suite.log
+      - name: Record verification summary
+        if: always()
+        run: |
+          if [ -f /tmp/full-suite.log ]; then
+            {
+              echo "## Full Suite Verification (\`${GITHUB_SHA::12}\`)"
+              echo '```'
+              grep -E '^(Kernel build-id |Kernel SHA-256 |Installed files SHA-256 |Summary: )' /tmp/full-suite.log || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Show the last guest output
+        if: failure() && hashFiles('.cache/kest/*.log') != ''
+        run: tail -n 100 .cache/kest/*.log

@@ -14,10 +14,10 @@ standalone scripts to generate specific files.
 
 ### Examples
 **All files:**
-`# /usr/libexec/flua /usr/src/sys/tools/syscalls/main.lua /usr/src/sys/kern/syscalls.master`
+`# cd /usr/src/sys/kern && /usr/libexec/flua /usr/src/sys/tools/syscalls/main.lua syscalls.master syscalls.conf`
 <br>
-**syscalls.h:**
-`# /usr/libexec/flua /usr/src/sys/tools/syscalls/scripts/syscalls.h /usr/src/sys/kern/syscalls.master`
+**syscall.h:**
+`# cd /usr/src/sys/kern && /usr/libexec/flua /usr/src/sys/tools/syscalls/scripts/syscall_h.lua syscalls.master syscalls.conf`
 
 ## Organization
 * `root`

@@ -5,7 +5,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
-      - '*.md'
+      - '**/*.md'
       - .github/pull_request_template.md
 
 permissions:
@@ -40,6 +40,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           test ! -e .cache/kest
+          # Fetch the pinned FreeBSD 15.2 baseline commit (blobless) so ./kest try can isolate release artifacts.
+          git fetch --filter=blob:none --depth 1 origin 188a89823921121b43c933fdee8060a1775d8dab
           # Use the device group for every VM, even if /dev/kvm is recreated.
           sg kvm -c './kest check && ./kest try bin/cat && ./kest build && ./kest test'
       - name: Show the last guest output

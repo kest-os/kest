@@ -15,12 +15,12 @@ require() {
 
 usage() {
     echo 'Usage
-  ./kest check                      Check the tools offline.
-  ./kest try dir [filter ...]       Build and test a directory on the release.
-  ./kest build [kernel]             Build and boot the tree or just the kernel.
-  ./kest test [--list] [filter ...] Run tests on the last verified build.
-  ./kest exec command [arg ...]     Run a command on the last verified build.
-  ./kest run [disk.raw]             Boot a snapshot of the release or a disk.'
+  ./kest check                              Check tools and tree coherence offline.
+  ./kest try dir [filter ...]               Build and test a directory on the release.
+  ./kest build [kernel]                     Build and boot the tree or just the kernel.
+  ./kest test [--list] [--all | filter ...] Run tests on the last verified build.
+  ./kest exec command [arg ...]             Run a command on the last verified build.
+  ./kest run [disk.raw]                     Boot a snapshot of the release or a disk.'
     exit "$1"
 }
 

@@ -20,6 +20,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: tools/kest
       - run: python3 -m pip install pexpect
-      - run: ./kest check
+      - name: Run offline tooling and tree coherence checks (0 skips allowed)
+        run: |
+          set -o pipefail
+          ./kest check 2>&1 | tee /tmp/check.log
+          ! grep -q 'skipped=' /tmp/check.log

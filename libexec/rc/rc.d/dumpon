@@ -3,7 +3,7 @@
 #
 
 # PROVIDE: dumpon
-# BEFORE: disks
+# BEFORE: swap
 # KEYWORD: nojail
 
 . /etc/rc.subr

@@ -14,19 +14,249 @@ extract_sources() {
 }
 
 if [ "$1" = try ]; then
+    try_dir=$2
+    try_suite=$3
     extract_sources /usr/src
     cd /usr/src
     # Hide the release's tests so only freshly installed cases can run.
-    if [ ! -d "/usr/tests/$3" ]; then
-        echo "No /usr/tests/$3 on the release VM. Use ./kest build."
+    if [ ! -d "/usr/tests/$try_suite" ]; then
+        echo "No /usr/tests/$try_suite on the release VM. Use ./kest build."
         exit 1
     fi
-    mount -t tmpfs tmpfs "/usr/tests/$3"
-    make -s -C "$2" obj
+    mount -t tmpfs tmpfs "/usr/tests/$try_suite"
+    # Record every destination installed by make so INTERNALPROG or a skipped
+    # binary/script/link install cannot silently test the release VM's old file.
+    cat > /tmp/kest-install <<'EOF'
+#!/bin/sh
+set -eu
+/usr/bin/install "$@"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -d) exit 0 ;;
+    -B|-D|-M|-T|-f|-g|-h|-l|-m|-o|-N) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+    esac
+done
+[ "$#" -ge 2 ] || exit 0
+eval "dest=\${$#}"
+if [ -d "$dest" ]; then
+    n=$(($# - 1))
+    i=1
+    while [ "$i" -le "$n" ]; do
+        eval "src=\${$i}"
+        printf '%s/%s\n' "${dest%/}" "$(basename "$src")" >> /tmp/kest-installed
+        i=$((i + 1))
+    done
+else
+    printf '%s\n' "$dest" >> /tmp/kest-installed
+fi
+EOF
+    chmod +x /tmp/kest-install
+    : > /tmp/kest-installed
+    try_make() {
+        make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$try_dir" "$@"
+    }
+    check_link_pairs() {
+        kind=$1
+        shift
+        while [ "$#" -ge 2 ]; do
+            src=$1
+            dst=$2
+            shift 2
+            checked=1
+            if ! grep -Fxq "$dst" /tmp/kest-installed; then
+                echo "Expected $kind $dst -> $src was not installed by $try_dir. Use ./kest build."
+                exit 1
+            fi
+            if [ "$kind" = link ] && ! [ "$src" -ef "$dst" ]; then
+                echo "Expected link $dst -> $src does not match installed target in $try_dir. Use ./kest build."
+                exit 1
+            fi
+            if [ "$kind" = symlink ] && ! [ -L "$dst" ]; then
+                echo "Expected symlink $dst -> $src is not a symlink in $try_dir. Use ./kest build."
+                exit 1
+            fi
+        done
+    }
+    record_release_links() {
+        [ -e "$1" ] && [ ! -d "$1" ] || return 0
+        old_ino=$(stat -f '%d:%i' "$1")
+        for root_dir in /bin /sbin /usr/bin /usr/sbin /usr/libexec /lib /usr/lib; do
+            [ -d "$root_dir" ] || continue
+            # -L catches both hard links and symlinks resolving to the release target.
+            (find -L "$root_dir" -xdev -samefile "$1" 2>/dev/null || true) | while IFS= read -r alias_path; do
+                printf '%s %s\n' "$old_ino" "$alias_path" >> /tmp/kest-release-links
+            done
+        done
+    }
+    record_link_dests() {
+        while [ "$#" -ge 2 ]; do
+            record_release_links "$2"
+            shift 2
+        done
+    }
+    record_make_targets() {
+        # Usage: record_make_targets [extra make args...]
+        r_prog=$(try_make "$@" -V PROG -V PROG_CXX 2>/dev/null | awk 'NF { print; exit }')
+        if [ -n "$r_prog" ]; then
+            r_bin=$(try_make "$@" -V BINDIR 2>/dev/null || true)
+            r_name=$(try_make "$@" -V PROGNAME 2>/dev/null || true)
+            [ -n "$r_bin" ] && record_release_links "${r_bin%/}/$r_prog"
+            [ -n "$r_bin" ] && record_release_links "${r_bin%/}/${r_name:-$r_prog}"
+        fi
+        r_progs=$(try_make "$@" -V PROGS -V PROGS_CXX 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_progs" | tr -d '[:space:]')" ]; then
+            r_dbin=$(try_make "$@" -V BINDIR 2>/dev/null || true)
+            for p in $r_progs; do
+                p_bin=$(try_make "$@" -V "BINDIR.$p" 2>/dev/null || true)
+                p_name=$(try_make "$@" -V "PROGNAME.$p" 2>/dev/null || true)
+                p_dir=${p_bin:-$r_dbin}
+                [ -n "$p_dir" ] && record_release_links "${p_dir%/}/${p_name:-$p}"
+            done
+        fi
+        r_scripts=$(try_make "$@" -V SCRIPTS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_scripts" | tr -d '[:space:]')" ]; then
+            r_sdir=$(try_make "$@" -V SCRIPTSDIR 2>/dev/null || true)
+            for s in $r_scripts; do
+                stail=${s##*/}
+                s_dir=$(try_make "$@" -V "SCRIPTSDIR_$stail" 2>/dev/null || true)
+                s_name=$(try_make "$@" -V "SCRIPTSNAME_$stail" 2>/dev/null || true)
+                s_base=${s_dir:-$r_sdir}
+                [ -n "$s_base" ] && record_release_links "${s_base%/}/${s_name:-${stail%.*}}"
+            done
+        fi
+        r_shlib=$(try_make "$@" -V SHLIB_NAME 2>/dev/null || true)
+        if [ -n "$r_shlib" ]; then
+            r_shdir=$(try_make "$@" -V SHLIBDIR 2>/dev/null || true)
+            [ -n "$r_shdir" ] && record_release_links "${r_shdir%/}/$r_shlib"
+        fi
+        r_links=$(try_make "$@" -V LINKS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_links" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            record_link_dests $r_links
+        fi
+        r_symlinks=$(try_make "$@" -V SYMLINKS 2>/dev/null | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$r_symlinks" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            record_link_dests $r_symlinks
+        fi
+    }
+    : > /tmp/kest-release-links
+    case "$try_dir" in
+    tests/*) ;;
+    *)
+        internal=$(try_make -V INTERNALPROG)
+        if [ -n "$internal" ]; then
+            echo "INTERNALPROG suppresses installation in $try_dir. Use ./kest build."
+            exit 1
+        fi
+        # Record release files owned by the canonical directory path, the
+        # committed baseline Makefile (e.g. usr.bin/xinstall -> /usr/bin/install),
+        # and the working-tree Makefile so renames or dropped aliases cannot
+        # leave stale release files behind.
+        case "$try_dir" in
+        bin/*|sbin/*) record_release_links "/$try_dir" ;;
+        usr.bin/*) record_release_links "/usr/bin/${try_dir#usr.bin/}" ;;
+        usr.sbin/*) record_release_links "/usr/sbin/${try_dir#usr.sbin/}" ;;
+        libexec/*) record_release_links "/usr/libexec/${try_dir#libexec/}" ;;
+        esac
+        if [ -f /usr/src/.kest-baseline.mk ]; then
+            record_make_targets -f /usr/src/.kest-baseline.mk
+        fi
+        record_make_targets
+        prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
+        bindir=$(try_make -V BINDIR)
+        progname=$(try_make -V PROGNAME)
+        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
+        default_bindir=$bindir
+        scripts=$(try_make -V SCRIPTS | tr '\n' ' ')
+        default_sdir=$(try_make -V SCRIPTSDIR)
+        shlib=$(try_make -V SHLIB_NAME)
+        shlibdir=$(try_make -V SHLIBDIR)
+        ;;
+    esac
+    rm -f /usr/src/.kest-baseline.mk
+    try_make obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
-    make -s -C "$2" all install 2>&1 | cat
-    if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
-        echo "No tests installed in /usr/tests/$3. Use ./kest build."
+    try_make all install INSTALL=/tmp/kest-install 2>&1 | cat
+    case "$try_dir" in
+    tests/*) ;;
+    *)
+        checked=0
+        if [ -n "${prog:-}" ]; then
+            expected="${bindir%/}/${progname:-$prog}"
+            checked=1
+            if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                echo "Expected executable $expected was not installed by $try_dir. Use ./kest build."
+                exit 1
+            fi
+        fi
+        if [ -n "$(printf '%s' "${progs:-}" | tr -d '[:space:]')" ]; then
+            for p in $progs; do
+                p_bin=$(try_make -V "BINDIR.$p")
+                p_name=$(try_make -V "PROGNAME.$p")
+                expected="${p_bin:-$default_bindir}"
+                expected="${expected%/}/${p_name:-$p}"
+                checked=1
+                if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                    echo "Expected executable $expected was not installed by $try_dir. Use ./kest build."
+                    exit 1
+                fi
+            done
+        fi
+        if [ -n "$(printf '%s' "${scripts:-}" | tr -d '[:space:]')" ]; then
+            for s in $scripts; do
+                stail=${s##*/}
+                s_dir=$(try_make -V "SCRIPTSDIR_$stail")
+                s_name=$(try_make -V "SCRIPTSNAME_$stail")
+                expected="${s_dir:-$default_sdir}"
+                expected="${expected%/}/${s_name:-${stail%.*}}"
+                checked=1
+                if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                    echo "Expected script $expected was not installed by $try_dir. Use ./kest build."
+                    exit 1
+                fi
+            done
+        fi
+        if [ -n "${shlib:-}" ]; then
+            expected="${shlibdir%/}/$shlib"
+            checked=1
+            if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                echo "Expected library $expected was not installed by $try_dir. Use ./kest build."
+                exit 1
+            fi
+        fi
+        links=$(try_make -V LINKS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$links" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            check_link_pairs link $links
+        fi
+        symlinks=$(try_make -V SYMLINKS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$symlinks" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            check_link_pairs symlink $symlinks
+        fi
+        if [ "$checked" -eq 0 ] && ! grep -Evq '^/(usr/tests|usr/lib/debug|usr/share/man)/' /tmp/kest-installed; then
+            echo "No system artifact installed by $try_dir (only tests). Use ./kest build."
+            exit 1
+        fi
+        # Remove any stale release hard link or symlink to a replaced target that
+        # the working tree no longer installs (e.g. removed LINKS=/SYMLINKS= alias).
+        while read -r old_ino alias_path; do
+            [ -n "$alias_path" ] || continue
+            if grep -Fxq "$alias_path" /tmp/kest-installed; then
+                continue
+            fi
+            if [ -L "$alias_path" ] || { [ -e "$alias_path" ] && [ "$(stat -f '%d:%i' "$alias_path")" = "$old_ino" ]; }; then
+                rm -f "$alias_path"
+            fi
+        done < /tmp/kest-release-links
+        ;;
+    esac
+    if [ ! -f "/usr/tests/$try_suite/Kyuafile" ]; then
+        echo "No tests installed in /usr/tests/$try_suite. Use ./kest build."
         exit 1
     fi
     exit 0
@@ -104,7 +334,17 @@ if [ "$1" != kernel ]; then
     echo "Installed files SHA-256 $files"
     umount /mnt/boot/efi
 fi
-sha256 -q /mnt/boot/kernel/kernel
+kernel_build_id() {
+    readelf -n "$1" | awk '/Build ID:/ { print $NF; exit }'
+}
+built=/work/obj/work/src/amd64.amd64/sys/KEST/kernel
+installed=/mnt/boot/kernel/kernel
+cmp -s "$built" "$installed"
+build_id=$(kernel_build_id "$built")
+installed_id=$(kernel_build_id "$installed")
+[ -n "$build_id" ] && [ "$build_id" = "$installed_id" ]
+echo "Kernel build-id $installed_id"
+echo "Kernel SHA-256 $(sha256 -q "$installed")"
 umount /mnt
 cd /
 umount /work/src

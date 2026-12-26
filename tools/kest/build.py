@@ -88,17 +88,17 @@ def archive(tmp, refresh=None):
 
 
 def guest(log, argv, command):
-    """Run one serial session and return the kernel digest printed by sha256."""
-    digest = None
+    """Run one serial session and return (build_id, sha256) for the kernel."""
+    build_id = digest = None
     for line in run(log, argv, command):
-        if re.fullmatch("[0-9a-f]{64}", line):
-            digest = line
-            print(f"Kernel SHA-256 {digest}")
-        else:
-            print(line)
-    if not digest:
-        sys.exit(f"Missing kernel digest. See {log.name}")
-    return digest
+        print(line)
+        if m := re.fullmatch(r"Kernel build-id ([0-9a-f]{40})", line):
+            build_id = m.group(1)
+        elif m := re.fullmatch(r"Kernel SHA-256 ([0-9a-f]{64})", line):
+            digest = m.group(1)
+    if not build_id or not digest:
+        sys.exit(f"Missing kernel identity. See {log.name}")
+    return build_id, digest
 
 
 def blank_disk(path, gib):
@@ -151,13 +151,16 @@ def build(image, firmware, target, jobs, tmp, log):
     ]
     installed = guest(log, argv, command)
     print("Booting the new disk")
-    booted = guest(log, ["./kest", "run", str(disk)],
-                   "uname -a && mount | grep -F '/dev/gpt/kestroot on / (ufs,' "
-                   "&& sha256 -q /boot/kernel/kernel")
+    booted = guest(
+        log, ["./kest", "run", str(disk)],
+        "uname -a && mount | grep -F '/dev/gpt/kestroot on / (ufs,' "
+        "&& printf 'Kernel build-id %s\\nKernel SHA-256 %s\\n' "
+        '"$(sysctl -n kern.build_id)" "$(sha256 -q /boot/kernel/kernel)"',
+    )
     if booted != installed:
         sys.exit("The booted kernel does not match the installed kernel")
-    stamp.replace(CACHE / stamp.name)
     disk.replace(CACHE / "system.raw")
+    stamp.replace(CACHE / stamp.name)
     print("Boot with ./kest run .cache/kest/system.raw")
 
 

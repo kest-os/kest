@@ -1,61 +1,46 @@
-src/tests: The FreeBSD test suite
-=================================
+Kest Test Suite
+===============
 
-Usage of the FreeBSD test suite:
-(1)  Run the tests:
-       kyua test -k /usr/tests/Kyuafile
-(2)  See the test results:
-       kyua report
+From the Linux host (recommended):
 
-For further information on using the test suite, read tests(7):
-       man tests
+  ./kest test                              Run the default smoke suite
+  ./kest test <filter ...>                 Run matching Kyua tests
+  ./kest test --all                        Run the entire shipped suite
+  ./kest test --list [--all | filter ...]  List matching test cases
+  ./kest try <dir> [filter ...]            Build and test one userland dir
 
-Description of FreeBSD test suite
-=================================
-The build of the test suite is organized in the following manner:
+Inside a running Kest guest:
 
-* The build of all test artifacts is protected by the MK_TESTS knob.
-  The user can disable these with the WITHOUT_TESTS setting in
-  src.conf(5).
+  cd /usr/tests && kyua test [filter ...]
+  cd /usr/tests && kyua report --verbose --results-filter=failed,broken
 
-* The goal for /usr/tests/ (the installed test programs) is to follow
-  the same hierarchy as /usr/src/ wherever possible, which in turn drives
-  several of the design decisions described below.  This simplifies the
-  discoverability of tests.  We want a mapping such as:
+Layout & Discovery
+==================
 
-    /usr/src/bin/cp/      -> /usr/tests/bin/cp/
-    /usr/src/lib/libc/    -> /usr/tests/lib/libc/
-    /usr/src/usr.bin/cut/ -> /usr/tests/usr.bin/cut/
-    ... and many more ...
+* The build installs all active test programs into /usr/tests/ (controlled by
+  MK_TESTS) mirroring the source tree hierarchy:
 
-* Test programs for specific utilities and libraries are located next
-  to the source code of such programs.  For example, the tests for the
-  src/lib/libcrypt/ library live in src/lib/libcrypt/tests/.  The tests/
-  subdirectory is optional and should, in general, be avoided.
+    bin/cp/        -> /usr/tests/bin/cp/
+    lib/libc/      -> /usr/tests/lib/libc/
+    usr.bin/cut/   -> /usr/tests/usr.bin/cut/
+    tests/sys/...  -> /usr/tests/sys/...
 
-* The src/tests/ hierarchy (this directory) provides generic test
-  infrastructure and glue code to join all test programs together into
-  a single test suite definition.
+* Component-specific tests live next to the component in a tests/ subdirectory
+  (for example, lib/libcrypt/tests/). Cross-subsystem and kernel tests live
+  under tests/sys/ and tests/etc/.
 
-* The src/tests/ hierarchy also includes cross-functional test programs:
-  i.e. test programs that cover more than a single utility or library
-  and thus don't fit anywhere else in the tree.  Consider this to follow
-  the same rationale as src/share/man/: this directory contains generic
-  manual pages while the manual pages that are specific to individual
-  tools or libraries live next to the source code.
+* The top-level /usr/tests/Kyuafile (and tests/etc/Kyuafile) auto-discover
+  */Kyuafile at runtime; subdirectory Kyuafiles are generated explicitly from
+  TESTS_SUBDIRS and ATF_TESTS_* / PLAIN_TESTS_* via <bsd.test.mk>.
 
-In order to keep the src/tests/ hierarchy decoupled from the actual test
-programs being installed --which is a worthy goal because it simplifies
-the addition of new test programs and simplifies the maintenance of the
-tree-- the top-level Kyuafile does not know which subdirectories may
-exist upfront.  Instead, such Kyuafile automatically detects, at
-run-time, which */Kyuafile files exist and uses those directly.
+Authoring Rules
+===============
 
-Similarly, every directory in src/ that wants to install a Kyuafile to
-just recurse into other subdirectories reuses this Kyuafile with
-auto-discovery features.  As an example, take a look at src/lib/tests/
-whose sole purpose is to install a Kyuafile into /usr/tests/lib/.
-The goal in this specific case is for /usr/tests/lib/ to be generated
-entirely from src/lib/.
-
--- 
+* Register new test programs with ATF_TESTS_C, ATF_TESTS_SH, or PLAIN_TESTS_*
+  in Makefile and include <bsd.test.mk>. List subdirectories in TESTS_SUBDIRS
+  so `./kest check` validates them.
+* Declare prerequisites explicitly via TEST_METADATA.<prog> (such as
+  required_kmods, required_programs, required_user, or is_exclusive) or
+  atf_tc_skip inside the test body.
+* `./kest test` queries Kyua's SQLite database and rejects runs where zero
+  test cases actually executed; an all-skipped selection is treated as a failure.

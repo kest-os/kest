@@ -44,7 +44,6 @@ CONFS=	DAEMON \
 	mountlate \
 	mdconfig \
 	mdconfig2 \
-	msgs \
 	netif \
 	netoptions \
 	netwait \
@@ -156,15 +155,9 @@ CONFGROUPS+=			CRON
 CRONPACKAGE=			cron
 CRON=		cron
 
-CONFGROUPS+=			CTL
-CTLPACKAGE=			ctl
-CTL=		ctld
-
 CONFGROUPS+=			GEOM
 GEOMPACKAGE=			geom
-GEOM=		geli \
-		geli2 \
-		gptboot
+GEOM=		gptboot
 
 CONFGROUPS+=			GGATED
 GGATEDPACKAGE=			ggate
@@ -272,10 +265,6 @@ POWERD=		powerd
 CONFGROUPS.${MK_PPP}+=		PPP
 PPPPACKAGE=			ppp
 PPP=		ppp
-
-CONFGROUPS+=			PPPOED
-PPPOEDPACKAGE=			ppp
-PPPOED=		pppoed
 
 CONFGROUPS+=			SYSLOGD
 SYSLOGDPACKAGE=			syslogd
