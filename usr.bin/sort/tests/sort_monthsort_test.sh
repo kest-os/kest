@@ -50,6 +50,9 @@ monthsort_all_formats_greek_head()
 }
 monthsort_all_formats_greek_body()
 {
+	locale -a | grep -qx el_GR.UTF-8 || \
+	    atf_skip "el_GR.UTF-8 locale not installed"
+
 	# Test with the Greek locale, since, unlike English, the
 	# abbreviation/full-name and standalone formats are different.
 	export LC_TIME="el_GR.UTF-8"
@@ -116,6 +119,9 @@ monthsort_mixed_formats_greek_head()
 }
 monthsort_mixed_formats_greek_body()
 {
+	locale -a | grep -qx el_GR.UTF-8 || \
+	    atf_skip "el_GR.UTF-8 locale not installed"
+
 	export LC_TIME="el_GR.UTF-8"
 
 	cat >in <<EOF

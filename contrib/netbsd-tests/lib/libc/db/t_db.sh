@@ -809,6 +809,9 @@ atf_test_case byte_orders_hash
 byte_orders_hash_head()
 {
 	atf_set "descr" "Checks hash database using differing byte orders"
+	# Begin FreeBSD
+	atf_set "require.files" /usr/share/dict/words
+	# End FreeBSD
 }
 byte_orders_hash_body()
 {

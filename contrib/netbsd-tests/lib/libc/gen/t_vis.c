@@ -161,7 +161,8 @@ ATF_TC_BODY(strvis_locale, tc)
 	s[sizeof(s) - 1] = '\0';
 
 	ol = setlocale(LC_CTYPE, "ja_JP.UTF-8");
-	ATF_REQUIRE(ol != NULL);
+	if (ol == NULL)
+		atf_tc_skip("unable to setlocale()");
 	jr = strvisx(jd, s, sizeof(s), VIS_WHITE | VIS_NOLOCALE);
 	ATF_REQUIRE(jr != -1);
 	ol = strdup(ol);

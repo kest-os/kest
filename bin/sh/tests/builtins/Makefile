@@ -24,7 +24,9 @@ ${PACKAGE}FILES+=		case3.0
 ${PACKAGE}FILES+=		case4.0
 ${PACKAGE}FILES+=		case5.0
 ${PACKAGE}FILES+=		case6.0
+.if ${MK_LOCALES} != "no"
 ${PACKAGE}FILES+=		case7.0
+.endif
 ${PACKAGE}FILES+=		case8.0
 ${PACKAGE}FILES+=		case9.0
 ${PACKAGE}FILES+=		case10.0

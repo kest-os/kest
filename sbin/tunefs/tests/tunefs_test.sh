@@ -63,6 +63,7 @@ atf_test_case posixacl cleanup
 posixacl_head()
 {
 	atf_set descr "Turn POSIX.1e ACLs on and off"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 posixacl_body()
@@ -80,6 +81,7 @@ atf_test_case nfs4acl cleanup
 nfs4acl_head()
 {
 	atf_set descr "Turn NFSv4 ACLs on and off"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 nfs4acl_body()
@@ -97,6 +99,7 @@ atf_test_case sunoj cleanup
 sunoj_head()
 {
 	atf_set descr "Turn Soft Updates on and off"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 sunoj_body()
@@ -114,6 +117,7 @@ atf_test_case suj cleanup
 suj_head()
 {
 	atf_set descr "Turn Soft Updates journaling on and off"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 suj_body()
@@ -131,6 +135,7 @@ atf_test_case gjournal cleanup
 gjournal_head()
 {
 	atf_set descr "Turn GEOM journaling on and off"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 gjournal_body()
@@ -148,6 +153,7 @@ atf_test_case conflict cleanup
 conflict_head()
 {
 	atf_set descr "Soft Updates and GEOM journaling are mutually exclusive"
+	atf_set require.progs "file"
 	atf_set require.user "root"
 }
 conflict_body()
