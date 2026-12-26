@@ -46,8 +46,8 @@ LSUBDIRS=	dev/acpica dev/agp dev/filemon \
 	dev/ic dev/io dev/mmc \
 	dev/pci \
 	dev/tcp_log dev/veriexec \
-	fs/devfs fs/fdescfs fs/msdosfs fs/nfs fs/nullfs \
-	fs/procfs fs/smbfs fs/udf fs/unionfs \
+	fs/devfs fs/msdosfs fs/nfs \
+	fs/procfs fs/smbfs fs/udf \
 	geom/cache geom/concat geom/eli geom/gate geom/journal geom/label \
 	geom/mirror geom/mountver geom/multipath geom/nop \
 	geom/raid geom/raid3 geom/shsec geom/stripe geom/union geom/virstor \

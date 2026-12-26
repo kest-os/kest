@@ -29,7 +29,6 @@ SUBDIR=	adduser \
 	iostat \
 	iovctl \
 	kldxref \
-	mailwrapper \
 	makefs \
 	memcontrol \
 	mountd \
