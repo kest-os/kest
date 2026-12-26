@@ -44,6 +44,8 @@ options 	INCLUDE_CONFIG_FILE
 # Runtime bug oracles (always on in development builds)
 options 	KDB
 options 	KDB_TRACE
+options 	KDB_UNATTENDED
+options 	PANIC_REBOOT_WAIT_TIME=0
 options 	DDB
 options 	INVARIANTS
 options 	INVARIANT_SUPPORT

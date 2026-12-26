@@ -259,13 +259,65 @@ class Tools(unittest.TestCase):
                 self.assertEqual(tar.extractfile("bin/cat/source").read(), b"edit")
             self.assertIn("build.sh try bin/cat bin/cat && cd /usr/tests", command)
             self.assertIn("kyua test -r /tmp/kest.db -- bin/cat/cat_test:align", command)
+            m = re.search(r"KEST_RESULTS_[0-9a-f]{16}", command)
+            self.assertIsNotNone(m)
             yield "===> tests (all)"
             yield "1/1 passed"
+            yield f"{m.group(0)} passed=1 xfail=0 skipped=0 failed=0 broken=0 total=1"
 
         with patch.object(test, "run", guest), contextlib.redirect_stdout(io.StringIO()) as out:
             test.try_build("ref", "firmware", "bin/cat", "cat_test:align")
         self.assertIn("1/1 passed", out.getvalue())
+        self.assertIn("Summary: 1 passed, 0 xfail, 0 skipped, 0 failed, 0 broken (1 total)",
+                      out.getvalue())
         self.assertEqual(list(vm.CACHE.iterdir()), [vm.CACHE / "try.log"])
+
+    def test_all_and_list_arguments(self):
+        self.assertEqual(test.parse_test_args([]), (False, test.SMOKE))
+        self.assertEqual(test.parse_test_args(["--list"]), (True, test.SMOKE))
+        self.assertEqual(test.parse_test_args(["--all"]), (False, []))
+        self.assertEqual(test.parse_test_args(["--list", "--all"]), (True, []))
+        self.assertEqual(test.parse_test_args(["--all", "--list"]), (True, []))
+        self.assertEqual(test.parse_test_args(["bin/cat"]), (False, ["bin/cat"]))
+        for bad in (["--all", "bin/cat"], ["bin/cat", "--all"], ["--list", "--all", "bin/cat"]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "Cannot combine --all"):
+                test.parse_test_args(bad)
+        self.assertEqual(test.kyua([], listing=True), "cd /usr/tests && kyua list")
+        self.assertIn("kyua test -r /tmp/kest.db || rc=$?", test.kyua([], marker="M"))
+
+    def test_results_summary_and_zero_executed_gate(self):
+        marker = "KEST_RESULTS_test"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            test.show_results([
+                "epair0a: link state changed" + f"{marker} passed=3 xfail=1 skipped=2 failed=0 broken=0 total=6",
+            ], marker=marker)
+        self.assertIn("epair0a: link state changed", out.getvalue())
+        self.assertIn("Summary: 3 passed, 1 xfail, 2 skipped, 0 failed, 0 broken (6 total)",
+                      out.getvalue())
+
+        # An xfail-only selection still executed and distinguishes xfail from passed.
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            test.show_results([f"{marker} passed=0 xfail=2 skipped=0 failed=0 broken=0 total=2"],
+                              marker=marker)
+        self.assertIn("Summary: 0 passed, 2 xfail, 0 skipped, 0 failed, 0 broken (2 total)",
+                      out.getvalue())
+
+        # An all-skipped selection must fail instead of false-passing.
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            self.assertRaisesRegex(SystemExit, r"No tests executed \(9 skipped, 9 total\)"),
+        ):
+            test.show_results([f"{marker} passed=0 xfail=0 skipped=9 failed=0 broken=0 total=9"],
+                              marker=marker)
+        self.assertIn("Summary: 0 passed, 0 xfail, 9 skipped, 0 failed, 0 broken (9 total)",
+                      out.getvalue())
+
+        # Missing summary marker must fail.
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(SystemExit, "Missing Kyua result summary"),
+        ):
+            test.show_results(["bin/cat/cat_test:align  ->  passed"], marker=marker)
 
     def test_filter_syntax_before_boot(self):
         self.enterContext(contextlib.chdir(self.root))
@@ -331,6 +383,73 @@ class Tools(unittest.TestCase):
         with (self.root / "serial").open("w") as log:
             argv = ["sh", "-c", "echo 'Missing firmware' >&2; exit 1"]
             self.assert_vm_error(vm.run(log, argv, "true"), "Missing firmware")
+
+    def test_panic_and_ddb_fast_fail(self):
+        class Console(vm.pexpect.spawn):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.delaybeforesend = None
+
+        self.enterContext(patch.object(vm.pexpect, "spawn", Console))
+
+        # 1. Boot-time drop into DDB fails immediately instead of waiting for login timeout.
+        boot_ddb = "echo 'panic: early boot'; echo 'cpuid = 0'; printf 'db> '; sleep 30"
+        with (self.root / "boot_ddb").open("w") as log:
+            self.assert_vm_error(vm.run(log, ["sh", "-c", boot_ddb], "true"),
+                                 "Guest entered kernel debugger (DDB)")
+
+        # 2. Runtime drop into DDB (with intervening thread/Stopped lines and no newline after db> ).
+        runtime_ddb = """
+            echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+            echo 'panic: runtime fault'
+            echo 'cpuid = 1'
+            echo 'KDB: stack backtrace:'
+            echo '#0 frame_top'
+            echo 'KDB: enter: panic'
+            echo '[ thread pid 940 tid 100043 ]'
+            echo 'Stopped at      kdb_enter+0x33: movq    $0,0x6b8132(%rip)'
+            printf 'db> '
+            sleep 30
+        """
+        with (self.root / "rt_ddb").open("w") as log, contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                list(vm.run(log, ["sh", "-c", runtime_ddb], "true"))
+        self.assertIn("Guest entered kernel debugger (DDB)", err.getvalue())
+        self.assertIn("panic: runtime fault", err.getvalue())
+        self.assertIn("#0 frame_top", err.getvalue())
+
+        # 3. Unattended panic + reboot preserves the full backtrace (>10 lines) on EOF.
+        unattended = """
+            echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+            echo 'panic: unattended fault'
+            echo 'cpuid = 0'
+            echo 'KDB: stack backtrace:'
+            for i in $(seq 1 15); do echo "#$i stack_frame_$i"; done
+            echo 'Rebooting...'
+            exit 0
+        """
+        with (self.root / "unatt").open("w") as log, contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                list(vm.run(log, ["sh", "-c", unattended], "true"))
+        self.assertIn("Guest panicked", err.getvalue())
+        self.assertIn("panic: unattended fault", err.getvalue())
+        self.assertIn("#1 stack_frame_1", err.getvalue())
+
+        # 4. Harmless userland output starting with 'KDB: enter:' followed by newline still succeeds.
+        harmless = """
+            echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+            echo 'KDB: enter: harmless test line'
+            echo 'next line'
+            marker=${c#*echo }
+            echo "${marker%%=*}=0"
+            read -r shut
+            echo 'All buffers synced.'
+            echo 'Rebooting...'
+        """
+        with (self.root / "harmless").open("w") as log:
+            lines = list(vm.run(log, ["sh", "-c", harmless], "true"))
+        self.assertIn("KDB: enter: harmless test line", lines)
+        self.assertIn("next line", lines)
 
     def test_kest_build_config(self):
         src_conf = Path("tools/kest/src.conf").read_text()
