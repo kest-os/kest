@@ -22,43 +22,80 @@ if [ "$1" = try ]; then
         exit 1
     fi
     mount -t tmpfs tmpfs "/usr/tests/$3"
-    # Record every non-test file installed by make so INTERNALPROG or a
-    # skipped install cannot silently test the release VM's old binary.
+    # Record every destination installed by make so INTERNALPROG or a skipped
+    # binary install cannot silently test the release VM's old executable.
     cat > /tmp/kest-install <<'EOF'
 #!/bin/sh
 set -eu
 /usr/bin/install "$@"
-for arg do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
     -d) exit 0 ;;
-    --) break ;;
+    -B|-D|-M|-T|-f|-g|-h|-l|-m|-o|-N) shift 2 ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
     esac
 done
+[ "$#" -ge 2 ] || exit 0
 eval "dest=\${$#}"
-case "$dest" in
-/usr/tests/*|/usr/lib/debug/*|/usr/share/man/*) ;;
-/*) printf '%s\n' "$dest" >> /tmp/kest-installed ;;
-esac
+if [ -d "$dest" ]; then
+    n=$(($# - 1))
+    i=1
+    while [ "$i" -le "$n" ]; do
+        eval "src=\${$i}"
+        printf '%s/%s\n' "${dest%/}" "$(basename "$src")" >> /tmp/kest-installed
+        i=$((i + 1))
+    done
+else
+    printf '%s\n' "$dest" >> /tmp/kest-installed
+fi
 EOF
     chmod +x /tmp/kest-install
     : > /tmp/kest-installed
+    try_dir=$2
+    try_make() {
+        make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$try_dir" "$@"
+    }
     case "$2" in
     tests/*) ;;
     *)
-        internal=$(make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" -V INTERNALPROG)
+        internal=$(try_make -V INTERNALPROG)
         if [ -n "$internal" ]; then
             echo "INTERNALPROG suppresses installation in $2. Use ./kest build."
             exit 1
         fi
         ;;
     esac
-    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" obj
+    try_make obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
-    make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$2" all install INSTALL=/tmp/kest-install 2>&1 | cat
+    try_make all install INSTALL=/tmp/kest-install 2>&1 | cat
     case "$2" in
     tests/*) ;;
     *)
-        if [ ! -s /tmp/kest-installed ]; then
+        prog=$(try_make -V PROG -V PROG_CXX | awk 'NF { print; exit }')
+        progs=$(try_make -V PROGS -V PROGS_CXX | tr '\n' ' ')
+        if [ -n "$prog" ]; then
+            bindir=$(try_make -V BINDIR)
+            progname=$(try_make -V PROGNAME)
+            expected="${bindir%/}/${progname:-$prog}"
+            if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                echo "Expected executable $expected was not installed by $2. Use ./kest build."
+                exit 1
+            fi
+        elif [ -n "$(printf '%s' "$progs" | tr -d '[:space:]')" ]; then
+            default_bindir=$(try_make -V BINDIR)
+            for p in $progs; do
+                p_bin=$(try_make -V "BINDIR.$p")
+                p_name=$(try_make -V "PROGNAME.$p")
+                expected="${p_bin:-$default_bindir}"
+                expected="${expected%/}/${p_name:-$p}"
+                if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                    echo "Expected executable $expected was not installed by $2. Use ./kest build."
+                    exit 1
+                fi
+            done
+        elif ! grep -Evq '^/(usr/tests|usr/lib/debug|usr/share/man)/' /tmp/kest-installed; then
             echo "No system artifact installed by $2 (only tests). Use ./kest build."
             exit 1
         fi

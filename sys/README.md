@@ -31,10 +31,11 @@ From the repository root:
 | `net/`, `netinet/`, `netinet6/`, `netlink/` | Core networking, IPv4/IPv6, `epair`/`VIMAGE`, BPF, netlink |
 | `ddb/`, `gdb/` | Interactive kernel debugger (`DDB`) and remote GDB stub |
 | `security/` | Audit and MAC syscall stubs compiled as standard kernel sources |
+| `compat/` | `compat/x86bios` compiled via PCI support (other compat layers unused) |
 | `contrib/` | Vendored kernel code (ACPICA, ConcurrencyKit, LZ4, zlib, zstd, etc.) |
 | `tools/` | Kernel code generators (see `sys/tools/syscalls/README.md` for `syscalls.master`) |
 
-Other directories currently retained in `sys/` (such as `cam/`, `compat/`,
-`net80211/`, `netgraph/`, `netipsec/`, `netpfil/`, `opencrypto/`) are not
-compiled into `KEST` today; their headers remain coupled to kept userland tools
-or `/usr/include` installs.
+Other directories currently retained in `sys/` (such as `cam/`, `net80211/`,
+`netgraph/`, `netipsec/`, `netpfil/`, `opencrypto/`) are not compiled into
+`KEST` today; their headers remain coupled to kept userland tools or
+`/usr/include` installs.

@@ -44,8 +44,8 @@ def parse_src_conf(text):
 
 
 def parse_kernel_conf(text):
-    """Parse kernel config directives in order, honoring no* removals."""
-    parsed = {"options": {}, "makeoptions": {}, "device": set(), "includes": []}
+    """Parse kernel config directives in order, honoring config(5) syntax and no* removals."""
+    parsed = {"options": {}, "makeoptions": {}, "device": set(), "includes": [], "unknown": []}
     add_map = {
         "option": "options", "options": "options",
         "makeoption": "makeoptions", "makeoptions": "makeoptions",
@@ -54,30 +54,45 @@ def parse_kernel_conf(text):
         "nooption": "options", "nooptions": "options",
         "nomakeoption": "makeoptions", "nomakeoptions": "makeoptions",
     }
+    known_scalar = {"cpu", "ident", "machine", "maxusers", "profile"}
+    # Join indented continuation lines per config(5) before splitting on ';'.
+    logical = []
     for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
+        stripped = raw.split("#", 1)[0].rstrip()
+        if not stripped.strip():
             continue
-        parts = line.split(None, 1)
-        if len(parts) < 2:
-            continue
-        kw, rest = parts[0], parts[1]
-        items = [tok.strip().strip('"') for tok in rest.split(",") if tok.strip()]
-        if kw in add_map:
-            bucket = parsed[add_map[kw]]
-            for item in items:
-                key, sep, val = item.partition("=")
-                bucket[key.strip()] = val.strip() if sep else True
-        elif kw in del_map:
-            bucket = parsed[del_map[kw]]
-            for item in items:
-                bucket.pop(item.partition("=")[0].strip(), None)
-        elif kw in ("device", "devices"):
-            parsed["device"].update(items)
-        elif kw in ("nodevice", "nodevices"):
-            parsed["device"].difference_update(items)
-        elif kw == "include":
-            parsed["includes"].append(rest.strip())
+        if stripped[0].isspace() and logical:
+            logical[-1] += " " + stripped.strip()
+        else:
+            logical.append(stripped.strip())
+    for line in logical:
+        for stmt in line.split(";"):
+            stmt = stmt.strip()
+            if not stmt:
+                continue
+            parts = stmt.split(None, 1)
+            if len(parts) < 2:
+                parsed["unknown"].append(stmt)
+                continue
+            kw, rest = parts[0], parts[1]
+            items = [tok.strip().strip('"') for tok in rest.split(",") if tok.strip()]
+            if kw in add_map:
+                bucket = parsed[add_map[kw]]
+                for item in items:
+                    key, sep, val = item.partition("=")
+                    bucket[key.strip()] = val.strip() if sep else True
+            elif kw in del_map:
+                bucket = parsed[del_map[kw]]
+                for item in items:
+                    bucket.pop(item.partition("=")[0].strip(), None)
+            elif kw in ("device", "devices"):
+                parsed["device"].update(items)
+            elif kw in ("nodevice", "nodevices"):
+                parsed["device"].difference_update(items)
+            elif kw == "include":
+                parsed["includes"].append(rest.strip())
+            elif kw not in known_scalar:
+                parsed["unknown"].append(stmt)
     return parsed
 
 
@@ -512,26 +527,44 @@ class Tools(unittest.TestCase):
                 self.assert_vm_error(vm.run(log, ["sh", "-c", script], "true"),
                                      "Guest entered kernel debugger (DDB)")
 
-        # 5. A panic that stalls without rebooting or entering DDB fails after PANIC_GRACE_TIMEOUT.
-        stalled = """
-            echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
-            echo 'panic: stalled fault'
-            echo 'cpuid = 0'
-            echo 'KDB: stack backtrace:'
-            echo '#0 stalled_frame'
-            sleep 30
-        """
-        with (
-            patch.object(vm, "PANIC_GRACE_TIMEOUT", 0.5),
-            (self.root / "stalled").open("w") as log,
-            contextlib.redirect_stderr(io.StringIO()) as err,
+        # 5. A panicked guest (even one continuously emitting lines) hits the monotonic deadline.
+        for name, tail_cmd in (
+            ("silent", "sleep 30"),
+            ("chatty", "while true; do echo 'still spamming'; sleep 0.1; done"),
         ):
-            with self.assertRaises(SystemExit):
-                list(vm.run(log, ["sh", "-c", stalled], "true"))
-        self.assertIn("Guest panicked (stalled before reboot)", err.getvalue())
-        self.assertIn("#0 stalled_frame", err.getvalue())
+            stalled = f"""
+                echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
+                echo 'panic: stalled fault'
+                echo 'cpuid = 0'
+                echo 'KDB: stack backtrace:'
+                echo '#0 stalled_frame'
+                {tail_cmd}
+            """
+            with (
+                self.subTest(case=name),
+                patch.object(vm, "PANIC_GRACE_TIMEOUT", 0.5),
+                (self.root / f"stalled_{name}").open("w") as log,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                with self.assertRaises(SystemExit):
+                    list(vm.run(log, ["sh", "-c", stalled], "true"))
+            self.assertIn("Guest panicked (stalled before reboot)", err.getvalue())
+            self.assertIn("#0 stalled_frame", err.getvalue())
 
-        # 6. Harmless userland output starting with 'KDB: enter:' followed by newline still succeeds.
+        # 6. A timeout during login() reports cleanly without UnboundLocalError.
+        class FastTimeoutConsole(Console):
+            def __init__(self, *args, **kwargs):
+                kwargs["timeout"] = 0.2
+                super().__init__(*args, **kwargs)
+
+        with (
+            patch.object(vm.pexpect, "spawn", FastTimeoutConsole),
+            (self.root / "login_to").open("w") as log,
+        ):
+            self.assert_vm_error(vm.run(log, ["sh", "-c", "sleep 5"], "true"),
+                                 "VM console timed out")
+
+        # 7. Harmless userland output starting with 'KDB: enter:' followed by newline still succeeds.
         harmless = """
             echo login:; read -r u; echo '# '; read -r s; echo '# '; read -r c
             echo 'KDB: enter: harmless test line'
@@ -555,22 +588,28 @@ class Tools(unittest.TestCase):
 
         kern = parse_kernel_conf(
             "# options WITNESS\n"
-            "options WITNESS_SKIPSPIN\n"
-            "options KDB_UNATTENDED # unattended panic reboot\n"
+            "options WITNESS_SKIPSPIN;\n"
+            "options KDB_UNATTENDED; options INVARIANTS,\n"
+            "\tDDB\n"
             "options PANIC_REBOOT_WAIT_TIME=0\n"
             "makeoptions NO_MODULES=yes\n"
             "device epair\n"
-            "nooptions KDB_UNATTENDED\n"
+            "nooptions KDB_UNATTENDED;\n"
+            "nooptions\n"
+            "\tDDB\n"
             "options PANIC_REBOOT_WAIT_TIME=15\n"
-            "nomakeoptions NO_MODULES\n"
-            "nodevice epair\n"
+            "nomakeoptions NO_MODULES;\n"
+            "nodevice epair;\n"
         )
         self.assertNotIn("WITNESS", kern["options"])
         self.assertIn("WITNESS_SKIPSPIN", kern["options"])
+        self.assertIn("INVARIANTS", kern["options"])
         self.assertNotIn("KDB_UNATTENDED", kern["options"])
+        self.assertNotIn("DDB", kern["options"])
         self.assertEqual(kern["options"]["PANIC_REBOOT_WAIT_TIME"], "15")
         self.assertNotIn("NO_MODULES", kern["makeoptions"])
         self.assertNotIn("epair", kern["device"])
+        self.assertEqual(kern["unknown"], [])
 
     def test_sparse_checkout_detection_and_missing_kernel_conf(self):
         self.init_tree()
@@ -592,6 +631,7 @@ class Tools(unittest.TestCase):
         self.assertTrue(kernel.is_file(), "Missing sys/amd64/conf/KEST in complete checkout")
         conf = parse_kernel_conf(kernel.read_text())
         self.assertEqual(conf["includes"], [], "KEST must remain self-contained (no include)")
+        self.assertEqual(conf["unknown"], [], "Unexpected directives in KEST")
         for opt in ("INVARIANTS", "INVARIANT_SUPPORT", "WITNESS", "KDB",
                     "KDB_TRACE", "KDB_UNATTENDED", "DDB", "VIMAGE"):
             self.assertIs(conf["options"].get(opt), True, f"Missing active option {opt} in KEST")

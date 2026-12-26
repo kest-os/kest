@@ -3,6 +3,7 @@ from collections import deque
 from pathlib import Path
 from secrets import token_hex
 import sys
+import time
 
 try:
     import pexpect
@@ -77,6 +78,8 @@ def run(log, argv, command):
     # A test's captured output can itself contain a status line.
     marker = f"KEST_EXIT_{token_hex(8)}="
     status = None
+    panicked = False
+    panic_deadline = None
     recent = deque(maxlen=40)
     try:
         with pexpect.spawn(argv[0], argv[1:], timeout=120,
@@ -87,11 +90,15 @@ def run(log, argv, command):
             # A single long write can overrun the guest's serial input buffer.
             for offset in range(0, len(script), 64):
                 vm.send(script[offset:offset + 64])
-            vm.timeout = 3600
-            panicked = False
             partial = ""
             while True:
-                match = vm.expect_exact(["\n", "db> ", pexpect.EOF])
+                if panic_deadline is not None:
+                    timeout = panic_deadline - time.monotonic()
+                    if timeout <= 0:
+                        raise pexpect.TIMEOUT("panic grace deadline exceeded")
+                else:
+                    timeout = 3600
+                match = vm.expect_exact(["\n", "db> ", pexpect.EOF], timeout=timeout)
                 if match == 1:
                     chunk = partial + vm.before
                     prior = "\n".join(recent)
@@ -110,10 +117,10 @@ def run(log, argv, command):
                         yield line
                     break
                 recent.append(line)
-                if not panicked and _has_kernel_panic("\n".join(recent)):
-                    # Bound stalled panics so a hang before reboot cannot wait an hour.
+                if panic_deadline is None and _has_kernel_panic("\n".join(recent)):
+                    # Enforce one monotonic deadline even if a panicked guest keeps logging.
                     panicked = True
-                    vm.timeout = PANIC_GRACE_TIMEOUT
+                    panic_deadline = time.monotonic() + PANIC_GRACE_TIMEOUT
                 # A command can leave output on the same line as its status.
                 prefix, found, code = line.partition(marker)
                 if found and code.isdecimal():
