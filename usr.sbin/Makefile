@@ -5,7 +5,6 @@ SUBDIR=	adduser \
 	binmiscctl \
 	boottrace \
 	camdd \
-	cdcontrol \
 	chkgrp \
 	chown \
 	chroot \
@@ -13,38 +12,27 @@ SUBDIR=	adduser \
 	clear_locks \
 	crashinfo \
 	cron \
-	ctld \
-	ctladm \
 	daemon \
-	dconschat \
 	devctl \
 	devinfo \
 	diskinfo \
-	dumpcis \
 	etcupdate \
 	extattr \
 	extattrctl \
 	fifolog \
 	fstyp \
-	fwcontrol \
 	fwget \
 	getfmac \
 	getpmac \
 	gstat \
-	i2c \
 	ifmcstat \
 	iostat \
 	iovctl \
 	kldxref \
-	mailwrapper \
 	makefs \
 	memcontrol \
-	mfiutil \
-	mlxcontrol \
 	mountd \
 	mount_smbfs \
-	mpsutil \
-	mptutil \
 	mtest \
 	newsyslog \
 	nfscbd \
@@ -64,7 +52,6 @@ SUBDIR=	adduser \
 	pstat \
 	pw \
 	pwd_mkdb \
-	pwm \
 	quot \
 	rarpd \
 	rmt \
@@ -76,22 +63,17 @@ SUBDIR=	adduser \
 	rwhod \
 	service \
 	services_mkdb \
-	sesutil \
 	setfib \
 	setfmac \
 	setpmac \
-	smbmsg \
 	snapinfo \
-	spi \
 	spray \
 	syslogd \
-	sysrc \
 	tcpdrop \
 	tcpdump \
 	tcpsso \
 	traceroute \
 	trim \
-	tzsetup \
 	ugidfw \
 	valectl \
 	vigr \
@@ -132,12 +114,5 @@ SUBDIR.${MK_TESTS}+=	tests
 .include <bsd.arch.inc.mk>
 
 SUBDIR_PARALLEL=
-
-# Add architecture-specific manpages
-# to be included anyway
-MAN=   apmd/apmd.8 \
-       nvram/nvram.8
-
-.include <bsd.prog.mk>
 
 .include <bsd.subdir.mk>

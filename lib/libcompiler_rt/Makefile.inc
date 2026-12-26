@@ -263,14 +263,6 @@ SRCF+=		truncdfbf2
 SRCF+=		truncsfbf2
 .endif
 
-# FreeBSD-specific atomic intrinsics.
-.if ${MACHINE_CPUARCH} == "arm"
-.PATH:		${SRCTOP}/sys/arm/arm
-
-SRCF+=		stdatomic
-CFLAGS+=	-DEMIT_SYNC_ATOMICS
-.endif
-
 .for file in ${SRCF}
 . if exists(${CRTSRC}/${CRTARCH}/${file}.S)
 SRCS+=		${file}.S

@@ -111,6 +111,7 @@ atf_test_case attach_mdX_eli cleanup
 attach_mdX_eli_head()
 {
 	atf_set "descr" "mdX.eli device should attach"
+	atf_set "require.kmods" "geom_eli"
 }
 attach_mdX_eli_body()
 {
@@ -132,6 +133,7 @@ atf_test_case attach_dev_mdX_eli cleanup
 attach_dev_mdX_eli_head()
 {
 	atf_set "descr" "/dev/mdX.eli device should attach"
+	atf_set "require.kmods" "geom_eli"
 }
 attach_dev_mdX_eli_body()
 {
@@ -153,6 +155,7 @@ atf_test_case attach_md_eli cleanup
 attach_md_eli_head()
 {
 	atf_set "descr" "md.eli device should attach"
+	atf_set "require.kmods" "geom_eli"
 }
 attach_md_eli_body()
 {
@@ -174,6 +177,7 @@ atf_test_case attach_dev_md_eli cleanup
 attach_dev_md_eli_head()
 {
 	atf_set "descr" "/dev/md.eli device should attach"
+	atf_set "require.kmods" "geom_eli"
 }
 attach_dev_md_eli_body()
 {

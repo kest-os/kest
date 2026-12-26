@@ -23,7 +23,6 @@ PLAIN_TESTS_C+=	execve_overflow
 ATF_TESTS_C+=	exterr_test
 ATF_TESTS_C+=	fdgrowtable_test
 ATF_TESTS_C+=	getdirentries_test
-ATF_TESTS_C+=	jail_lookup_root
 ATF_TESTS_C+=	jail_thread
 ATF_TESTS_C+=	jaildesc
 ATF_TESTS_C+=	inotify_test
@@ -103,7 +102,6 @@ PROGS+=		sendfile_helper
 CFLAGS.aslr+=				-I${SRCTOP}/tests
 LIBADD.aslr+=				util
 LIBADD.copy_file_range+=		md
-LIBADD.jail_lookup_root+=		jail util
 LIBADD.jail_thread+=			jail pthread
 LIBADD.jaildesc+=			kvm pthread
 CFLAGS.sys_getrandom+=			-I${SRCTOP}/sys/contrib/zstd/lib
@@ -145,9 +143,6 @@ CFLAGS.libkern_crc32+=	-DTESTING
 .if ${MACHINE_ARCH} == "amd64" || ${MACHINE_ARCH} == "i386"
 .PATH: ${SRCTOP}/sys/libkern/x86
 SRCS.libkern_crc32+=	crc32_sse42.c
-.elif ${MACHINE_CPUARCH} == "aarch64"
-.PATH: ${SRCTOP}/sys/libkern/arm64
-SRCS.libkern_crc32+=	crc32c_armv8.S
 .endif
 
 CFLAGS.subr_physmem.c+=	-D_WANT_FREEBSD_BITSET

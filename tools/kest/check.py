@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import site
 import subprocess
@@ -292,13 +293,147 @@ class Tools(unittest.TestCase):
 
     def test_kest_build_config(self):
         src_conf = Path("tools/kest/src.conf").read_text()
-        self.assertIn("WITHOUT_TOOLCHAIN=yes", src_conf)
-        self.assertIn("WITHOUT_CROSS_COMPILER=yes", src_conf)
+        for opt in ("WITHOUT_TOOLCHAIN=yes", "WITHOUT_CROSS_COMPILER=yes", "WITHOUT_LIB32=yes"):
+            self.assertIn(opt, src_conf)
         kernel = Path("sys/amd64/conf/KEST")
         if kernel.exists():
             text = kernel.read_text()
-            for opt in ("INVARIANTS", "WITNESS", "NO_MODULES=yes"):
+            for opt in ("INVARIANTS", "WITNESS", "VIMAGE", "NO_MODULES=yes"):
                 self.assertIn(opt, text)
+
+    def test_makefile_coherence(self):
+        if not Path("sys/amd64/conf/KEST").exists():
+            return  # Sparse tools-only checkout.
+        tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+        subdir_re = re.compile(r"^\s*SUBDIR(?:\.[^\s+:=]+)?\s*[+?:]?=\s*(.*)$")
+        path_re = re.compile(r"^\s*\.PATH(?:\.[^:\s]+)?:\s*(.*)$")
+        orphaned_subdirs, dangling_paths = [], []
+        for rel in tracked:
+            if rel.startswith(("contrib/", "sys/contrib/")):
+                continue
+            base = os.path.basename(rel)
+            if not (base == "Makefile" or base.startswith("Makefile.") or base.endswith(".mk")):
+                continue
+            path = Path(rel)
+            lines = path.read_text(errors="replace").splitlines()
+            joined, buf, start = [], "", 1
+            for lineno, line in enumerate(lines, 1):
+                code = line.split("#", 1)[0]
+                if not buf:
+                    start = lineno
+                if code.rstrip().endswith("\\"):
+                    buf += code.rstrip()[:-1] + " "
+                else:
+                    joined.append((start, buf + code))
+                    buf = ""
+            for lineno, text in joined:
+                if base == "Makefile" or base.startswith("Makefile."):
+                    m = subdir_re.match(text)
+                    if m:
+                        for tok in m.group(1).split():
+                            if tok.startswith(("$", "_")) or tok == ".WAIT":
+                                continue
+                            if not (path.parent / tok).is_dir():
+                                orphaned_subdirs.append(f"{rel}:{lineno}: {tok}")
+                m = path_re.match(text)
+                if m:
+                    for tok in m.group(1).split():
+                        if tok.startswith("${SRCTOP}/") and "$" not in tok[10:]:
+                            if not Path(tok[10:]).exists():
+                                dangling_paths.append(f"{rel}:{lineno}: {tok}")
+        self.assertEqual(orphaned_subdirs, [], "Orphaned SUBDIR entries")
+        self.assertEqual(dangling_paths, [], "Dangling .PATH ${SRCTOP} entries")
+
+        top_makefiles = [
+            "Makefile.inc1", "bin/Makefile", "sbin/Makefile", "lib/Makefile",
+            "libexec/Makefile", "usr.bin/Makefile", "usr.sbin/Makefile",
+            "stand/Makefile", "stand/efi/Makefile", "share/Makefile",
+            "include/Makefile", "etc/Makefile", "tests/Makefile",
+            "tests/sys/Makefile", "tests/sys/fs/Makefile",
+            "tests/sys/geom/class/Makefile", "tests/sys/kern/Makefile",
+        ]
+        empty_ifs = []
+        for mf in top_makefiles:
+            stack = []
+            for lineno, line in enumerate(Path(mf).read_text(errors="replace").splitlines(), 1):
+                s = line.strip()
+                if re.match(r"^\.if\b", s):
+                    stack.append([lineno, False])
+                elif re.match(r"^\.(elif|else)\b", s):
+                    if stack:
+                        stack[-1][1] = True
+                elif re.match(r"^\.endif\b", s):
+                    if stack:
+                        start, has_body = stack.pop()
+                        if not has_body:
+                            empty_ifs.append(f"{mf}:{start}-{lineno}")
+                elif s and not s.startswith("#"):
+                    for frame in stack:
+                        frame[1] = True
+        self.assertEqual(empty_ifs, [], "Empty .if/.endif blocks")
+
+    def test_kernel_coherence(self):
+        if not Path("sys/amd64/conf/KEST").exists():
+            return  # Sparse tools-only checkout.
+        std_files, missing_std = set(), []
+        for cf in ("sys/conf/files", "sys/conf/files.amd64", "sys/conf/files.x86"):
+            for lineno, line in enumerate(Path(cf).read_text(errors="replace").splitlines(), 1):
+                parts = line.split("#", 1)[0].split()
+                if len(parts) >= 2 and parts[1] == "standard" and "/" in parts[0]:
+                    if parts[0].endswith((".o", ".h")):
+                        continue
+                    src = Path("sys") / parts[0]
+                    if not src.exists():
+                        missing_std.append(f"{cf}:{lineno}: {src}")
+                    elif not parts[0].endswith(".m"):
+                        std_files.add(str(src))
+        self.assertEqual(missing_std, [], "Missing standard files in sys/conf/files*")
+
+        tracked = subprocess.check_output(["git", "ls-files", "sys/"], text=True).splitlines()
+        inc_re = re.compile(r'^\s*#\s*include\s+[<"]([^>"]+)[>"]')
+        if_re = re.compile(r"^\s*#\s*if")
+        ifndef_re = re.compile(r"^\s*#\s*ifndef\s+_[A-Za-z0-9_]+")
+        endif_re = re.compile(r"^\s*#\s*endif")
+        prefixes = ("dev/", "fs/", "geom/", "compat/", "amd64/", "security/",
+                    "netpfil/", "cddl/", "net/", "netinet/", "netinet6/",
+                    "vm/", "ufs/", "kern/", "sys/")
+        dangling_inc = []
+        for rel in tracked:
+            if not rel.endswith((".c", ".h", ".S")):
+                continue
+            if not (rel.startswith(("sys/kern/", "sys/vm/", "sys/ufs/", "sys/amd64/"))
+                    or rel in std_files):
+                continue
+            depth, guard_depth, saw_if = 0, 0, False
+            is_hdr = rel.endswith(".h")
+            for lineno, line in enumerate(Path(rel).read_text(errors="replace").splitlines(), 1):
+                if if_re.match(line):
+                    depth += 1
+                    if is_hdr and not saw_if and ifndef_re.match(line):
+                        guard_depth = 1
+                    saw_if = True
+                elif endif_re.match(line):
+                    depth = max(0, depth - 1)
+                elif depth <= guard_depth:
+                    m = inc_re.match(line)
+                    if not m:
+                        continue
+                    hdr = m.group(1)
+                    if hdr.endswith("_if.h") or hdr.startswith("opt_"):
+                        continue
+                    if hdr.startswith("x86/"):
+                        cands = [Path("sys/x86/include") / hdr[4:], Path("sys") / hdr]
+                    elif hdr.startswith("machine/"):
+                        cands = [Path("sys/amd64/include") / hdr[8:]]
+                    elif hdr.startswith(prefixes):
+                        cands = [Path("sys") / hdr]
+                        if hdr.startswith("amd64/"):
+                            cands.append(Path("sys/amd64/include") / hdr[6:])
+                    else:
+                        continue
+                    if not any(c.exists() for c in cands):
+                        dangling_inc.append(f"{rel}:{lineno}: <{hdr}>")
+        self.assertEqual(dangling_inc, [], "Dangling unconditional kernel #includes")
 
     def test_guest_status(self):
         # The local shell reads a PTY, so it needs no delay between sends.

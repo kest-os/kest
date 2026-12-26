@@ -1,7 +1,5 @@
 .include <src.opts.mk>
 
-.PATH:	${.CURDIR}/../../sys/dev/usb
-
 FILESGROUPS=	FILES
 FILES=	ascii birthtoken bsd-family-tree committers-doc.dot committers-ports.dot \
 	committers-src.dot flowers \
@@ -10,11 +8,6 @@ FILES=	ascii birthtoken bsd-family-tree committers-doc.dot committers-ports.dot 
 	organization.dot
 
 FILESDIR=	${BINDIR}/misc
-
-.if ${MK_USB} != "no"
-FILES+=	usb_hid_usages
-FILES+=	usbdevs
-.endif
 
 .if ${MK_EE} != "no"
 FILESGROUPS+=	EE

@@ -675,6 +675,9 @@ lcomma_flag_head()
 
 lcomma_flag_body()
 {
+	locale -a | grep -qx en_US.ISO8859-1 || \
+	    atf_skip "en_US.ISO8859-1 locale not installed"
+
 	create_test_inputs
 
 	atf_check \

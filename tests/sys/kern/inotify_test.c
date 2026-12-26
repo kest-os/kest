@@ -360,6 +360,7 @@ ATF_TC_BODY(inotify_devfs, tc)
 ATF_TC_WITH_CLEANUP(inotify_nullfs);
 ATF_TC_HEAD(inotify_nullfs, tc)
 {
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(inotify_nullfs, tc)
@@ -436,6 +437,7 @@ ATF_TC_CLEANUP(inotify_nullfs, tc)
 ATF_TC_WITH_CLEANUP(inotify_nullfs_remove);
 ATF_TC_HEAD(inotify_nullfs_remove, tc)
 {
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(inotify_nullfs_remove, tc)
@@ -489,6 +491,7 @@ ATF_TC_CLEANUP(inotify_nullfs_remove, tc)
 ATF_TC_WITH_CLEANUP(inotify_nullfs_rename);
 ATF_TC_HEAD(inotify_nullfs_rename, tc)
 {
+	atf_tc_set_md_var(tc, "require.kmods", "nullfs");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(inotify_nullfs_rename, tc)

@@ -3,7 +3,7 @@
 #
 
 # PROVIDE: linux
-# REQUIRE: kldxref zfs
+# REQUIRE: kldxref
 # KEYWORD: nojail
 
 . /etc/rc.subr

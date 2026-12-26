@@ -13,6 +13,8 @@
 # To create a new one, make sure you are using the UTC timezone!
 #
 
+export TZ=UTC0
+
 TEST1=3222243		# 1970-02-07 07:04:03
 TEST2=1005600000	# 2001-11-12 21:11:12
 

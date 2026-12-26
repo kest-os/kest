@@ -303,6 +303,10 @@ query_verbose()
 }
 query_verbose_body()
 {
+	if [ "$(swapinfo | wc -l)" -le 1 ]; then
+		atf_skip "No swap space configured"
+	fi
+
 	atf_check -s exit:0 -o save:mdconfig.out \
 	    -x 'mdconfig -a -t swap -s 1m -o reserve -o force'
 	md=$(cat mdconfig.out)

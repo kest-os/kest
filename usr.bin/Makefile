@@ -10,7 +10,6 @@ SUBDIR=	alias \
 	bintrans \
 	brandelf \
 	bsdcat \
-	bsddialog \
 	bsdiff \
 	bzip2 \
 	bzip2recover \
@@ -81,7 +80,6 @@ SUBDIR=	alias \
 	lsvfs \
 	lzmainfo \
 	m4 \
-	mandoc \
 	mdo \
 	mesg \
 	ministat \
@@ -165,7 +163,6 @@ SUBDIR=	alias \
 	w \
 	wall \
 	wc \
-	wg \
 	what \
 	whereis \
 	which \
@@ -182,12 +179,9 @@ SUBDIR=	alias \
 # NB: keep these sorted by MK_* knobs
 
 SUBDIR.${MK_BSD_CPIO}+=	cpio
-SUBDIR.${MK_DIALOG}+=	dpv
-SUBDIR+=		gh-bc
 .if ${MK_GNU_DIFF} == "no"
 SUBDIR+=		diff3
 .endif
-SUBDIR.${MK_HESIOD}+=	hesinfo
 SUBDIR.${MK_ICONV}+=	iconv
 SUBDIR.${MK_ICONV}+=	mkcsmapper
 SUBDIR.${MK_ICONV}+=	mkesdb

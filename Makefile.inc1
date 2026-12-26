@@ -426,24 +426,8 @@ SUBDIR+=	${_DIR}
 SUBDIR+=.WAIT
 .endif
 SUBDIR+=bin
-.if ${MK_CDDL} != "no"
-SUBDIR+=cddl
-.endif
-SUBDIR+=gnu include
-.if ${MK_KERBEROS} != "no"
-.if ${MK_MITKRB5} != "no"
-SUBDIR+=krb5
-.else
-SUBDIR+=kerberos5
-.endif
-.endif
-.if ${MK_RESCUE} != "no"
-SUBDIR+=rescue
-.endif
+SUBDIR+=include
 SUBDIR+=sbin
-.if ${MK_CRYPT} != "no"
-SUBDIR+=secure
-.endif
 .if !defined(NO_SHARE)
 SUBDIR+=share
 .endif
@@ -2767,8 +2751,6 @@ ${_bt}-${_tool}: ${_bt}-usr.bin/yacc ${_bt_lex_depend}
 .endfor
 .endif
 
-${_bt}-usr.bin/mandoc: ${_bt}-lib/libopenbsd
-
 # The tools listed in _basic_bootstrap_tools will generally not be
 # bootstrapped unless BOOTSTRAP_ALL_TOOL is set. However, when building on a
 # Linux or MacOS host the host versions are incompatible so we need to build
@@ -2915,7 +2897,6 @@ bootstrap-tools: ${_bt}-links .PHONY
     lib/libopenbsd \
     lib/libucl \
     lib/libyaml \
-    usr.bin/mandoc \
     usr.bin/rpcgen \
     ${_yacc} \
     ${_m4} \
@@ -2966,11 +2947,6 @@ bootstrap-tools: ${_bt}-${_tool}
 ${_bt}-usr.bin/sort: ${_bt}-lib/libmd
 ${_bt}-usr.bin/xinstall: ${_bt}-lib/libmd
 ${_bt}-sbin/md5: ${_bt}-lib/libmd
-.endif
-.if target(${_bt}-lib/libz)
-# If we are bootstrapping libz (e.g. when building on macOS/Linux) add the
-# necessary dependency:
-${_bt}-usr.bin/mandoc: ${_bt}-lib/libz
 .endif
 
 
@@ -3452,7 +3428,7 @@ lib/liblzma__L: lib/libmd__L lib/libthr__L
 lib/libzstd__L: lib/libthr__L
 lib/librt__L: lib/libthr__L
 
-_generic_libs=	${_cddl_lib} gnu/lib ${_kerberos5_lib} lib ${_secure_lib}
+_generic_libs=	${_cddl_lib} ${_kerberos5_lib} lib
 .if ${MK_IPFILTER} != "no"
 _generic_libs+=	sbin/ipf/libipf
 .endif

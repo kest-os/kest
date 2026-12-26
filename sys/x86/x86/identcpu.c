@@ -63,7 +63,7 @@
 #include <machine/segments.h>
 #include <machine/specialreg.h>
 
-#include <amd64/vmm/intel/vmx_controls.h>
+#include <x86/vmx_controls.h>
 #include <x86/isa/icu.h>
 #include <x86/vmware.h>
 

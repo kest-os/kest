@@ -34,12 +34,9 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	lib9p \
 	libalias \
 	libarchive \
-	libauditd \
 	libbegemot \
 	libblocksruntime \
-	libbsddialog \
 	libbsdstat \
-	libbsm \
 	libbz2 \
 	libcalendar \
 	libcam \
@@ -65,7 +62,6 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	libgeom \
 	libifconfig \
 	libipsec \
-	libiscsiutil \
 	libjail \
 	libkiconv \
 	libkldelf \
@@ -108,7 +104,6 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	libutil++ \
 	libuvmem \
 	${_libvgl} \
-	libwrap \
 	libxo \
 	liby \
 	libyaml \
@@ -122,8 +117,6 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 
 SUBDIR_DEPEND_geom=	libufs
 SUBDIR_DEPEND_libarchive= libz libbz2 libexpat liblzma libmd libzstd
-SUBDIR_DEPEND_libauditdm= libbsm
-SUBDIR_DEPEND_libbsddialog= ncurses
 SUBDIR_DEPEND_libc++:= libcxxrt
 # libssp_nonshared doesn't need to be linked into libc on every arch, but it is
 # small enough to build that this bit of serialization is likely insignificant.
@@ -132,10 +125,8 @@ SUBDIR_DEPEND_libcam= libsbuf
 SUBDIR_DEPEND_libcasper= libnv
 SUBDIR_DEPEND_libcrypt= libmd
 SUBDIR_DEPEND_libdevstat= libkvm
-SUBDIR_DEPEND_libdpv= libfigpar ncurses libutil
 SUBDIR_DEPEND_libedit= ncurses
 SUBDIR_DEPEND_libgeom= libexpat libsbuf
-SUBDIR_DEPEND_libmagic= libz
 SUBDIR_DEPEND_libmemstat= libkvm
 SUBDIR_DEPEND_libpam= libcrypt ${_libradius} librpcsvc libtacplus libutil ${_libypclnt} ${_libcom_err}
 SUBDIR_DEPEND_libpjdlog= libutil
@@ -153,9 +144,7 @@ SUBDIR_DEPEND_nss_tacplus= libtacplus
 
 # NB: keep these sorted by MK_* knobs
 
-SUBDIR.${MK_BEARSSL}+=	libbearssl libsecureboot
-SUBDIR.${MK_DIALOG}+=	libdpv libfigpar
-SUBDIR.${MK_FILE}+=	libmagic
+SUBDIR.${MK_DIALOG}+=	libfigpar
 SUBDIR.${MK_ICONV}+=	libiconv_modules
 
 # The libraries under libclang_rt can only be built by clang.

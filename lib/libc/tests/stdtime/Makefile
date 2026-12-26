@@ -1,7 +1,9 @@
 .include <src.opts.mk>
 
 ATF_TESTS_C+=		strptime_test
+.if ${MK_ZONEINFO} != "no"
 ATF_TESTS_C+=		detect_tz_changes_test
+.endif
 
 CFLAGS.detect_tz_changes_test+= -I${SRCTOP}/contrib/tzcode
 .if ${MK_DETECT_TZ_CHANGES} != "no"

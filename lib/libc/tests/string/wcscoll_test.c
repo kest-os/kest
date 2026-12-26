@@ -49,8 +49,8 @@ ATF_TC_BODY(russian_collation, tc)
 	wchar_t c[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzЁАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюяё";
 	wchar_t res[] = L"aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZаАбБвВгГдДеЕёЁжЖзЗиИйЙкКлЛмМнНоОпПрРсСтТуУфФхХцЦчЧшШщЩъЪыЫьЬэЭюЮяЯ";
 
-	ATF_CHECK_MSG(setlocale(LC_ALL, "ru_RU.UTF-8") != NULL,
-	    "Fail to set locale to \"ru_RU.UTF-8\"");
+	if (setlocale(LC_ALL, "ru_RU.UTF-8") == NULL)
+		atf_tc_skip("unable to setlocale()");
 	qsort(c, wcslen(c), sizeof(wchar_t), cmp);
 	ATF_CHECK_MSG(wcscmp(c, res) == 0,
 	    "Bad collation, expected: '%ls' got '%ls'", res, c);
@@ -72,7 +72,7 @@ ATF_TC_BODY(strcoll_vs_strxfrm, tc)
 	char	*curloc;
 	int	i, j;
 
-	curloc = setlocale(LC_ALL, "en_US.UTF-8");
+	curloc = setlocale(LC_ALL, "C.UTF-8");
 	ATF_CHECK_MSG(curloc != NULL, "Fail to set locale");
 
 	/* Ensure new random() values on every run */

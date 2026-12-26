@@ -35,22 +35,11 @@
 #include "assym.inc"
 
 /*
- * Historical notes.  Keep it for now if problems with older versions
- * of toolchains reappear.
- *
- * Gnu as complains about %fs/%gs/%es/%ds registers offsets not being
- * multiple of 8, but gas + ld.bfd work for %cs/%ss.
- *
- * Clang IAS + ld.lld combination cannot handle any of the segment
- * registers.  Also, clang IAS does not know %rflags/%fs.base/%gs.base
- * registers names, use dwarf registers numbers from psABI directly.
- *
- * LLVM libunwind from stable/13 cannot parse register numbers higher
- * than 32.  Disable %rflags, %fs.base, and %gs.base annotations.
+ * LLVM libunwind caps _LIBUNWIND_HIGHEST_DWARF_REGISTER_X86_64 at 32 and
+ * aborts the entire FDE parse on segment, %rflags (49), or %fs/%gs.base
+ * (58/59) CFI directives. Annotate the general-purpose registers, %rip,
+ * and %rsp so backtrace(3) unwinds cleanly across signal frames.
  */
-#if !defined(__clang__) || (__clang_major__ >= 17)
-#define	WORKING_CFI
-#endif
 
 	.cfi_sections	.eh_frame
 	.text
@@ -76,25 +65,8 @@ ENTRY(__vdso_sigcode)
 	.cfi_offset	%r13, SIGF_UC + UC_R13
 	.cfi_offset	%r14, SIGF_UC + UC_R14
 	.cfi_offset	%r15, SIGF_UC + UC_R15
-#ifdef WORKING_CFI
-#ifdef __clang__
-	.cfi_offset	%fs,  SIGF_UC + UC_FS
-	.cfi_offset	%gs,  SIGF_UC + UC_GS
-	.cfi_offset	%es,  SIGF_UC + UC_ES
-	.cfi_offset	%ds,  SIGF_UC + UC_DS
-#endif
-#endif
 	.cfi_offset	%rip, SIGF_UC + UC_RIP
-#ifdef WORKING_CFI
-	.cfi_offset	%cs,  SIGF_UC + UC_CS
-	.cfi_offset	%rflags, SIGF_UC + UC_RFLAGS
-#endif
 	.cfi_offset	%rsp, SIGF_UC + UC_RSP
-#ifdef WORKING_CFI
-	.cfi_offset	%ss,  SIGF_UC + UC_SS
-	.cfi_offset	%fs.base, SIGF_UC + UC_FSBASE
-	.cfi_offset	%gs.base, SIGF_UC + UC_GSBASE
-#endif
 	call	*SIGF_HANDLER(%rsp)	/* call signal handler */
 	lea	SIGF_UC(%rsp),%rdi	/* get ucontext_t */
 	pushq	$0			/* junk to fake return addr. */

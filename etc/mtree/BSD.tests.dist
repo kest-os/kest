@@ -290,14 +290,6 @@
     ..
     games
     ..
-    gnu
-        lib
-        ..
-        usr.bin
-            diff
-            ..
-        ..
-    ..
     include
     ..
     lib
@@ -524,18 +516,6 @@
         sysctl
         ..
         tunefs
-        ..
-    ..
-    secure
-        lib
-            libcrypto
-            ..
-        ..
-        libexec
-        ..
-        usr.bin
-        ..
-        usr.sbin
         ..
     ..
     share
@@ -1314,8 +1294,6 @@
         sa
         ..
         syslogd
-        ..
-        sysrc
         ..
         traceroute
         ..

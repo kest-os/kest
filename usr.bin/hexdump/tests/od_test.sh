@@ -33,7 +33,7 @@ c_flag_head()
 }
 c_flag_body()
 {
-	export LC_ALL="en_US.UTF-8"
+	export LC_ALL="C.UTF-8"
 
 	printf 'TestTestTestTes\345Test\345' > d_od_cflag.in
 	atf_check -o file:"$(atf_get_srcdir)/d_od_cflag_a.out" \

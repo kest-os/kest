@@ -1,5 +1,4 @@
 .include <src.opts.mk>
-.include <bsd.compiler.mk>
 
 PACKAGE=		tests
 
@@ -7,16 +6,8 @@ TESTSDIR=		${TESTSBASE}/sys/fs
 
 TESTSRC=		${SRCTOP}/contrib/netbsd-tests/fs
 
-#TESTS_SUBDIRS+=	nullfs	# XXX: needs rump
-# fusefs tests cannot be compiled/used without the googletest infrastructure.
-TESTS_SUBDIRS+=		fdescfs
-.if ${COMPILER_FEATURES:Mc++14} && ${MK_GOOGLETEST} != "no"
-TESTS_SUBDIRS+=		fusefs
-.endif
 TESTS_SUBDIRS+=		pjdfstest
-TESTS_SUBDIRS+=		tarfs
 TESTS_SUBDIRS+=		tmpfs
-TESTS_SUBDIRS+=		unionfs
 
 ${PACKAGE}FILES+=	h_funcs.subr
 ${PACKAGE}FILESDIR=	${TESTSDIR}

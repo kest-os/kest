@@ -14,7 +14,6 @@ SUBDIR=adjkerntz \
 	dump \
 	dumpfs \
 	dumpon \
-	etherswitchcfg \
 	ffsinfo \
 	fsck \
 	fsck_ffs \
@@ -40,12 +39,9 @@ SUBDIR=adjkerntz \
 	mksnap_ffs \
 	mount \
 	mount_cd9660 \
-	mount_fusefs \
 	mount_msdosfs \
 	mount_nfs \
-	mount_nullfs \
 	mount_udf \
-	mount_unionfs \
 	newfs \
 	newfs_msdos \
 	nfsiod \
@@ -63,7 +59,6 @@ SUBDIR=adjkerntz \
 	swapon \
 	sysctl \
 	tunefs \
-	umbctl \
 	umount
 
 .if ${MK_INET} != "no" || ${MK_INET6} != "no"

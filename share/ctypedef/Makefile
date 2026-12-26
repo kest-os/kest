@@ -5,7 +5,7 @@ LOCALEDIR=	${SHAREDIR}/locale
 FILESNAME=	LC_CTYPE
 ALWAYSNAME=	LC_CTYPE
 .SUFFIXES:	.src .LC_CTYPE
-MAPLOC=		${.CURDIR}/../../tools/tools/locale/etc/final-maps
+MAPLOC=		${.CURDIR}
 
 .include <bsd.endian.mk>
 .include <src.opts.mk>

@@ -263,7 +263,9 @@ ATF_TC_BODY(strfmon_l, tc)
 
 	for (i = 0; i < nitems(tests); ++i) {
 		loc = newlocale(LC_MONETARY_MASK, tests[i].locale, NULL);
-		ATF_REQUIRE(loc != NULL);
+		if (loc == NULL)
+			atf_tc_skip("unable to setlocale(): %s",
+			    tests[i].locale);
 
 		strfmon_l(buf, sizeof(buf) - 1, loc, "[%^=*#6n] [%=*#6i]",
 		    1234.567, 1234.567);

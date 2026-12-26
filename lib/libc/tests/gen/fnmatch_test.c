@@ -216,7 +216,8 @@ ATF_TC_HEAD(fnmatch_collsym, tc)
 
 ATF_TC_BODY(fnmatch_collsym, tc)
 {
-	setlocale(LC_ALL, "cs_CZ.UTF-8");
+	if (setlocale(LC_ALL, "cs_CZ.UTF-8") == NULL)
+		atf_tc_skip("unable to setlocale()");
 	ATF_CHECK(fnmatch("[ch]", "ch", 0) != 0);
 	ATF_CHECK(fnmatch("[[.ch.]]", "ch", 0) == 0);
 	ATF_CHECK(fnmatch("[[.ch.]]h", "chh", 0) == 0);
@@ -239,7 +240,8 @@ ATF_TC_HEAD(fnmatch_equivclass, tc)
 
 ATF_TC_BODY(fnmatch_equivclass, tc)
 {
-	setlocale(LC_ALL, "en_US.UTF-8");
+	if (setlocale(LC_ALL, "en_US.UTF-8") == NULL)
+		atf_tc_skip("unable to setlocale()");
 	ATF_CHECK(fnmatch("[[=a=]]b", "ab", 0) == 0);
 	ATF_CHECK(fnmatch("[[=a=]]b", "Ab", 0) == 0);
 	ATF_CHECK(fnmatch("[[=à=]]b", "ab", 0) == 0);

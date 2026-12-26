@@ -79,6 +79,13 @@ ATF_TC_BODY(swprintf_d, tc)
 	SWPRINTF_TEST("2147483647", "%d", INT_MAX);
 	SWPRINTF_TEST("  2147483647", "%12d", INT_MAX);
 	SWPRINTF_TEST("002147483647", "%012d", INT_MAX);
+}
+
+ATF_TC_WITHOUT_HEAD(swprintf_d_grouping);
+ATF_TC_BODY(swprintf_d_grouping, tc)
+{
+	if (setlocale(LC_NUMERIC, "en_US.UTF-8") == NULL)
+		atf_tc_skip("unable to setlocale()");
 	SWPRINTF_TEST("2,147,483,647", "%'d", INT_MAX);
 }
 
@@ -194,10 +201,10 @@ ATF_TC_BODY(swprintf_wfN, tc)
 
 ATF_TP_ADD_TCS(tp)
 {
-	setlocale(LC_NUMERIC, "en_US.UTF-8");
 	ATF_TP_ADD_TC(tp, swprintf_b);
 	ATF_TP_ADD_TC(tp, swprintf_B);
 	ATF_TP_ADD_TC(tp, swprintf_d);
+	ATF_TP_ADD_TC(tp, swprintf_d_grouping);
 	ATF_TP_ADD_TC(tp, swprintf_x);
 	ATF_TP_ADD_TC(tp, swprintf_X);
 	ATF_TP_ADD_TC(tp, swprintf_wN);

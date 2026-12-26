@@ -3,7 +3,5 @@ SUBDIR+=	acpi
 .endif
 SUBDIR+=	boot0cfg
 SUBDIR+=	cpucontrol
-SUBDIR+=	lptcontrol
 SUBDIR+=	mptable
-SUBDIR+=	spkrtest
 SUBDIR+=	zzz

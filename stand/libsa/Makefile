@@ -106,9 +106,9 @@ SRCS+=	${i}
 .endfor
 
 # lz4 decompression functionality
-.PATH: ${SRCTOP}/sys/cddl/contrib/opensolaris/common/lz4
+.PATH: ${SRCTOP}/sys/contrib/lz4
 SRCS+=	lz4.c
-CFLAGS.lz4.c+= -I${SRCTOP}/sys/cddl/contrib/opensolaris/common/lz4
+CFLAGS.lz4.c+= -I${SRCTOP}/sys/contrib/lz4
 
 # io routines
 SRCS+=	closeall.c dev.c ioctl.c nullfs.c stat.c mount.c \
