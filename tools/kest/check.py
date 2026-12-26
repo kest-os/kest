@@ -338,9 +338,21 @@ class Tools(unittest.TestCase):
         Path("bin/cat/source").write_text("base")
         subprocess.run(["git", "add", "."], check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example",
-                        "commit", "-q", "-m", "base"], check=True)
+                        "commit", "-q", "-m", "release"], check=True)
+        release_rev = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        # Even a committed rename on HEAD must still receive the pinned release Makefile.
         Path("bin/cat/Makefile").write_text("PROG=cat\nPROGNAME=cat-new\n")
         Path("bin/cat/source").write_text("edit")
+        subprocess.run(["git", "add", "."], check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example",
+                        "commit", "-q", "-m", "committed rename"], check=True)
+
+        # Without the pinned release commit, try must fail closed instead of falling back to HEAD.
+        with (
+            patch.object(test, "run", side_effect=AssertionError("should not boot VM")),
+            self.assertRaisesRegex(SystemExit, "Missing FreeBSD 15.2 baseline commit"),
+        ):
+            test.try_build("ref", "firmware", "bin/cat", "cat_test:align")
 
         def guest(log, argv, command):
             drives = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-drive"]
@@ -358,7 +370,11 @@ class Tools(unittest.TestCase):
             yield "1/1 passed"
             yield f"{m.group(0)} passed=1 xfail=0 skipped=0 failed=0 broken=0 total=1"
 
-        with patch.object(test, "run", guest), contextlib.redirect_stdout(io.StringIO()) as out:
+        with (
+            patch.object(test, "RELEASE_REV", release_rev),
+            patch.object(test, "run", guest),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
             test.try_build("ref", "firmware", "bin/cat", "cat_test:align")
         self.assertIn("1/1 passed", out.getvalue())
         self.assertIn("Summary: 1 passed, 0 xfail, 0 skipped, 0 failed, 0 broken (1 total)",

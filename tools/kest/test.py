@@ -12,6 +12,7 @@ import build
 from vm import CACHE, run
 
 SMOKE = ["bin/cat", "sys/kern/pipe/pipe_kqueue_test"]
+RELEASE_REV = "188a89823921121b43c933fdee8060a1775d8dab"
 
 _SUMMARY_SQL = (
     "SELECT 'passed=' || COUNT(CASE WHEN result_type='passed' THEN 1 END)"
@@ -155,25 +156,34 @@ def main(filters):
 
 
 def baseline_makefile(directory):
-    """Return the committed release/baseline Makefile for directory, if available."""
-    target = f"{directory}/Makefile"
-    for ref in ("releng/15.2", "main", "HEAD"):
-        probe = subprocess.run(["git", "show", f"{ref}:{target}"], capture_output=True)
-        if probe.returncode == 0:
-            return probe.stdout
-    return None
+    """Return the FreeBSD 15.2 release Makefile for directory, failing closed if absent."""
+    if directory.startswith("tests/"):
+        return None
+    # Require the pinned FreeBSD 15.2 release commit; never fall back to HEAD/main,
+    # which could already contain a committed rename (e.g. PROGNAME=install-new).
+    if subprocess.run(["git", "cat-file", "-e", f"{RELEASE_REV}^{{commit}}"],
+                      capture_output=True).returncode != 0:
+        sys.exit(
+            f"Missing FreeBSD 15.2 baseline commit {RELEASE_REV[:12]} for ./kest try.\n"
+            f"Run: git fetch --filter=blob:none --depth 1 origin {RELEASE_REV}"
+        )
+    probe = subprocess.run(["git", "show", f"{RELEASE_REV}:{directory}/Makefile"],
+                           capture_output=True)
+    # A brand-new Kest directory has no FreeBSD 15.2 release counterpart to shadow.
+    return probe.stdout if probe.returncode == 0 else None
 
 
 def try_build(image, firmware, directory, *filters):
     suite = directory.removeprefix("tests/")
     marker = f"KEST_RESULTS_{token_hex(8)}"
     command = kyua(filters, suite=suite, marker=marker)
+    baseline = baseline_makefile(directory)
     CACHE.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=CACHE) as name:
         tmp = CACHE / Path(name).name
         print(f"Building {directory} on the disposable FreeBSD release VM")
         build.archive(tmp)
-        if baseline := baseline_makefile(directory):
+        if baseline is not None:
             (tmp / ".kest-baseline.mk").write_bytes(baseline)
             subprocess.run(
                 ["tar", "--append", "-f", tmp / "src.tar", "-C", tmp, ".kest-baseline.mk"],
