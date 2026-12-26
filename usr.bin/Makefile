@@ -191,18 +191,11 @@ SUBDIR.${MK_HESIOD}+=	hesinfo
 SUBDIR.${MK_ICONV}+=	iconv
 SUBDIR.${MK_ICONV}+=	mkcsmapper
 SUBDIR.${MK_ICONV}+=	mkesdb
-.if ${MK_MITKRB5} == "no"
-.endif
 # XXX msgs?
 SUBDIR.${MK_NETCAT}+=	nc
 SUBDIR.${MK_NETLINK}+=	genl
 SUBDIR.${MK_TESTS_SUPPORT}+=	kyua
 SUBDIR.${MK_TESTS}+=	tests
-.if ${MK_LLVM_BINUTILS} == "no"
-# Only build the elftoolchain tools if we aren't using the LLVM ones.
-.endif
-.if ${MK_LLVM_CXXFILT} == "no"
-.endif
 # ELF Tool Chain elfcopy required for EFI objects (PR280771)
 SUBDIR.${MK_TOOLCHAIN}+=	file2c
 SUBDIR.${MK_TOOLCHAIN}+=	rpcgen

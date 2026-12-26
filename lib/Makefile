@@ -135,8 +135,6 @@ SUBDIR_DEPEND_libdevstat= libkvm
 SUBDIR_DEPEND_libdpv= libfigpar ncurses libutil
 SUBDIR_DEPEND_libedit= ncurses
 SUBDIR_DEPEND_libgeom= libexpat libsbuf
-.if ${MK_MITKRB5} == "no"
-.endif
 SUBDIR_DEPEND_libmagic= libz
 SUBDIR_DEPEND_libmemstat= libkvm
 SUBDIR_DEPEND_libpam= libcrypt ${_libradius} librpcsvc libtacplus libutil ${_libypclnt} ${_libcom_err}
@@ -152,20 +150,13 @@ SUBDIR_DEPEND_liblzma= libthr
 SUBDIR_DEPEND_libpcap= ofed
 .endif
 SUBDIR_DEPEND_nss_tacplus= libtacplus
-SUBDIR_DEPEND_virtual_oss= libsamplerate
 
 # NB: keep these sorted by MK_* knobs
 
 SUBDIR.${MK_BEARSSL}+=	libbearssl libsecureboot
-
 SUBDIR.${MK_DIALOG}+=	libdpv libfigpar
-SUBDIR.${MK_FDT}+=	libfdt
 SUBDIR.${MK_FILE}+=	libmagic
-.if ${MK_MITKRB5} == "no"
-.endif
 SUBDIR.${MK_ICONV}+=	libiconv_modules
-.if ${MK_MITKRB5} == "no"
-.endif
 
 # The libraries under libclang_rt can only be built by clang.
 .if (${COMPILER_TYPE} == "clang" || make(clean) || make(cleandir)) && \
@@ -175,28 +166,8 @@ _libclang_rt=	libclang_rt
 .error Requested build with sanitizers but cannot build runtime libraries!
 .endif
 
-# This construct disables libefivar for 32-bit build.
-.if ${MACHINE_CPUARCH} != "i386"
 SUBDIR.${MK_EFI}+=	libefivar
-.endif
-
-.if ${MACHINE_CPUARCH} == "i386" || ${MACHINE_CPUARCH} == "amd64"
-_libvgl=	libvgl
-.endif
-
-.if ${MACHINE_CPUARCH} == "aarch64"
-.endif
-
-.if ${MACHINE_CPUARCH} == "amd64"
-.endif
-
-.if ${MACHINE_CPUARCH} == "amd64" || ${MACHINE_CPUARCH} == "aarch64" || \
-    ${MACHINE_CPUARCH} == "riscv"
-.endif
-
-.if ${MK_USB} != "no"
-.endif
-SUBDIR.${MK_CUSE}.${MK_SOUND}+=	libsamplerate virtual_oss
+_libvgl=		libvgl
 SUBDIR.${MK_TESTS_SUPPORT}+=	atf
 SUBDIR.${MK_TESTS_SUPPORT}+=	liblutok
 SUBDIR.${MK_TESTS}+=	tests

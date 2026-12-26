@@ -4,7 +4,6 @@ SUBDIR=	adduser \
 	arp \
 	binmiscctl \
 	boottrace \
-	bsdconfig \
 	camdd \
 	cdcontrol \
 	chkgrp \
@@ -106,15 +105,7 @@ SUBDIR=	adduser \
 
 # NB: keep these sorted by MK_* knobs
 
-.if ${MK_OPENSSL} != "no"
-.endif
-.if ${MK_CAROOT} != "no"
-.endif
 SUBDIR.${MK_EFI}+=	efivar efidp efibootmgr efitable efiwake
-.if ${MK_OPENSSL} != "no"
-SUBDIR.${MK_EFI}+=	uefisign
-.endif
-SUBDIR.${MK_FDT}+=	ofwdump
 SUBDIR.${MK_INET6}+=	ip6addrctl
 SUBDIR.${MK_INET6}+=	mld6query
 SUBDIR.${MK_INET6}+=	ndp
@@ -130,9 +121,6 @@ SUBDIR.${MK_JAIL}+=	jexec
 SUBDIR.${MK_JAIL}+=	jls
 # XXX MK_SYSCONS
 SUBDIR.${MK_NS_CACHING}+=	nscd
-SUBDIR.${MK_OPENSSL_KTLS}+=	rpc.tlsclntd
-SUBDIR.${MK_OPENSSL_KTLS}+=	rpc.tlsservd
-SUBDIR.${MK_CUSE}.${MK_SOUND}+=	virtual_oss
 SUBDIR.${MK_TOOLCHAIN}+=	config
 SUBDIR.${MK_TOOLCHAIN}+=	crunch
 SUBDIR.${MK_UTMPX}+=	ac

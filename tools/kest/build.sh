@@ -59,8 +59,8 @@ build() {
             last = systime()
         }
     '; then
-        grep -E -B 2 -A 2 'error:|Error code|Fatal errors|No such file|cannot open|Stop\.|don'\''t know how' /work/make.log | tail -n 30 || true
-        tail -n 30 /work/make.log
+        grep -E -B 2 -A 2 'Error code|Fatal errors|No such file|cannot open|don'\''t know how' /work/make.log | tail -n 30 || true
+        tail -n 20 /work/make.log
         exit 1
     fi
 }
@@ -83,7 +83,14 @@ else
     build -j"$jobs" installworld DESTDIR=/mnt
     build distribution DESTDIR=/mnt
     echo '/dev/gpt/kestroot / ufs rw,noatime 1 1' > /mnt/etc/fstab
-    echo 'hostname="kest"' > /mnt/etc/rc.conf
+    printf '%s\n' \
+        'hostname="kest"' \
+        'devmatch_enable="NO"' \
+        'background_fsck="NO"' > /mnt/etc/rc.conf
+    printf '%s\n' \
+        'autoboot_delay="0"' \
+        'beastie_disable="YES"' > /mnt/boot/loader.conf
+    echo 'Kest (amd64)' > /mnt/etc/motd.template
 fi
 build -j"$jobs" installkernel KERNCONF=KEST DESTDIR=/mnt
 if [ "$1" != kernel ]; then

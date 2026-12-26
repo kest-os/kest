@@ -6,6 +6,8 @@ Read [PRINCIPLES.md](PRINCIPLES.md) and [README.md](README.md) first.
 
 - `./kest` dispatches to `tools/kest/` (Python + QEMU on the Linux host).
 - Only the disposable FreeBSD builder VM executes `tools/kest/build.sh`.
+- OS build config lives in `tools/kest/src.conf` (external compiler, minimal
+  userland) and `sys/amd64/conf/KEST` (`INVARIANTS`, `WITNESS`, `NO_MODULES=yes`).
 - Kest is an independent OS bootstrapped from FreeBSD 15.2 (`188a89823921`).
   Do not preserve legacy FreeBSD compatibility, unused architectures, or dead
   subsystems just to keep upstream diffs narrow.

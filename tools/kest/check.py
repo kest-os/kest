@@ -290,6 +290,16 @@ class Tools(unittest.TestCase):
             argv = ["sh", "-c", "echo 'Missing firmware' >&2; exit 1"]
             self.assert_vm_error(vm.run(log, argv, "true"), "Missing firmware")
 
+    def test_kest_build_config(self):
+        src_conf = Path("tools/kest/src.conf").read_text()
+        self.assertIn("WITHOUT_TOOLCHAIN=yes", src_conf)
+        self.assertIn("WITHOUT_CROSS_COMPILER=yes", src_conf)
+        kernel = Path("sys/amd64/conf/KEST")
+        if kernel.exists():
+            text = kernel.read_text()
+            for opt in ("INVARIANTS", "WITNESS", "NO_MODULES=yes"):
+                self.assertIn(opt, text)
+
     def test_guest_status(self):
         # The local shell reads a PTY, so it needs no delay between sends.
         class Console(vm.pexpect.spawn):
