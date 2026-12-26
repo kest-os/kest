@@ -85,7 +85,8 @@ EOF
         old_ino=$(stat -f '%d:%i' "$1")
         for root_dir in /bin /sbin /usr/bin /usr/sbin /usr/libexec /lib /usr/lib; do
             [ -d "$root_dir" ] || continue
-            find "$root_dir" -xdev -samefile "$1" 2>/dev/null | while IFS= read -r alias_path; do
+            # -L catches both hard links and symlinks resolving to the release target.
+            (find -L "$root_dir" -xdev -samefile "$1" 2>/dev/null || true) | while IFS= read -r alias_path; do
                 printf '%s %s\n' "$old_ino" "$alias_path" >> /tmp/kest-release-links
             done
         done
@@ -197,11 +198,14 @@ EOF
             echo "No system artifact installed by $try_dir (only tests). Use ./kest build."
             exit 1
         fi
-        # Remove any stale release hard link to an old replaced inode that the
-        # working tree no longer installs (e.g. removed LINKS= alias).
+        # Remove any stale release hard link or symlink to a replaced target that
+        # the working tree no longer installs (e.g. removed LINKS=/SYMLINKS= alias).
         while read -r old_ino alias_path; do
-            [ -n "$alias_path" ] && [ -e "$alias_path" ] || continue
-            if ! grep -Fxq "$alias_path" /tmp/kest-installed && [ "$(stat -f '%d:%i' "$alias_path")" = "$old_ino" ]; then
+            [ -n "$alias_path" ] || continue
+            if grep -Fxq "$alias_path" /tmp/kest-installed; then
+                continue
+            fi
+            if [ -L "$alias_path" ] || { [ -e "$alias_path" ] && [ "$(stat -f '%d:%i' "$alias_path")" = "$old_ino" ]; }; then
                 rm -f "$alias_path"
             fi
         done < /tmp/kest-release-links
