@@ -14,16 +14,18 @@ extract_sources() {
 }
 
 if [ "$1" = try ]; then
+    try_dir=$2
+    try_suite=$3
     extract_sources /usr/src
     cd /usr/src
     # Hide the release's tests so only freshly installed cases can run.
-    if [ ! -d "/usr/tests/$3" ]; then
-        echo "No /usr/tests/$3 on the release VM. Use ./kest build."
+    if [ ! -d "/usr/tests/$try_suite" ]; then
+        echo "No /usr/tests/$try_suite on the release VM. Use ./kest build."
         exit 1
     fi
-    mount -t tmpfs tmpfs "/usr/tests/$3"
+    mount -t tmpfs tmpfs "/usr/tests/$try_suite"
     # Record every destination installed by make so INTERNALPROG or a skipped
-    # binary install cannot silently test the release VM's old executable.
+    # binary/script/link install cannot silently test the release VM's old file.
     cat > /tmp/kest-install <<'EOF'
 #!/bin/sh
 set -eu
@@ -53,16 +55,37 @@ fi
 EOF
     chmod +x /tmp/kest-install
     : > /tmp/kest-installed
-    try_dir=$2
     try_make() {
         make -s SRCCONF=/usr/src/tools/kest/src.conf __MAKE_CONF=/dev/null -C "$try_dir" "$@"
     }
-    case "$2" in
+    check_link_pairs() {
+        kind=$1
+        shift
+        while [ "$#" -ge 2 ]; do
+            src=$1
+            dst=$2
+            shift 2
+            checked=1
+            if ! grep -Fxq "$dst" /tmp/kest-installed; then
+                echo "Expected $kind $dst -> $src was not installed by $try_dir. Use ./kest build."
+                exit 1
+            fi
+            if [ "$kind" = link ] && ! [ "$src" -ef "$dst" ]; then
+                echo "Expected link $dst -> $src does not match installed target in $try_dir. Use ./kest build."
+                exit 1
+            fi
+            if [ "$kind" = symlink ] && ! [ -L "$dst" ]; then
+                echo "Expected symlink $dst -> $src is not a symlink in $try_dir. Use ./kest build."
+                exit 1
+            fi
+        done
+    }
+    case "$try_dir" in
     tests/*) ;;
     *)
         internal=$(try_make -V INTERNALPROG)
         if [ -n "$internal" ]; then
-            echo "INTERNALPROG suppresses installation in $2. Use ./kest build."
+            echo "INTERNALPROG suppresses installation in $try_dir. Use ./kest build."
             exit 1
         fi
         ;;
@@ -70,7 +93,7 @@ EOF
     try_make obj
     # A pipe keeps Clang from wrapping and coloring diagnostics for the serial TTY.
     try_make all install INSTALL=/tmp/kest-install 2>&1 | cat
-    case "$2" in
+    case "$try_dir" in
     tests/*) ;;
     *)
         checked=0
@@ -81,7 +104,7 @@ EOF
             expected="${bindir%/}/${progname:-$prog}"
             checked=1
             if ! grep -Fxq "$expected" /tmp/kest-installed; then
-                echo "Expected executable $expected was not installed by $2. Use ./kest build."
+                echo "Expected executable $expected was not installed by $try_dir. Use ./kest build."
                 exit 1
             fi
         fi
@@ -95,7 +118,7 @@ EOF
                 expected="${expected%/}/${p_name:-$p}"
                 checked=1
                 if ! grep -Fxq "$expected" /tmp/kest-installed; then
-                    echo "Expected executable $expected was not installed by $2. Use ./kest build."
+                    echo "Expected executable $expected was not installed by $try_dir. Use ./kest build."
                     exit 1
                 fi
             done
@@ -111,19 +134,39 @@ EOF
                 expected="${expected%/}/${s_name:-${stail%.*}}"
                 checked=1
                 if ! grep -Fxq "$expected" /tmp/kest-installed; then
-                    echo "Expected script $expected was not installed by $2. Use ./kest build."
+                    echo "Expected script $expected was not installed by $try_dir. Use ./kest build."
                     exit 1
                 fi
             done
         fi
+        shlib=$(try_make -V SHLIB_NAME)
+        if [ -n "$shlib" ]; then
+            shlibdir=$(try_make -V SHLIBDIR)
+            expected="${shlibdir%/}/$shlib"
+            checked=1
+            if ! grep -Fxq "$expected" /tmp/kest-installed; then
+                echo "Expected library $expected was not installed by $try_dir. Use ./kest build."
+                exit 1
+            fi
+        fi
+        links=$(try_make -V LINKS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$links" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            check_link_pairs link $links
+        fi
+        symlinks=$(try_make -V SYMLINKS | tr '\n' ' ')
+        if [ -n "$(printf '%s' "$symlinks" | tr -d '[:space:]')" ]; then
+            # shellcheck disable=SC2086
+            check_link_pairs symlink $symlinks
+        fi
         if [ "$checked" -eq 0 ] && ! grep -Evq '^/(usr/tests|usr/lib/debug|usr/share/man)/' /tmp/kest-installed; then
-            echo "No system artifact installed by $2 (only tests). Use ./kest build."
+            echo "No system artifact installed by $try_dir (only tests). Use ./kest build."
             exit 1
         fi
         ;;
     esac
-    if [ ! -f "/usr/tests/$3/Kyuafile" ]; then
-        echo "No tests installed in /usr/tests/$3. Use ./kest build."
+    if [ ! -f "/usr/tests/$try_suite/Kyuafile" ]; then
+        echo "No tests installed in /usr/tests/$try_suite. Use ./kest build."
         exit 1
     fi
     exit 0

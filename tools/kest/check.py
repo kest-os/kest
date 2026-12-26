@@ -44,8 +44,11 @@ def parse_src_conf(text):
 
 
 def parse_kernel_conf(text):
-    """Parse kernel config directives in order, honoring config(5) syntax and no* removals."""
-    parsed = {"options": {}, "makeoptions": {}, "device": set(), "includes": [], "unknown": []}
+    """Parse kernel config directives in order, matching config(8) lang.l and config.y."""
+    parsed = {
+        "options": {}, "makeoptions": {}, "device": set(),
+        "includes": [], "unknown": [], "duplicates": [],
+    }
     add_map = {
         "option": "options", "options": "options",
         "makeoption": "makeoptions", "makeoptions": "makeoptions",
@@ -72,8 +75,20 @@ def parse_kernel_conf(text):
         if kw in add_map:
             bucket = parsed[add_map[kw]]
             for item in items:
+                if "+=" in item:
+                    key, val = item.split("+=", 1)
+                    key, val = key.strip(), val.strip().strip('"')
+                    prev = bucket.get(key)
+                    bucket[key] = f"{prev} {val}".strip() if isinstance(prev, str) else val
+                    continue
                 key, sep, val = item.partition("=")
-                bucket[key.strip()] = val.strip() if sep else True
+                key = key.strip()
+                val = val.strip().strip('"') if sep else True
+                # Match usr.sbin/config/config.y newopt(): first definition wins on duplicates.
+                if key in bucket:
+                    parsed["duplicates"].append(key)
+                else:
+                    bucket[key] = val
         elif kw in del_map:
             bucket = parsed[del_map[kw]]
             for item in items:
@@ -584,7 +599,10 @@ class Tools(unittest.TestCase):
             "options WITNESS_SKIPSPIN;\n"
             "options KDB_UNATTENDED; options INVARIANTS,\n"
             "\tDDB\n"
+            "options PANIC_REBOOT_WAIT_TIME=15\n"
             "options PANIC_REBOOT_WAIT_TIME=0\n"
+            "makeoptions DEBUG=-g0\n"
+            "makeoptions DEBUG=-g\n"
             "makeoptions NO_MODULES=yes\n"
             "device epair\n"
             "\n"
@@ -592,7 +610,6 @@ class Tools(unittest.TestCase):
             "# blank/comment line separates statements per lang.l\n"
             "\tnooptions\n"
             "\tDDB\n"
-            "options PANIC_REBOOT_WAIT_TIME=15\n"
             "nomakeoptions NO_MODULES;\n"
             "nodevice epair;\n"
         )
@@ -601,7 +618,10 @@ class Tools(unittest.TestCase):
         self.assertIn("INVARIANTS", kern["options"])
         self.assertNotIn("KDB_UNATTENDED", kern["options"])
         self.assertNotIn("DDB", kern["options"])
+        # config.y retains the first definition when a duplicate appears.
         self.assertEqual(kern["options"]["PANIC_REBOOT_WAIT_TIME"], "15")
+        self.assertEqual(kern["makeoptions"]["DEBUG"], "-g0")
+        self.assertEqual(kern["duplicates"], ["PANIC_REBOOT_WAIT_TIME", "DEBUG"])
         self.assertNotIn("NO_MODULES", kern["makeoptions"])
         self.assertNotIn("epair", kern["device"])
         self.assertEqual(kern["unknown"], [])
@@ -627,6 +647,7 @@ class Tools(unittest.TestCase):
         conf = parse_kernel_conf(kernel.read_text())
         self.assertEqual(conf["includes"], [], "KEST must remain self-contained (no include)")
         self.assertEqual(conf["unknown"], [], "Unexpected directives in KEST")
+        self.assertEqual(conf["duplicates"], [], "Duplicate options/makeoptions in KEST")
         for opt in ("INVARIANTS", "INVARIANT_SUPPORT", "WITNESS", "KDB",
                     "KDB_TRACE", "KDB_UNATTENDED", "DDB", "VIMAGE"):
             self.assertIs(conf["options"].get(opt), True, f"Missing active option {opt} in KEST")
