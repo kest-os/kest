@@ -411,11 +411,10 @@ def collect_dependency_summary(
 
     members = metadata_no_deps.get("workspace_members", []) if metadata_no_deps else []
     if members and root_toml.is_file():
-        full_proc = run(
-            ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(root_toml)],
-            cwd=root,
-            env=env,
-        )
+        meta_cmd = ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(root_toml)]
+        if (root / "Cargo.lock").is_file():
+            meta_cmd.append("--locked")
+        full_proc = run(meta_cmd, cwd=root, env=env)
         if full_proc.returncode != 0:
             transitive_ids = None
             errors.append(

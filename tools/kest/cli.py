@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 import sys
 
+import bench
 import checks
 import common
 import look
@@ -85,6 +86,10 @@ def build_parser() -> argparse.ArgumentParser:
     # ./kest look
     look.add_subparser(sub)
 
+    # ./kest bench & ./kest profile
+    bench.add_bench_subparser(sub)
+    bench.add_profile_subparser(sub)
+
     # ./kest status
     p_status = sub.add_parser("status", help="Live phase, queue, and workspace scorecard.")
     p_status.add_argument(
@@ -155,6 +160,24 @@ def main(argv: list[str] | None = None) -> int:
             as_json=args.as_json,
             plant_pixel_bug=args.plant_pixel_bug,
             plant_audio_bug=args.plant_audio_bug,
+        )
+
+    if args.command == "bench":
+        return bench.cmd_bench(
+            args.root.resolve(),
+            suite=args.suite,
+            runs=args.runs,
+            as_json=args.as_json,
+            out_path=args.out,
+        )
+
+    if args.command == "profile":
+        return bench.cmd_profile(
+            args.root.resolve(),
+            target=args.target,
+            runs=args.runs,
+            as_json=args.as_json,
+            out_path=args.out,
         )
 
     if args.command == "status":
