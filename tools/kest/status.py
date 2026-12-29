@@ -1,4 +1,4 @@
-"""Live scorecard skeleton (`./kest status`)."""
+"""Live scorecard (`./kest status [--verify] [--json]`)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import tomllib
 from typing import Any
 
 import common
+import gates
 import work
 
 _ROADMAP_PHASE_RE = re.compile(r"^##\s+(Phase\s+\d+\s+[—-]\s+.+)$", re.MULTILINE)
@@ -98,8 +99,11 @@ def build_status(
     *,
     open_milestones: list[dict[str, Any]] | None = None,
     extra_warnings: list[str] | None = None,
+    verify: bool = False,
+    gates_report: dict[str, Any] | None = None,
+    audit_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Assemble structured status report from issues, milestones, and workspace metrics."""
+    """Assemble structured status report from issues, milestones, gates, audit, and workspace metrics."""
     queue = work.classify_queue(raw_issues)
 
     phase_title: str | None = None
@@ -134,7 +138,39 @@ def build_status(
     metrics = collect_workspace_metrics(root)
     warnings = list(extra_warnings or []) + list(metrics.pop("warnings", []))
 
-    return {
+    if gates_report is None:
+        gates_path = gates.gates_config_path(root)
+        if not gates_path.is_file():
+            if verify:
+                raise FileNotFoundError(f"missing gates config: {gates_path}")
+            warnings.append("tools/kest/gates.toml missing; phase gates not evaluated")
+        else:
+            gates_cfg = gates.load_gates_config(root)
+            if verify:
+                gates_report = gates.collect_and_save_evidence(root)
+            else:
+                live_metrics = {
+                    "ci": {"verify_workflow_present": gates.check_ci_workflow_present(root)}
+                }
+                cached_metrics, stale_reason = gates.load_valid_evidence(root)
+                gates_report = gates.evaluate_gates(
+                    gates_cfg,
+                    cached_metrics,
+                    stale_reason=stale_reason,
+                    live_metrics=live_metrics,
+                )
+            if audit_status is None:
+                audit_cfg = gates_cfg["audit"]
+                audit_status = gates.compute_audit_status(
+                    root,
+                    interval=int(audit_cfg["interval_landings"]),
+                    prefix=str(audit_cfg["audit_commit_prefix"]),
+                )
+
+    if isinstance(audit_status, dict) and audit_status.get("error"):
+        warnings.append(f"audit cadence unavailable: {audit_status['error']}")
+
+    report: dict[str, Any] = {
         "phase": {
             "title": phase_title,
             "milestone_number": phase_ms_num,
@@ -166,6 +202,11 @@ def build_status(
         "workspace": metrics,
         "warnings": warnings,
     }
+    if gates_report is not None:
+        report["gates"] = gates_report
+    if audit_status is not None:
+        report["audit"] = audit_status
+    return report
 
 
 def format_status_text(report: dict[str, Any]) -> str:
@@ -177,14 +218,60 @@ def format_status_text(report: dict[str, Any]) -> str:
     lines = [
         f"Kest Status — {phase['title']}",
         f"  Phase progress : {phase['completed_issues']}/{total_phase} issues closed",
-        "",
-        "Queue:",
-        f"  p0-broken      : {q['p0_broken']}",
-        f"  in-progress    : {q['in_progress']}",
-        f"  ready/unblocked: {q['ready_unblocked']}",
-        f"  blocked        : {q['blocked']}",
-        f"  needs-decision : {q['needs_decision']}",
     ]
+
+    gates_rep = report.get("gates")
+    if isinstance(gates_rep, dict):
+        passed = gates_rep["passed_count"]
+        total = gates_rep["total_count"]
+        if gates_rep.get("all_green"):
+            banner = f"{gates_rep['verdict']} ({passed}/{total})"
+        else:
+            banner = f"{gates_rep['verdict']} ({passed}/{total} green)"
+        lines.append(f"  Phase gates    : {banner}")
+
+    audit = report.get("audit")
+    if isinstance(audit, dict):
+        if audit.get("error") or audit.get("landings_since_audit") is None:
+            lines.append(f"  Audit cadence : unavailable ({audit.get('error') or 'unknown error'})")
+        else:
+            due_note = " — AUDIT DUE" if audit.get("audit_due") else ""
+            lines.append(
+                f"  Audit cadence : {audit['landings_since_audit']}/{audit['interval']} landings since last audit{due_note}"
+            )
+
+    if isinstance(gates_rep, dict):
+        lines.append("")
+        passed = gates_rep["passed_count"]
+        total = gates_rep["total_count"]
+        if gates_rep.get("all_green"):
+            lines.append(f"{gates_rep['verdict']} ({passed}/{total})")
+        else:
+            lines.append(f"{gates_rep['verdict']} ({passed}/{total} green)")
+        note = gates_rep.get("not_ready_reason") or gates_rep.get("stale_reason")
+        if note and not gates_rep.get("all_green"):
+            lines.append(f"  Note: {note}")
+        for gate in gates_rep.get("gates", []):
+            tag = "[GREEN]" if gate["passed"] else "[RED  ]"
+            op_sym = gates.OP_SYMBOLS.get(gate["op"], gate["op"])
+            rule = f"{op_sym} {gates.format_gate_value(gate['target'])}"
+            if gate["status"] in ("MISSING", "STALE"):
+                actual_str = gate["status"]
+            else:
+                actual_str = gates.format_gate_value(gate["actual"])
+            lines.append(f"  {tag} {gate['id']:<28} actual={actual_str:<8} rule=({rule})")
+
+    lines.extend(
+        [
+            "",
+            "Queue:",
+            f"  p0-broken      : {q['p0_broken']}",
+            f"  in-progress    : {q['in_progress']}",
+            f"  ready/unblocked: {q['ready_unblocked']}",
+            f"  blocked        : {q['blocked']}",
+            f"  needs-decision : {q['needs_decision']}",
+        ]
+    )
     if q.get("stale_claims", 0) > 0:
         lines.append(f"  stale claims   : {q['stale_claims']}")
     lines.append(f"  completed      : {q['completed_in_phase']}")
@@ -243,18 +330,39 @@ def fetch_open_milestones(root: Path) -> tuple[list[dict[str, Any]], str | None]
     return data, None
 
 
-def cmd_status(root: Path, *, as_json: bool = False) -> int:
+def _emit_error(msg: str, *, as_json: bool) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    if as_json:
+        print(json.dumps({"ok": False, "error": msg}, indent=2))
+    return 1
+
+
+def cmd_status(root: Path, *, verify: bool = False, as_json: bool = False) -> int:
     try:
         raw_issues = work.fetch_github_issues(root)
     except RuntimeError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return _emit_error(str(exc), as_json=as_json)
 
     milestones, ms_warn = fetch_open_milestones(root)
     extra_warnings = [ms_warn] if ms_warn else []
-    report = build_status(root, raw_issues, open_milestones=milestones, extra_warnings=extra_warnings)
+    try:
+        report = build_status(
+            root,
+            raw_issues,
+            open_milestones=milestones,
+            extra_warnings=extra_warnings,
+            verify=verify,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        return _emit_error(str(exc), as_json=as_json)
+
     if as_json:
         print(json.dumps(report, indent=2))
     else:
         print(format_status_text(report))
+
+    if verify:
+        gates_rep = report.get("gates")
+        if not (isinstance(gates_rep, dict) and gates_rep.get("all_green") is True):
+            return 1
     return 0

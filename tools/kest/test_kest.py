@@ -784,11 +784,35 @@ class WorkStatusAndCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             create_temp_workspace(root, members=[])
+            write_text(
+                root / "tools" / "kest" / "gates.toml",
+                """\
+                [phase]
+                number = 0
+                title = "Phase 0 — Build & Verification"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "ci_workflow_present"
+                description = "CI workflow present"
+                tier = "ci"
+                metric = "ci.verify_workflow_present"
+                op = "eq"
+                target = true
+                """,
+            )
             report = status.build_status(
                 root,
                 self._fixture_issues(),
                 open_milestones=[{"number": 1, "title": "Phase 0 — Build & Verification"}],
                 extra_warnings=["milestone check degraded"],
+                audit_status={
+                    "landings_since_audit": 0,
+                    "interval": 10,
+                    "audit_due": False,
+                    "last_audit_commit": None,
+                },
             )
             self.assertEqual(report["phase"]["title"], "Phase 0 — Build & Verification")
             self.assertEqual(report["phase"]["completed_issues"], 1)

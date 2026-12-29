@@ -1,0 +1,106 @@
+# Executable Phase 0 completion gates & periodic audit cadence.
+# Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
+
+[phase]
+number = 0
+title = "Phase 0 — Build & Verification"
+
+[audit]
+interval_landings = 10
+audit_commit_prefix = "[audit]"
+
+[[gates]]
+id = "tier0_check_pass"
+description = "Tier 0 static and architectural checks pass"
+tier = "tier0"
+metric = "check.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier0_check_under_2s"
+description = "Tier 0 static checks complete in under 2.0 seconds"
+tier = "tier0"
+metric = "check.elapsed_s"
+op = "lt"
+target = 2.0
+
+[[gates]]
+id = "tier0_self_tests_pass"
+description = "Factory CLI automated self-test suite passes"
+tier = "tier0"
+metric = "self_tests.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier1_sim_pass"
+description = "Tier 1 deterministic host simulation passes (SEED=42)"
+tier = "tier1"
+metric = "sim.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier1_sim_under_5s"
+description = "Tier 1 deterministic simulation completes in under 5.0 seconds"
+tier = "tier1"
+metric = "sim.elapsed_s"
+op = "lt"
+target = 5.0
+
+[[gates]]
+id = "tier2_kvm_pass"
+description = "Tier 2 direct-boot KVM integration test suite passes"
+tier = "tier2"
+metric = "test.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier2_cold_boot_under_1s"
+description = "Fresh live direct-boot KVM cold boot completes in under 1000 ms"
+tier = "tier2"
+metric = "bench.kest_boot_ms"
+op = "lt"
+target = 1000.0
+
+[[gates]]
+id = "tier2_snapshot_restore_fast"
+description = "Tier 2 KVM snapshot restore averages under 250 ms"
+tier = "tier2"
+metric = "test.avg_restore_ms"
+op = "lt"
+target = 250.0
+
+[[gates]]
+id = "tier2_look_pass"
+description = "Tier 2 visual and audio scene verification passes"
+tier = "tier2"
+metric = "look.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier3_profile_pass"
+description = "Tier 3 boot stage profiler completes cleanly"
+tier = "tier3"
+metric = "profile.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier3_bench_pass"
+description = "Tier 3 head-to-head benchmark vs pinned Ubuntu completes cleanly"
+tier = "tier3"
+metric = "bench.passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "ci_workflow_present"
+description = "Fast GitHub Actions verification workflow (.github/workflows/verify.yml) exists"
+tier = "ci"
+metric = "ci.verify_workflow_present"
+op = "eq"
+target = true
