@@ -1,0 +1,97 @@
+//! The 10 narrow Platform Abstraction Layer traits and composite [`Pal`] supertrait.
+
+use kest_proto::{CapabilityKind, Result};
+
+use crate::types::{
+    BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent, IoEvent,
+    IoInterest, IoSource, IoToken, NetInterface, Pid, PowerAction, ProcessSpec, SandboxPolicy,
+    Signal,
+};
+
+/// Monotonic and wall-clock time source.
+pub trait Clock {
+    fn now_monotonic_ns(&self) -> u64;
+    fn now_wall_ns(&self) -> u64;
+    fn sleep_ns(&mut self, duration_ns: u64);
+}
+
+/// Process creation, reaping, and signal delivery.
+pub trait Process {
+    fn spawn(&mut self, spec: &ProcessSpec) -> Result<Pid>;
+    fn try_wait(&mut self, pid: Pid) -> Result<Option<ExitStatus>>;
+    fn wait_any(&mut self) -> Result<Option<(Pid, ExitStatus)>>;
+    fn signal(&mut self, pid: Pid, sig: Signal) -> Result<()>;
+
+    /// Convenience forceful termination (`Signal::Kill`).
+    fn kill(&mut self, pid: Pid) -> Result<()> {
+        self.signal(pid, Signal::Kill)
+    }
+}
+
+/// Capability-based process sandbox enforcement.
+pub trait Sandbox {
+    fn apply_sandbox(&mut self, policy: &SandboxPolicy) -> Result<()>;
+    fn check_capability(&self, kind: CapabilityKind, scope: &str) -> Result<()>;
+    fn active_policy(&self) -> Option<&SandboxPolicy>;
+}
+
+/// Non-blocking I/O event multiplexing (epoll / `io_uring` / simulated queue).
+pub trait AsyncIO {
+    fn register_io(&mut self, token: IoToken, source: IoSource, interest: IoInterest)
+    -> Result<()>;
+    fn deregister_io(&mut self, token: IoToken) -> Result<()>;
+    fn poll_io(&mut self, timeout_ns: u64, out: &mut Vec<IoEvent>) -> Result<usize>;
+}
+
+/// Framed message-oriented inter-process communication channels.
+pub trait Ipc {
+    fn create_channel(&mut self) -> Result<(ChannelId, ChannelId)>;
+    fn send(&mut self, channel: ChannelId, payload: &[u8]) -> Result<()>;
+    fn recv(&mut self, channel: ChannelId, buf: &mut [u8]) -> Result<usize>;
+    fn close_channel(&mut self, channel: ChannelId) -> Result<()>;
+}
+
+/// Display output enumeration and mode setting (DRM/KMS or simulated outputs).
+pub trait Display {
+    fn list_outputs(&self) -> Result<Vec<DisplayOutput>>;
+    fn set_mode(&mut self, output_id: u32, mode: DisplayMode) -> Result<()>;
+}
+
+/// Hardware or synthetic input event delivery.
+pub trait Input {
+    fn poll_input(&mut self, out: &mut Vec<InputEvent>) -> Result<usize>;
+}
+
+/// Persistent file storage with explicit durability (`sync_file`, `write_atomic`).
+pub trait Storage {
+    fn read_file(&self, path: &str) -> Result<Vec<u8>>;
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()>;
+    fn sync_file(&mut self, path: &str) -> Result<()>;
+    fn write_atomic(&mut self, path: &str, data: &[u8]) -> Result<()>;
+    fn remove_file(&mut self, path: &str) -> Result<()>;
+    fn exists(&self, path: &str) -> Result<bool>;
+    fn list_dir(&self, prefix: &str) -> Result<Vec<String>>;
+}
+
+/// System battery inspection and power transitions.
+pub trait Power {
+    fn battery_status(&self) -> Result<BatteryStatus>;
+    fn request_power(&mut self, action: PowerAction) -> Result<()>;
+}
+
+/// Network interface discovery and link administration.
+pub trait Net {
+    fn list_interfaces(&self) -> Result<Vec<NetInterface>>;
+    fn set_interface_up(&mut self, name: &str, up: bool) -> Result<()>;
+}
+
+/// Composite supertrait combining all 10 Kest PAL traits.
+pub trait Pal:
+    Clock + Process + Sandbox + AsyncIO + Ipc + Display + Input + Storage + Power + Net
+{
+}
+
+impl<T> Pal for T where
+    T: Clock + Process + Sandbox + AsyncIO + Ipc + Display + Input + Storage + Power + Net
+{
+}
