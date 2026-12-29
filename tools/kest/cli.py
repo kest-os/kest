@@ -1,0 +1,121 @@
+"""Top-level argument parser for `./kest`."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+import checks
+import common
+import status
+import work
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="./kest",
+        description="Kest OS factory CLI (Tier 0 checks, work queue, and live status).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # ./kest check
+    p_check = sub.add_parser("check", help="Tier 0 static & architectural checks (<2s).")
+    p_check.add_argument(
+        "--root",
+        type=Path,
+        default=common.REPO_ROOT,
+        help="Workspace root directory (defaults to repo root).",
+    )
+    p_check.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run automated self-tests proving every Tier 0 guard catches violations.",
+    )
+
+    # ./kest work [next|claim|unclaim]
+    p_work = sub.add_parser("work", help="Inspect or claim rolling-wave GitHub issues.")
+    p_work.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+    p_work.add_argument(
+        "--root",
+        type=Path,
+        default=common.REPO_ROOT,
+        help="Repository root directory.",
+    )
+    work_sub = p_work.add_subparsers(dest="work_cmd")
+
+    p_next = work_sub.add_parser("next", help="List unblocked issues ready to claim.")
+    p_next.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable JSON."
+    )
+    p_next.add_argument(
+        "--root", type=Path, default=argparse.SUPPRESS, help="Repository root directory."
+    )
+
+    p_claim = work_sub.add_parser("claim", help="Claim an unblocked issue.")
+    p_claim.add_argument("issue_id", type=int, help="GitHub issue number.")
+    p_claim.add_argument("--branch", default=None, help="Branch name recorded in claim comment.")
+    p_claim.add_argument("--agent", default=None, help="Agent identifier recorded in claim comment.")
+    p_claim.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable JSON."
+    )
+    p_claim.add_argument(
+        "--root", type=Path, default=argparse.SUPPRESS, help="Repository root directory."
+    )
+
+    p_unclaim = work_sub.add_parser("unclaim", help="Release an in-progress issue claim.")
+    p_unclaim.add_argument("issue_id", type=int, help="GitHub issue number.")
+    p_unclaim.add_argument("--agent", default=None, help="Agent identifier recorded in unclaim comment.")
+    p_unclaim.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable JSON."
+    )
+    p_unclaim.add_argument(
+        "--root", type=Path, default=argparse.SUPPRESS, help="Repository root directory."
+    )
+
+    # ./kest status
+    p_status = sub.add_parser("status", help="Live phase, queue, and workspace scorecard.")
+    p_status.add_argument(
+        "--root",
+        type=Path,
+        default=common.REPO_ROOT,
+        help="Repository root directory.",
+    )
+    p_status.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "check":
+        return checks.cmd_check(args.root.resolve(), self_test=args.self_test)
+
+    if args.command == "work":
+        root = args.root.resolve()
+        subcmd = args.work_cmd or "next"
+        if subcmd == "next":
+            return work.cmd_work_next(root, as_json=args.json)
+        if subcmd == "claim":
+            return work.cmd_work_claim(
+                root,
+                args.issue_id,
+                branch=args.branch,
+                agent=args.agent,
+                as_json=args.json,
+            )
+        if subcmd == "unclaim":
+            return work.cmd_work_unclaim(
+                root,
+                args.issue_id,
+                agent=args.agent,
+                as_json=args.json,
+            )
+
+    if args.command == "status":
+        return status.cmd_status(args.root.resolve(), as_json=args.json)
+
+    parser.print_help(sys.stderr)
+    return 2
