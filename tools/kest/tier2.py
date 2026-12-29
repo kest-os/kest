@@ -228,11 +228,13 @@ def pack_erofs_slice(init_bin: Path, out_dir: Path, *, release_tag: str) -> dict
 def build_kest_init(root: Path) -> tuple[Path, float]:
     """Build static `kest-init` (musl) and resolve executable path from Cargo JSON output."""
     t0 = time.perf_counter()
-    proc = common.run(
-        ["cargo", "build", "--release", "--target", "x86_64-unknown-linux-musl", "-p", "kest-init", "--message-format=json"],
-        cwd=root,
-        env=common.toolchain_env(),
-    )
+    cmd = [
+        "cargo", "build", "--release", "--target", "x86_64-unknown-linux-musl",
+        "-p", "kest-init", "--message-format=json",
+    ]
+    if (root / "Cargo.lock").is_file():
+        cmd.append("--locked")
+    proc = common.run(cmd, cwd=root, env=common.toolchain_env())
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if proc.returncode != 0:
         raise RuntimeError(f"cargo build kest-init (musl) failed:\n{(proc.stderr or proc.stdout).strip()}")
