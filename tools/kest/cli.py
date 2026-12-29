@@ -8,6 +8,7 @@ import sys
 
 import checks
 import common
+import look
 import sim
 import status
 import tier2
@@ -81,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     # ./kest test
     tier2.add_subparser(sub)
 
+    # ./kest look
+    look.add_subparser(sub)
+
     # ./kest status
     p_status = sub.add_parser("status", help="Live phase, queue, and workspace scorecard.")
     p_status.add_argument(
@@ -141,6 +145,16 @@ def main(argv: list[str] | None = None) -> int:
             plant_panic=args.plant_panic,
             as_json=args.as_json,
             skip_prereqs=args.skip_prereqs,
+        )
+
+    if args.command == "look":
+        return look.cmd_look(
+            args.root.resolve(),
+            scene=args.scene,
+            update=args.update,
+            as_json=args.as_json,
+            plant_pixel_bug=args.plant_pixel_bug,
+            plant_audio_bug=args.plant_audio_bug,
         )
 
     if args.command == "status":

@@ -1,8 +1,18 @@
 #![forbid(unsafe_code)]
 
+pub mod scene;
+
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+
+use crate::scene::{
+    DSP_SAMPLE_RATE, INPUT_EVENT_BYTES, MAX_TONE_HZ, MAX_TONE_MS, MIN_TONE_HZ, MIN_TONE_MS,
+    SceneMode,
+};
 
 /// Readiness marker printed on PID 1 startup before accepting commands.
 pub const READY_BANNER: &str = "KEST_INIT_READY";
@@ -21,6 +31,14 @@ const URANDOM_PATH: &str = "/dev/urandom";
 const HWRNG_PATH: &str = "/dev/hwrng";
 const INIT_PATH: &str = "/init";
 const RELEASE_PATH: &str = "/etc/kest-release";
+const FB0_PATH: &str = "/dev/fb0";
+const DSP_PATH: &str = "/dev/dsp";
+const INPUT_EVENT_PATHS: [&str; 4] = [
+    "/dev/input/event0",
+    "/dev/input/event1",
+    "/dev/input/event2",
+    "/dev/input/event3",
+];
 
 /// Host/guest filesystem abstraction for testable command handling without `unsafe`.
 pub trait SystemEnv {
@@ -28,11 +46,29 @@ pub trait SystemEnv {
     fn write_urandom_seed(&self, bytes: &[u8]) -> io::Result<()>;
     fn path_readable(&self, path: &str) -> io::Result<()>;
     fn read_release(&self) -> io::Result<String>;
+    fn write_framebuffer(&self, bytes: &[u8]) -> io::Result<()>;
+    fn scene_mode(&self) -> SceneMode;
+    fn set_scene_mode(&self, mode: SceneMode);
+    fn arm_input(&self) -> io::Result<usize>;
+    fn wait_key_press(&self) -> io::Result<u16>;
+    fn write_dsp(&self, pcm_u8: &[u8]) -> io::Result<()>;
 }
 
-/// Real Linux boot environment backed by initramfs device nodes and `virtio-rng-pci`.
-#[derive(Debug, Default)]
-pub struct LinuxBootEnv;
+/// Real Linux boot environment backed by initramfs device nodes, `/dev/fb0`, `/dev/input/event*`, and `/dev/dsp`.
+#[derive(Debug)]
+pub struct LinuxBootEnv {
+    mode: Cell<SceneMode>,
+    input: RefCell<Option<(mpsc::Receiver<u16>, usize)>>,
+}
+
+impl Default for LinuxBootEnv {
+    fn default() -> Self {
+        Self {
+            mode: Cell::new(SceneMode::Default),
+            input: RefCell::new(None),
+        }
+    }
+}
 
 impl SystemEnv for LinuxBootEnv {
     fn read_hwrng_entropy(&self, out: &mut [u8; 16]) -> io::Result<()> {
@@ -62,6 +98,76 @@ impl SystemEnv for LinuxBootEnv {
             ));
         }
         Ok(trimmed.to_owned())
+    }
+
+    fn write_framebuffer(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut f = OpenOptions::new().write(true).open(FB0_PATH)?;
+        f.write_all(bytes)?;
+        f.flush()
+    }
+
+    fn scene_mode(&self) -> SceneMode {
+        self.mode.get()
+    }
+
+    fn set_scene_mode(&self, mode: SceneMode) {
+        self.mode.set(mode);
+    }
+
+    fn arm_input(&self) -> io::Result<usize> {
+        if let Some((_, count)) = self.input.borrow().as_ref() {
+            return Ok(*count);
+        }
+
+        let mut files = Vec::new();
+        for path in INPUT_EVENT_PATHS {
+            if let Ok(file) = File::open(path) {
+                files.push(file);
+            }
+        }
+        if files.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no readable /dev/input/event* devices",
+            ));
+        }
+
+        let count = files.len();
+        let (tx, rx) = mpsc::channel::<u16>();
+        for mut file in files {
+            let tx_clone = tx.clone();
+            thread::spawn(move || {
+                let mut raw = [0u8; INPUT_EVENT_BYTES];
+                while file.read_exact(&mut raw).is_ok() {
+                    if let Some(code) = scene::extract_key_press(&raw)
+                        && tx_clone.send(code).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        *self.input.borrow_mut() = Some((rx, count));
+        Ok(count)
+    }
+
+    fn wait_key_press(&self) -> io::Result<u16> {
+        let _ = self.arm_input()?;
+        let guard = self.input.borrow();
+        let Some((rx, _)) = guard.as_ref() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "input listener not armed",
+            ));
+        };
+        rx.recv()
+            .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "evdev input channel closed"))
+    }
+
+    fn write_dsp(&self, pcm_u8: &[u8]) -> io::Result<()> {
+        let mut f = OpenOptions::new().write(true).open(DSP_PATH)?;
+        f.write_all(pcm_u8)?;
+        f.flush()
     }
 }
 
@@ -147,6 +253,69 @@ pub fn handle_command<E: SystemEnv>(env: &E, raw_line: &str) -> Option<String> {
         return match env.read_release() {
             Ok(release) => Some(format!("FS_OK {release}")),
             Err(err) => Some(format!("FS_ERR {RELEASE_PATH}: {err}")),
+        };
+    }
+
+    if let Some(mode_arg) = trimmed.strip_prefix("SCENE_RENDER ") {
+        let mode_str = mode_arg.trim();
+        let Some(mode) = SceneMode::parse(mode_str) else {
+            return Some(format!("ERR scene: unknown mode {mode_str}"));
+        };
+        let fb = scene::render_pattern(mode, None);
+        return match env.write_framebuffer(&fb) {
+            Ok(()) => {
+                env.set_scene_mode(mode);
+                Some(format!("SCENE_OK {}", mode.as_str()))
+            }
+            Err(err) => Some(format!("ERR scene: {err}")),
+        };
+    }
+
+    if trimmed == "ARM_INPUT" {
+        return match env.arm_input() {
+            Ok(count) => Some(format!("INPUT_OK {count}")),
+            Err(err) => Some(format!("ERR input: {err}")),
+        };
+    }
+
+    if trimmed == "WAIT_KEY" {
+        return match env.wait_key_press() {
+            Ok(keycode) => {
+                let fb = scene::render_pattern(env.scene_mode(), Some(keycode));
+                match env.write_framebuffer(&fb) {
+                    Ok(()) => Some(format!("KEY_OK {keycode}")),
+                    Err(err) => Some(format!("ERR key: {err}")),
+                }
+            }
+            Err(err) => Some(format!("ERR key: {err}")),
+        };
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("PLAY_TONE ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Some("ERR tone: usage PLAY_TONE <hz> <ms>".to_owned());
+        }
+        let hz = match parts[0].parse::<u32>() {
+            Ok(v) if (MIN_TONE_HZ..=MAX_TONE_HZ).contains(&v) => v,
+            _ => {
+                return Some(format!(
+                    "ERR tone: hz must be in {MIN_TONE_HZ}..={MAX_TONE_HZ}"
+                ));
+            }
+        };
+        let ms = match parts[1].parse::<u32>() {
+            Ok(v) if (MIN_TONE_MS..=MAX_TONE_MS).contains(&v) => v,
+            _ => {
+                return Some(format!(
+                    "ERR tone: ms must be in {MIN_TONE_MS}..={MAX_TONE_MS}"
+                ));
+            }
+        };
+        let pcm = scene::synthesize_sine_u8(hz, ms, DSP_SAMPLE_RATE);
+        return match env.write_dsp(&pcm) {
+            Ok(()) => Some(format!("TONE_OK {hz} {ms}")),
+            Err(err) => Some(format!("ERR tone: {err}")),
         };
     }
 
@@ -244,7 +413,6 @@ pub fn run_session<R: BufRead, W: Write, E: SystemEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use std::io::Cursor;
 
     struct FakeEnv {
@@ -254,6 +422,14 @@ mod tests {
         missing_path: Option<String>,
         release: String,
         written_seeds: RefCell<Vec<Vec<u8>>>,
+        mode: Cell<SceneMode>,
+        fb_writes: RefCell<Vec<Vec<u8>>>,
+        fb_ok: bool,
+        input_armed: Cell<bool>,
+        input_ok: bool,
+        next_key: Option<u16>,
+        dsp_writes: RefCell<Vec<Vec<u8>>>,
+        dsp_ok: bool,
     }
 
     impl Default for FakeEnv {
@@ -268,6 +444,14 @@ mod tests {
                 missing_path: None,
                 release: "kest-0.1.0-test".to_owned(),
                 written_seeds: RefCell::new(Vec::new()),
+                mode: Cell::new(SceneMode::Default),
+                fb_writes: RefCell::new(Vec::new()),
+                fb_ok: true,
+                input_armed: Cell::new(false),
+                input_ok: true,
+                next_key: Some(30),
+                dsp_writes: RefCell::new(Vec::new()),
+                dsp_ok: true,
             }
         }
     }
@@ -301,6 +485,44 @@ mod tests {
 
         fn read_release(&self) -> io::Result<String> {
             Ok(self.release.clone())
+        }
+
+        fn write_framebuffer(&self, bytes: &[u8]) -> io::Result<()> {
+            if !self.fb_ok {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "missing fb0"));
+            }
+            self.fb_writes.borrow_mut().push(bytes.to_vec());
+            Ok(())
+        }
+
+        fn scene_mode(&self) -> SceneMode {
+            self.mode.get()
+        }
+
+        fn set_scene_mode(&self, mode: SceneMode) {
+            self.mode.set(mode);
+        }
+
+        fn arm_input(&self) -> io::Result<usize> {
+            if !self.input_ok {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no evdev"));
+            }
+            self.input_armed.set(true);
+            Ok(1)
+        }
+
+        fn wait_key_press(&self) -> io::Result<u16> {
+            let _ = self.arm_input()?;
+            self.next_key
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no key"))
+        }
+
+        fn write_dsp(&self, pcm_u8: &[u8]) -> io::Result<()> {
+            if !self.dsp_ok {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "missing dsp"));
+            }
+            self.dsp_writes.borrow_mut().push(pcm_u8.to_vec());
+            Ok(())
         }
     }
 
@@ -386,6 +608,86 @@ mod tests {
         };
         let reply = handle_command(&env, "CHECK_FS").unwrap();
         assert!(reply.starts_with("FS_ERR /dev/hwrng:"), "got {reply}");
+    }
+
+    #[test]
+    fn scene_render_input_and_tone_commands() {
+        let env = FakeEnv::default();
+        assert_eq!(
+            handle_command(&env, "SCENE_RENDER default").as_deref(),
+            Some("SCENE_OK default")
+        );
+        assert_eq!(
+            handle_command(&env, "ARM_INPUT").as_deref(),
+            Some("INPUT_OK 1")
+        );
+        assert!(env.input_armed.get());
+        assert_eq!(
+            handle_command(&env, "WAIT_KEY").as_deref(),
+            Some("KEY_OK 30")
+        );
+        assert_eq!(env.fb_writes.borrow().len(), 2);
+        assert_eq!(env.fb_writes.borrow()[0].len(), scene::FRAMEBUFFER_BYTES);
+        assert_ne!(env.fb_writes.borrow()[0], env.fb_writes.borrow()[1]);
+
+        assert_eq!(
+            handle_command(&env, "PLAY_TONE 440 400").as_deref(),
+            Some("TONE_OK 440 400")
+        );
+        assert_eq!(env.dsp_writes.borrow().len(), 1);
+        assert_eq!(env.dsp_writes.borrow()[0].len(), 3200);
+    }
+
+    #[test]
+    fn scene_and_tone_validate_arguments_and_errors() {
+        let env = FakeEnv::default();
+        assert!(
+            handle_command(&env, "SCENE_RENDER bogus")
+                .unwrap()
+                .starts_with("ERR scene:")
+        );
+        assert!(
+            handle_command(&env, "PLAY_TONE 10 500")
+                .unwrap()
+                .starts_with("ERR tone:")
+        );
+        assert!(
+            handle_command(&env, "PLAY_TONE 440 10")
+                .unwrap()
+                .starts_with("ERR tone:")
+        );
+        assert!(
+            handle_command(&env, "PLAY_TONE 440")
+                .unwrap()
+                .starts_with("ERR tone:")
+        );
+
+        let broken = FakeEnv {
+            fb_ok: false,
+            input_ok: false,
+            dsp_ok: false,
+            ..FakeEnv::default()
+        };
+        assert!(
+            handle_command(&broken, "SCENE_RENDER default")
+                .unwrap()
+                .starts_with("ERR scene:")
+        );
+        assert!(
+            handle_command(&broken, "ARM_INPUT")
+                .unwrap()
+                .starts_with("ERR input:")
+        );
+        assert!(
+            handle_command(&broken, "WAIT_KEY")
+                .unwrap()
+                .starts_with("ERR key:")
+        );
+        assert!(
+            handle_command(&broken, "PLAY_TONE 440 200")
+                .unwrap()
+                .starts_with("ERR tone:")
+        );
     }
 
     #[test]
