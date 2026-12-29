@@ -9,6 +9,7 @@ import sys
 import bench
 import checks
 import common
+import land
 import look
 import sim
 import status
@@ -98,7 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=common.REPO_ROOT,
         help="Repository root directory.",
     )
+    p_status.add_argument(
+        "--verify",
+        action="store_true",
+        help="Run all Phase 0 verification tiers live and refresh cached gate evidence.",
+    )
     p_status.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    # ./kest land
+    land.add_subparser(sub)
 
     return parser
 
@@ -181,7 +190,21 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.command == "status":
-        return status.cmd_status(args.root.resolve(), as_json=args.json)
+        return status.cmd_status(args.root.resolve(), verify=args.verify, as_json=args.json)
+
+    if args.command == "land":
+        return land.cmd_land(
+            args.root.resolve(),
+            issue_id=args.issue_id,
+            base=args.base,
+            title=args.title,
+            reviewed_by=args.reviewed_by,
+            skip_look=args.skip_look,
+            no_rebase=args.no_rebase,
+            no_merge=args.no_merge,
+            dry_run=args.dry_run,
+            as_json=args.as_json,
+        )
 
     parser.print_help(sys.stderr)
     return 2

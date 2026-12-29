@@ -1,0 +1,140 @@
+name: Verify
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  tier0-tier1:
+    name: Tier 0 & Tier 1 (static, self-tests, sim)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install host archive tools (bsdtar)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+
+      - name: Install pinned Rust toolchain (clippy, rustfmt)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+          components: clippy, rustfmt
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formatting, Tier 0 checks, CLI self-tests, and Tier 1 sim
+        run: |
+          cargo fmt --all -- --check
+          ./kest check
+          ./kest check --self-test
+          SEED=42 ./kest sim
+
+  tier2-kvm:
+    name: Tier 2 KVM (kernel boot, tests, planted panic, look)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain (musl target)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+          targets: x86_64-unknown-linux-musl
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install host kernel build and KVM dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev \
+            dwarves lz4 zstd cpio erofs-utils qemu-system-x86
+
+      - name: Verify and enable /dev/kvm access
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          else
+            echo "ERROR: /dev/kvm unavailable on runner" >&2
+            exit 1
+          fi
+
+      - name: Compute pinned kernel cache hash
+        id: khash
+        run: echo "hash=$(python3 kernel/build.py --print-hash)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled pinned Linux kernel cache
+        id: kcache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/kest/kernel
+          key: kest-kernel-${{ steps.khash.outputs.hash }}
+
+      - name: Build or verify cached pinned Linux kernel
+        run: python3 kernel/build.py
+
+      - name: Save compiled pinned Linux kernel cache before tests
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/kest/kernel
+          key: kest-kernel-${{ steps.khash.outputs.hash }}
+
+      - name: Verify pinned kernel KVM boot
+        run: python3 kernel/build.py --verify-boot
+
+      - name: Run full Tier 2 KVM test suite
+        run: ./kest test --all --skip-prereqs
+
+      - name: Verify planted kernel panic fails hard with verified symbolized crash.log
+        run: |
+          set +e
+          out=$(./kest test --plant-panic --json)
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: planted panic exited 0!" >&2
+            exit 1
+          fi
+          python3 - "$out" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          assert data.get("passed") is False, f"expected passed=False, got {data!r}"
+          assert data.get("verified") is True, f"expected verified=True, got {data!r}"
+          frames = data.get("resolved_frames")
+          assert isinstance(frames, int) and frames >= 1, f"expected resolved_frames >= 1, got {data!r}"
+          PY
+          test -s .cache/kest/crash.log
+          rm -f .cache/kest/crash.log
+
+      - name: Run Tier 2 visual and audio scene verification
+        run: ./kest look
+
+      - name: Upload Tier 2 failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tier2-kvm-failure-artifacts
+          if-no-files-found: ignore
+          path: |
+            .cache/kest/crash.log
+            .cache/kest/look/*.png

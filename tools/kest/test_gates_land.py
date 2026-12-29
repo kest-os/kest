@@ -1,0 +1,861 @@
+"""Fast unit tests for Phase 0 gates, audit cadence, `./kest land`, and CI workflow."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import cli  # noqa: E402
+import common  # noqa: E402
+import gates  # noqa: E402
+import land  # noqa: E402
+import status  # noqa: E402
+import work  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+VERIFIED_SHA = "1234567890abcdef1234567890abcdef12345678"
+
+
+def _write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(content), encoding="utf-8")
+
+
+def _all_passing_metrics() -> dict:
+    return {
+        "check": {"passed": True, "elapsed_s": 0.45},
+        "self_tests": {"passed": True, "elapsed_s": 0.25},
+        "sim": {"passed": True, "elapsed_s": 0.65, "passed_tests": 24},
+        "test": {"passed": True, "cold_boot_ms": 380.0, "avg_restore_ms": 95.0, "total_ms": 1400.0},
+        "look": {"passed": True, "scenes": 1, "total_ms": 1800.0},
+        "profile": {"passed": True, "total_boot_ms": 420.0},
+        "bench": {"passed": True, "kest_boot_ms": 115.0, "ubuntu_boot_ms": 2000.0, "boot_speedup_x": 17.39},
+        "ci": {"verify_workflow_present": True},
+    }
+
+
+def _cp(cmd: list[str], rc: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+
+
+class GatesConfigAndEvalTests(unittest.TestCase):
+    def test_real_gates_toml_loads_and_uses_live_bench_cold_boot(self) -> None:
+        cfg = gates.load_gates_config(REPO_ROOT)
+        self.assertEqual(cfg["phase"]["number"], 0)
+        self.assertEqual(cfg["audit"]["interval_landings"], 10)
+        self.assertEqual(cfg["audit"]["audit_commit_prefix"], "[audit]")
+        self.assertEqual(len(cfg["gates"]), 12)
+
+        by_id = {g["id"]: g for g in cfg["gates"]}
+        # I8: cold boot gate uses fresh live bench.kest_boot_ms (not cached snapshot timestamp).
+        self.assertEqual(by_id["tier2_cold_boot_under_1s"]["metric"], "bench.kest_boot_ms")
+
+        rep = gates.evaluate_gates(cfg, _all_passing_metrics())
+        self.assertTrue(rep["all_green"])
+        self.assertEqual(rep["passed_count"], 12)
+        self.assertEqual(rep["total_count"], 12)
+        self.assertEqual(rep["verdict"], "Phase 0: ALL GATES GREEN")
+
+    def test_gates_toml_rejects_invalid_operator_missing_key_and_bad_target(self) -> None:
+        cases = [
+            (
+                "unknown operator",
+                """\
+                [phase]
+                number = 0
+                title = "Phase 0"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "bad_op"
+                description = "bad"
+                tier = "tier0"
+                metric = "check.passed"
+                op = "neq"
+                target = true
+                """,
+            ),
+            (
+                "missing required key",
+                """\
+                [phase]
+                number = 0
+                title = "Phase 0"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "missing_target"
+                description = "bad"
+                tier = "tier0"
+                metric = "check.passed"
+                op = "eq"
+                """,
+            ),
+            (
+                "bool target for lt",
+                """\
+                [phase]
+                number = 0
+                title = "Phase 0"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "bool_lt"
+                description = "bad"
+                tier = "tier0"
+                metric = "check.elapsed_s"
+                op = "lt"
+                target = true
+                """,
+            ),
+            (
+                "nan target for lt",
+                """\
+                [phase]
+                number = 0
+                title = "Phase 0"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "nan_lt"
+                description = "bad"
+                tier = "tier0"
+                metric = "check.elapsed_s"
+                op = "lt"
+                target = nan
+                """,
+            ),
+        ]
+        for label, toml_text in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_text(root / "tools" / "kest" / "gates.toml", toml_text)
+                with self.assertRaises(ValueError):
+                    gates.load_gates_config(root)
+
+    def test_single_failing_missing_overflow_or_stale_gate_is_not_ready(self) -> None:
+        cfg = gates.load_gates_config(REPO_ROOT)
+
+        # Single numeric regression -> NOT READY
+        slow = _all_passing_metrics()
+        slow["bench"]["kest_boot_ms"] = 1250.0
+        rep_slow = gates.evaluate_gates(cfg, slow)
+        self.assertFalse(rep_slow["all_green"])
+        self.assertEqual(rep_slow["verdict"], "Phase 0: NOT READY")
+        self.assertEqual(rep_slow["passed_count"], 11)
+        by_id = {g["id"]: g for g in rep_slow["gates"]}
+        self.assertFalse(by_id["tier2_cold_boot_under_1s"]["passed"])
+        self.assertEqual(by_id["tier2_cold_boot_under_1s"]["status"], "FAIL")
+
+        # Huge integer causing float OverflowError fails cleanly without crashing
+        huge = _all_passing_metrics()
+        huge["bench"]["kest_boot_ms"] = 10**400
+        rep_huge = gates.evaluate_gates(cfg, huge)
+        self.assertFalse(rep_huge["all_green"])
+        by_id_h = {g["id"]: g for g in rep_huge["gates"]}
+        self.assertFalse(by_id_h["tier2_cold_boot_under_1s"]["passed"])
+
+        # Missing metric -> MISSING & NOT READY
+        missing = _all_passing_metrics()
+        del missing["look"]
+        rep_missing = gates.evaluate_gates(cfg, missing)
+        self.assertFalse(rep_missing["all_green"])
+        by_id_m = {g["id"]: g for g in rep_missing["gates"]}
+        self.assertEqual(by_id_m["tier2_look_pass"]["status"], "MISSING")
+        self.assertFalse(by_id_m["tier2_look_pass"]["passed"])
+
+        # Stale evidence invalidates all non-live gates
+        rep_stale = gates.evaluate_gates(
+            cfg,
+            _all_passing_metrics(),
+            stale_reason="cached SHA mismatch",
+            live_metrics={"ci": {"verify_workflow_present": True}},
+        )
+        self.assertFalse(rep_stale["all_green"])
+        self.assertEqual(rep_stale["passed_count"], 1)
+        by_id_s = {g["id"]: g for g in rep_stale["gates"]}
+        self.assertTrue(by_id_s["ci_workflow_present"]["passed"])
+        self.assertEqual(by_id_s["tier0_check_pass"]["status"], "STALE")
+
+        # Dirty working tree prevents ALL GATES GREEN even when all 12 metrics pass
+        rep_dirty = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=False)
+        self.assertFalse(rep_dirty["all_green"])
+        self.assertEqual(rep_dirty["passed_count"], 12)
+        self.assertEqual(rep_dirty["verdict"], "Phase 0: NOT READY")
+
+    def test_load_valid_evidence_schema_utf8_head_and_untracked_all(self) -> None:
+        head_a = "a" * 40
+        head_b = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ev_path = gates.evidence_path(root)
+            ev_path.parent.mkdir(parents=True, exist_ok=True)
+
+            # Non-UTF8 corrupt file -> stale reason, no crash
+            ev_path.write_bytes(b"\xff\xfe\xfd\x80")
+            metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNone(metrics)
+            self.assertIn("unreadable", reason or "")
+
+            # Schema mismatch -> stale
+            ev_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 999,
+                        "git_head": head_a,
+                        "working_tree_clean": True,
+                        "timestamp_utc": "2026-12-29T20:00:00Z",
+                        "metrics": _all_passing_metrics(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNone(metrics)
+            self.assertIn("schema mismatch", reason or "")
+
+            # Valid payload
+            ev_path.write_text(
+                json.dumps(
+                    {
+                        "schema": gates.EVIDENCE_SCHEMA_VERSION,
+                        "git_head": head_a,
+                        "working_tree_clean": True,
+                        "timestamp_utc": "2026-12-29T20:00:00Z",
+                        "metrics": _all_passing_metrics(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Verify is_working_tree_clean passes --untracked-files=all
+            seen_cmds: list[list[str]] = []
+
+            def fake_git(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                seen_cmds.append(cmd)
+                if cmd[:2] == ["git", "rev-parse"]:
+                    return _cp(cmd, 0, head_a + "\n")
+                if cmd[:2] == ["git", "status"]:
+                    return _cp(cmd, 0, "")
+                return _cp(cmd, 0, "")
+
+            with mock.patch.object(common, "run", side_effect=fake_git):
+                metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNotNone(metrics)
+            self.assertIsNone(reason)
+            status_cmd = next(c for c in seen_cmds if c[:2] == ["git", "status"])
+            self.assertIn("--untracked-files=all", status_cmd)
+
+            # Different HEAD -> stale
+            with (
+                mock.patch.object(gates, "get_git_head", return_value=head_b),
+                mock.patch.object(gates, "is_working_tree_clean", return_value=True),
+            ):
+                metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNone(metrics)
+            self.assertIn("stale", reason or "")
+
+            # Dirty current tree -> stale
+            with (
+                mock.patch.object(gates, "get_git_head", return_value=head_a),
+                mock.patch.object(gates, "is_working_tree_clean", return_value=False),
+            ):
+                metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNone(metrics)
+            self.assertIn("uncommitted changes", reason or "")
+
+            # Captured on dirty tree -> stale
+            ev_path.write_text(
+                json.dumps(
+                    {
+                        "schema": gates.EVIDENCE_SCHEMA_VERSION,
+                        "git_head": head_a,
+                        "working_tree_clean": False,
+                        "timestamp_utc": "2026-12-29T20:00:00Z",
+                        "metrics": _all_passing_metrics(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(gates, "get_git_head", return_value=head_a),
+                mock.patch.object(gates, "is_working_tree_clean", return_value=True),
+            ):
+                metrics, reason = gates.load_valid_evidence(root)
+            self.assertIsNone(metrics)
+            self.assertIn("dirty working tree", reason or "")
+
+    def test_compute_audit_status_uses_first_parent_origin_main_and_surfaces_errors(self) -> None:
+        # 1) Uses `git log --first-parent ... origin/main` when origin/main exists
+        calls: list[list[str]] = []
+        audit_sha = "f" * 40
+        log_10 = "\n".join(
+            [f"{i:040x}\x1fFeature #{i}" for i in range(10)]
+            + [f"{audit_sha}\x1f[audit] Periodic audit #1"]
+        )
+
+        def fake_origin_main(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[-1] == "refs/remotes/origin/main":
+                return _cp(cmd, 0, "abc\n")
+            if cmd[:2] == ["git", "log"]:
+                return _cp(cmd, 0, log_10)
+            return _cp(cmd, 1, "", "unexpected")
+
+        with mock.patch.object(common, "run", side_effect=fake_origin_main):
+            st = gates.compute_audit_status(Path("."))
+        self.assertEqual(st["landings_since_audit"], 10)
+        self.assertTrue(st["audit_due"])
+        self.assertEqual(st["last_audit_commit"], audit_sha)
+        self.assertEqual(st["ref"], "origin/main")
+        log_cmd = next(c for c in calls if c[:2] == ["git", "log"])
+        self.assertIn("--first-parent", log_cmd)
+        self.assertEqual(log_cmd[-1], "origin/main")
+
+        # 2) Falls back to local `main` only when `origin/main` does not exist
+        calls2: list[list[str]] = []
+        log_6 = "\n".join(
+            [f"{i:040x}\x1fLanding {i}" for i in range(6, 0, -1)]
+            + [f"{0:040x}\x1fInitial root"]
+        )
+
+        def fake_local_main(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls2.append(cmd)
+            if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[-1] == "refs/remotes/origin/main":
+                return _cp(cmd, 1, "", "")
+            if cmd[:3] == ["git", "rev-parse", "--verify"] and cmd[-1] == "refs/heads/main":
+                return _cp(cmd, 0, "abc\n")
+            if cmd[:2] == ["git", "log"]:
+                return _cp(cmd, 0, log_6)
+            return _cp(cmd, 1, "", "")
+
+        with mock.patch.object(common, "run", side_effect=fake_local_main):
+            st2 = gates.compute_audit_status(Path("."))
+        self.assertEqual(st2["landings_since_audit"], 6)
+        self.assertFalse(st2["audit_due"])
+        self.assertEqual(st2["ref"], "main")
+
+        # 3) Git failure surfaces explicit error (never silently 0 / not due)
+        with mock.patch.object(common, "run", return_value=_cp(["git"], 128, "", "not a git repo")):
+            st_err = gates.compute_audit_status(Path("."))
+        self.assertIsNone(st_err["landings_since_audit"])
+        self.assertIsNone(st_err["audit_due"])
+        self.assertIn("error", st_err)
+
+    def test_status_verify_exit_code_missing_gates_warning_and_json_error(self) -> None:
+        cfg = gates.load_gates_config(REPO_ROOT)
+
+        # Missing gates.toml emits a warning in build_status (non-verify) instead of silent omit
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_text(root / "tools" / "kest" / "budgets.toml", "[dependencies]\nmax_direct_deps=25\nmax_transitive_deps=120\n")
+            rep = status.build_status(root, [], open_milestones=[])
+            self.assertTrue(any("gates.toml missing" in w for w in rep["warnings"]))
+
+        # cmd_status --verify returns 1 when NOT READY and 0 ONLY when ALL GATES GREEN (I7)
+        red_rep = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=False)
+        green_rep = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=True)
+        audit_ok = {"landings_since_audit": 6, "interval": 10, "audit_due": False, "last_audit_commit": None}
+
+        with (
+            mock.patch.object(work, "fetch_github_issues", return_value=[]),
+            mock.patch.object(status, "fetch_open_milestones", return_value=([], None)),
+            mock.patch.object(gates, "collect_and_save_evidence", return_value=red_rep),
+            mock.patch.object(gates, "compute_audit_status", return_value=audit_ok),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(status.cmd_status(REPO_ROOT, verify=True), 1)
+
+        with (
+            mock.patch.object(work, "fetch_github_issues", return_value=[]),
+            mock.patch.object(status, "fetch_open_milestones", return_value=([], None)),
+            mock.patch.object(gates, "collect_and_save_evidence", return_value=green_rep),
+            mock.patch.object(gates, "compute_audit_status", return_value=audit_ok),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(status.cmd_status(REPO_ROOT, verify=True), 0)
+
+        # status --json error path emits valid JSON {"ok": false, "error": ...}
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(work, "fetch_github_issues", side_effect=RuntimeError("gh auth failed")),
+            mock.patch("sys.stdout", out_buf),
+            mock.patch("sys.stderr", err_buf),
+        ):
+            rc = status.cmd_status(REPO_ROOT, as_json=True)
+        self.assertEqual(rc, 1)
+        err_payload = json.loads(out_buf.getvalue())
+        self.assertFalse(err_payload["ok"])
+        self.assertIn("gh auth failed", err_payload["error"])
+
+
+class LandPipelineTests(unittest.TestCase):
+    def _base_fake_run(
+        self,
+        *,
+        branch: str = "issue-7-gates",
+        ahead_count: int = 1,
+        diff_z: str = "README.md\0",
+        commit_log: str = "[Phase 0] Update docs\n\nCloses #7\n",
+        issue_json: dict | None = None,
+        prs_json: list | None = None,
+        rules_json: list | None = None,
+        pr_view_json: dict | None = None,
+        head_sha: str = VERIFIED_SHA,
+        default_ref: str = "origin/main",
+        recorded_calls: list[list[str]] | None = None,
+    ):
+        issue_payload = issue_json if issue_json is not None else {"number": 7, "state": "open"}
+        prs_payload = prs_json if prs_json is not None else []
+        rules_payload = rules_json if rules_json is not None else [{"type": "merge_queue"}]
+        view_payload = (
+            pr_view_json
+            if pr_view_json is not None
+            else {"state": "OPEN", "mergeQueueEntry": {"position": 1}, "autoMergeRequest": None}
+        )
+
+        def _fake(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if recorded_calls is not None:
+                recorded_calls.append(cmd)
+            if cmd[:2] == ["git", "status"]:
+                return _cp(cmd, 0, "")
+            if cmd[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+                return _cp(cmd, 0, branch + "\n")
+            if cmd[:2] == ["git", "symbolic-ref"]:
+                return _cp(cmd, 0, default_ref + "\n")
+            if cmd[:3] == ["git", "rev-parse", "--verify"]:
+                return _cp(cmd, 0, "abc\n")
+            if cmd == ["git", "rev-parse", "HEAD"]:
+                return _cp(cmd, 0, head_sha + "\n")
+            if cmd[:3] == ["git", "rev-list", "--count"]:
+                return _cp(cmd, 0, f"{ahead_count}\n")
+            if cmd[:2] == ["git", "diff"]:
+                return _cp(cmd, 0, diff_z)
+            if cmd[:2] == ["git", "log"]:
+                return _cp(cmd, 0, commit_log)
+            if cmd[:2] == ["gh", "api"] and "/issues/" in cmd[2]:
+                return _cp(cmd, 0, json.dumps(issue_payload))
+            if cmd[:2] == ["gh", "api"] and "/rules/branches/" in cmd[2]:
+                return _cp(cmd, 0, json.dumps(rules_payload))
+            if cmd[:2] == ["gh", "api"] and "/protection" in cmd[2]:
+                return _cp(cmd, 1, "", "404 Not Found")
+            if cmd[:3] == ["gh", "api", "graphql"]:
+                return _cp(
+                    cmd,
+                    0,
+                    json.dumps({"data": {"repository": {"pullRequest": view_payload}}}),
+                )
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return _cp(cmd, 0, json.dumps(prs_payload))
+            if cmd[:3] == ["gh", "pr", "create"]:
+                return _cp(cmd, 0, "https://github.com/kest-os/kest/pull/42\n")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                if "--json" in cmd and "mergeQueueEntry" in cmd[cmd.index("--json") + 1]:
+                    return _cp(cmd, 1, "", 'Unknown JSON field: "mergeQueueEntry"')
+                return _cp(cmd, 0, json.dumps(view_payload))
+            return _cp(cmd, 0, "")
+
+        return _fake
+
+    def test_issue_inference_strict_and_non_ascii_sensitive_detection(self) -> None:
+        # Strict branch & Closes patterns only (generic `#99` in prose must NOT match!)
+        self.assertEqual(land.infer_issue_id(7, "feat-x", ""), 7)
+        self.assertEqual(land.infer_issue_id(None, "issue-7-gates-ci", ""), 7)
+        self.assertEqual(land.infer_issue_id(None, "fix/12-race", ""), 12)
+        self.assertEqual(land.infer_issue_id(None, "feat-gates", "Implement gates\n\nCloses #19\n"), 19)
+        self.assertIsNone(land.infer_issue_id(None, "feat-gates", "Mentions #19 casually without keyword"))
+
+        # Non-ASCII filenames and renamed-path detection via -z
+        sensitive = land.detect_sensitive_paths(
+            [
+                "README.md",
+                "tools/kest/café.py",
+                "kernel/Kconfig.kest",
+                "crates/kest-pal/src/lib.rs",
+                "crates/kest-proto/src/lib.rs",
+            ]
+        )
+        self.assertEqual(
+            sensitive,
+            ["crates/kest-pal/src/lib.rs", "kernel/Kconfig.kest", "tools/kest/café.py"],
+        )
+
+    def test_land_refuses_dirty_main_even_with_custom_base_and_zero_commits(self) -> None:
+        # 1) Dirty tree uses --untracked-files=all
+        seen: list[list[str]] = []
+
+        def fake_dirty(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen.append(cmd)
+            return _cp(cmd, 0, "?? tools/kest/untracked.py\n")
+
+        err = io.StringIO()
+        with mock.patch.object(common, "run", side_effect=fake_dirty), mock.patch("sys.stderr", err):
+            rc = land.cmd_land(REPO_ROOT, issue_id=7, dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("--untracked-files=all", seen[0])
+
+        # 2) I5: Running on `main` is refused EVEN when `--base release` is passed!
+        err = io.StringIO()
+        with (
+            mock.patch.object(common, "run", side_effect=self._base_fake_run(branch="main")),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = land.cmd_land(REPO_ROOT, issue_id=7, base="release", dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("protected/base branch 'main'", err.getvalue())
+
+        # 3) I2: Zero commits ahead of base is refused
+        err = io.StringIO()
+        with (
+            mock.patch.object(common, "run", side_effect=self._base_fake_run(ahead_count=0)),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = land.cmd_land(REPO_ROOT, issue_id=7, dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("no commits ahead", err.getvalue())
+
+    def test_land_rejects_closed_or_pr_issue_id(self) -> None:
+        # Closed issue rejected (I2)
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(issue_json={"number": 7, "state": "closed"}),
+            ),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = land.cmd_land(REPO_ROOT, issue_id=7, dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("not open", err.getvalue())
+
+        # Pull request ID rejected (I2)
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    issue_json={"number": 7, "state": "open", "pull_request": {"url": "..."}}
+                ),
+            ),
+            mock.patch("sys.stderr", err),
+        ):
+            rc = land.cmd_land(REPO_ROOT, issue_id=7, dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("pull request, not a tracked issue", err.getvalue())
+
+    def test_land_rebase_conflict_and_failed_abort_reported_honestly(self) -> None:
+        # Failed rebase where `git rebase --abort` ALSO fails must report manual cleanup (I6)
+        calls: list[list[str]] = []
+        base = self._base_fake_run(recorded_calls=calls)
+
+        def fake_conflict(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["git", "rebase", "origin/main"]:
+                calls.append(cmd)
+                return _cp(cmd, 1, "", "CONFLICT in tools/kest/cli.py")
+            if cmd[:3] == ["git", "rebase", "--abort"]:
+                calls.append(cmd)
+                return _cp(cmd, 128, "", "fatal: could not remove rebase-merge")
+            return base(cmd, **kwargs)
+
+        err = io.StringIO()
+        with mock.patch.object(common, "run", side_effect=fake_conflict), mock.patch("sys.stderr", err):
+            rc = land.cmd_land(REPO_ROOT)
+        self.assertEqual(rc, 1)
+        self.assertIn("manual cleanup required", err.getvalue())
+        self.assertFalse(any(c[:2] == ["git", "push"] for c in calls))
+
+    def test_land_runs_cargo_fmt_first_and_detects_head_mutation_after_verify(self) -> None:
+        # I1 + I4: cargo fmt runs FIRST; if HEAD mutates during verification, abort BEFORE push!
+        calls: list[list[str]] = []
+        head_reads = 0
+        base = self._base_fake_run(recorded_calls=calls)
+
+        def fake_mutated_head(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            nonlocal head_reads
+            if cmd == ["git", "rev-parse", "HEAD"]:
+                calls.append(cmd)
+                head_reads += 1
+                sha = VERIFIED_SHA if head_reads == 1 else ("f" * 40)
+                return _cp(cmd, 0, sha + "\n")
+            return base(cmd, **kwargs)
+
+        err = io.StringIO()
+        with mock.patch.object(common, "run", side_effect=fake_mutated_head), mock.patch("sys.stderr", err):
+            rc = land.cmd_land(REPO_ROOT, no_rebase=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("HEAD changed during verification", err.getvalue())
+        self.assertFalse(any(c[:2] == ["git", "push"] for c in calls))
+
+        # Verify `cargo fmt --all -- --check` ran BEFORE `./kest check`
+        fmt_idx = next(i for i, c in enumerate(calls) if c[:2] == ["cargo", "fmt"])
+        chk_idx = next(i for i, c in enumerate(calls) if len(c) >= 3 and c[2] == "check")
+        self.assertLess(fmt_idx, chk_idx)
+
+    def test_land_merge_queue_no_delete_branch_match_head_and_guarded_base(self) -> None:
+        # 1) C1 + C2 + C3 + I4: Happy path on non-sensitive file with merge_queue ruleset
+        calls: list[list[str]] = []
+        out = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    diff_z="README.md\0",
+                    recorded_calls=calls,
+                ),
+            ),
+            mock.patch("sys.stdout", out),
+        ):
+            rc = land.cmd_land(REPO_ROOT, as_json=True)
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["merge_status"], "queued")
+
+        # Verify git diff used --no-renames -z (I3)
+        diff_cmd = next(c for c in calls if c[:2] == ["git", "diff"])
+        self.assertIn("--no-renames", diff_cmd)
+        self.assertIn("-z", diff_cmd)
+
+        # Verify push used exact <verified_sha>:refs/heads/<branch> + --force-if-includes (I4)
+        push_cmd = next(c for c in calls if c[:2] == ["git", "push"])
+        self.assertIn("--force-with-lease", push_cmd)
+        self.assertIn("--force-if-includes", push_cmd)
+        self.assertIn(f"{VERIFIED_SHA}:refs/heads/issue-7-gates", push_cmd)
+
+        # Verify gh pr merge has NO --delete-branch (C1) and HAS --match-head-commit <sha> (C3)
+        merge_cmd = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
+        self.assertNotIn("--delete-branch", merge_cmd)
+        self.assertNotIn("-d", merge_cmd)
+        self.assertIn("--auto", merge_cmd)
+        self.assertIn("--squash", merge_cmd)
+        self.assertEqual(merge_cmd[merge_cmd.index("--match-head-commit") + 1], VERIFIED_SHA)
+
+        # 2) C2: Unguarded base (no merge_queue and no required_status_checks) refuses auto-merge!
+        calls_unprot: list[list[str]] = []
+        err = io.StringIO()
+        out2 = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    diff_z="README.md\0",
+                    rules_json=[],
+                    recorded_calls=calls_unprot,
+                ),
+            ),
+            mock.patch("sys.stderr", err),
+            mock.patch("sys.stdout", out2),
+        ):
+            rc2 = land.cmd_land(REPO_ROOT, no_rebase=True, as_json=True)
+        self.assertEqual(rc2, 1)
+        self.assertIn("refusing unguarded auto-merge", err.getvalue())
+        self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in calls_unprot))
+
+    def test_land_rejects_fork_pr_and_enforces_sensitive_review_gate(self) -> None:
+        # 1) C3: Cross-repo fork PR with same branch name is ignored (never hijacked!)
+        fork_pr = {
+            "number": 999,
+            "url": "https://github.com/kest-os/kest/pull/999",
+            "body": "Fork hijack attempt",
+            "isCrossRepository": True,
+            "headRefOid": VERIFIED_SHA,
+            "baseRefName": "main",
+            "reviewDecision": "APPROVED",
+        }
+        calls: list[list[str]] = []
+        err = io.StringIO()
+        out = io.StringIO()
+        # 2) C4: Sensitive file WITHOUT --reviewed-by creates PR cleanly, then STOPS before merge (exit 1)!
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    diff_z="tools/kest/gates.py\0",
+                    prs_json=[fork_pr],
+                    recorded_calls=calls,
+                ),
+            ),
+            mock.patch("sys.stderr", err),
+            mock.patch("sys.stdout", out),
+        ):
+            rc = land.cmd_land(REPO_ROOT, no_rebase=True, as_json=True)
+        self.assertEqual(rc, 1)
+        self.assertTrue(any(c[:3] == ["gh", "pr", "create"] for c in calls))  # fork PR ignored
+        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] for c in calls))
+        self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in calls))
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["merge_status"], "awaiting-review")
+
+        # 3) C4: Sensitive file WITH --reviewed-by records reviewer in PR body AND enqueues!
+        calls_rev: list[list[str]] = []
+        out_rev = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    diff_z="tools/kest/gates.py\0",
+                    recorded_calls=calls_rev,
+                ),
+            ),
+            mock.patch("sys.stdout", out_rev),
+        ):
+            rc_rev = land.cmd_land(
+                REPO_ROOT,
+                no_rebase=True,
+                reviewed_by="Claude Opus 5.6",
+                as_json=True,
+            )
+        self.assertEqual(rc_rev, 0)
+        create_cmd = next(c for c in calls_rev if c[:3] == ["gh", "pr", "create"])
+        body_arg = create_cmd[create_cmd.index("--body") + 1]
+        self.assertIn("Independent review: Claude Opus 5.6", body_arg)
+        self.assertTrue(any(c[:3] == ["gh", "pr", "merge"] for c in calls_rev))
+
+        # 4) C4: Updating an existing matching PR ALSO records `Independent review:`
+        existing_pr = {
+            "number": 42,
+            "url": "https://github.com/kest-os/kest/pull/42",
+            "body": "Closes #7\n",
+            "isCrossRepository": False,
+            "headRefOid": VERIFIED_SHA,
+            "baseRefName": "main",
+            "reviewDecision": "",
+        }
+        calls_upd: list[list[str]] = []
+        out_upd = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(
+                    diff_z="tools/kest/gates.py\0",
+                    prs_json=[existing_pr],
+                    recorded_calls=calls_upd,
+                ),
+            ),
+            mock.patch("sys.stdout", out_upd),
+        ):
+            rc_upd = land.cmd_land(
+                REPO_ROOT,
+                no_rebase=True,
+                reviewed_by="Claude Opus 5.6",
+                as_json=True,
+            )
+        self.assertEqual(rc_upd, 0)
+        edit_cmd = next(c for c in calls_upd if c[:3] == ["gh", "pr", "edit"])
+        self.assertIn("Independent review: Claude Opus 5.6", edit_cmd[edit_cmd.index("--body") + 1])
+
+    def test_skip_look_records_skipped_in_pr_body_and_implies_no_merge(self) -> None:
+        # I11: --skip-look records SKIPPED in PR body and implies --no-merge
+        calls: list[list[str]] = []
+        out = io.StringIO()
+        with (
+            mock.patch.object(
+                common,
+                "run",
+                side_effect=self._base_fake_run(diff_z="README.md\0", recorded_calls=calls),
+            ),
+            mock.patch("sys.stdout", out),
+        ):
+            rc = land.cmd_land(REPO_ROOT, no_rebase=True, skip_look=True, as_json=True)
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["effective_no_merge"])
+        self.assertFalse(payload["merge_submitted"])
+        self.assertIn("--skip-look implies --no-merge", payload["merge_status"])
+        self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in calls))
+        create_cmd = next(c for c in calls if c[:3] == ["gh", "pr", "create"])
+        self.assertIn("Tier 2 (./kest look): SKIPPED (--skip-look)", create_cmd[create_cmd.index("--body") + 1])
+
+    def test_cli_parses_status_verify_and_land_flags(self) -> None:
+        parser = cli.build_parser()
+        s_args = parser.parse_args(["status", "--verify", "--json"])
+        self.assertTrue(s_args.verify)
+        self.assertTrue(s_args.json)
+
+        l_args = parser.parse_args(
+            [
+                "land",
+                "--issue",
+                "7",
+                "--base",
+                "main",
+                "--reviewed-by",
+                "Claude Opus 5.6",
+                "--skip-look",
+                "--no-rebase",
+                "--no-merge",
+                "--dry-run",
+                "--json",
+            ]
+        )
+        self.assertEqual(l_args.issue_id, 7)
+        self.assertEqual(l_args.reviewed_by, "Claude Opus 5.6")
+        self.assertTrue(l_args.skip_look)
+        self.assertTrue(l_args.no_rebase)
+        self.assertTrue(l_args.no_merge)
+        self.assertTrue(l_args.dry_run)
+        self.assertTrue(l_args.as_json)
+
+
+class CiWorkflowSanityTests(unittest.TestCase):
+    def test_verify_workflow_structure_pinned_tools_split_cache_and_panic_json(self) -> None:
+        wf_path = REPO_ROOT / ".github" / "workflows" / "verify.yml"
+        self.assertTrue(wf_path.is_file(), f"missing {wf_path}")
+        text = wf_path.read_text(encoding="utf-8")
+
+        # Triggers & concurrency
+        self.assertIn("pull_request:", text)
+        self.assertIn("merge_group:", text)
+        self.assertIn("push:", text)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+        self.assertIn("contents: read", text)
+
+        # C5: Node 24 verified action majors + pinned Rust 1.100.1 + libarchive-tools + 45m timeout
+        self.assertIn("actions/checkout@v7", text)
+        self.assertIn("dtolnay/rust-toolchain@v1", text)
+        self.assertIn('toolchain: "1.100.1"', text)
+        self.assertNotIn("dtolnay/rust-toolchain@stable", text)
+        self.assertIn("libarchive-tools", text)
+        self.assertIn("timeout-minutes: 45", text)
+        self.assertIn("actions/cache/restore@v6", text)
+        self.assertIn("actions/cache/save@v6", text)
+        self.assertIn("actions/upload-artifact@v7", text)
+
+        # Cache save MUST happen after `python3 kernel/build.py` and BEFORE tests!
+        save_pos = text.index("actions/cache/save@v6")
+        test_pos = text.index("./kest test --all --skip-prereqs")
+        self.assertLess(save_pos, test_pos)
+
+        # I10: Planted panic uses --json and asserts verified == True & resolved_frames >= 1
+        self.assertIn("./kest test --plant-panic --json", text)
+        self.assertIn('data.get("verified") is True', text)
+        self.assertIn('resolved_frames', text)
+        self.assertIn("test -s .cache/kest/crash.log", text)
+
+        # Zero silent skips
+        self.assertNotIn("continue-on-error: true", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
