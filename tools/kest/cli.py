@@ -8,6 +8,7 @@ import sys
 
 import checks
 import common
+import sim
 import status
 import work
 
@@ -15,7 +16,7 @@ import work
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="./kest",
-        description="Kest OS factory CLI (Tier 0 checks, work queue, and live status).",
+        description="Kest OS build, verification, and queue CLI.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -73,6 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--root", type=Path, default=argparse.SUPPRESS, help="Repository root directory."
     )
 
+    # ./kest sim
+    sim.add_subparser(sub)
+
+
     # ./kest status
     p_status = sub.add_parser("status", help="Live phase, queue, and workspace scorecard.")
     p_status.add_argument(
@@ -113,6 +118,16 @@ def main(argv: list[str] | None = None) -> int:
                 agent=args.agent,
                 as_json=args.json,
             )
+
+    if args.command == "sim":
+        return sim.cmd_sim(
+            args.root.resolve(),
+            seed=args.seed,
+            iterations=args.iterations,
+            filter_pat=args.filter,
+            include_unit=args.unit,
+            as_json=args.json,
+        )
 
     if args.command == "status":
         return status.cmd_status(args.root.resolve(), as_json=args.json)
