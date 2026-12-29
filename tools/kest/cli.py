@@ -10,6 +10,7 @@ import checks
 import common
 import sim
 import status
+import tier2
 import work
 
 
@@ -77,6 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
     # ./kest sim
     sim.add_subparser(sub)
 
+    # ./kest test
+    tier2.add_subparser(sub)
 
     # ./kest status
     p_status = sub.add_parser("status", help="Live phase, queue, and workspace scorecard.")
@@ -127,6 +130,17 @@ def main(argv: list[str] | None = None) -> int:
             filter_pat=args.filter,
             include_unit=args.unit,
             as_json=args.json,
+        )
+
+    if args.command == "test":
+        return tier2.cmd_test(
+            args.root.resolve(),
+            filter_pat=args.filter,
+            run_all=args.run_all,
+            jobs=args.jobs,
+            plant_panic=args.plant_panic,
+            as_json=args.as_json,
+            skip_prereqs=args.skip_prereqs,
         )
 
     if args.command == "status":
