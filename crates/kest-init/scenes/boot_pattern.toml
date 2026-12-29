@@ -1,0 +1,58 @@
+[scene]
+name = "boot_pattern"
+description = "Phase 0 deterministic 640x480 virtio-gpu framebuffer, virtio-keyboard evdev input, and virtio-sound 440Hz tone"
+width = 640
+height = 480
+golden = "boot_pattern.png"
+
+[render]
+mode = "default"
+bug_mode = "bug_pixel"
+
+[input]
+qcode = "a"
+expected_keycode = 30
+
+[audio]
+tone_hz = 440
+tone_ms = 500
+bug_tone_hz = 660
+expected_hz = 440
+tolerance_hz = 15
+min_rms = 0.08
+
+[[pixels]]
+name = "top_left_quadrant"
+x = 64
+y = 64
+rgb = "#103080"
+
+[[pixels]]
+name = "top_right_quadrant"
+x = 560
+y = 64
+rgb = "#188848"
+
+[[pixels]]
+name = "bottom_left_quadrant"
+x = 64
+y = 416
+rgb = "#C02838"
+
+[[pixels]]
+name = "bottom_right_quadrant"
+x = 560
+y = 416
+rgb = "#D89820"
+
+[[pixels]]
+name = "indicator_border"
+x = 258
+y = 178
+rgb = "#F0F0F0"
+
+[[pixels]]
+name = "indicator_after_key_a"
+x = 320
+y = 240
+rgb = "#20C8D8"

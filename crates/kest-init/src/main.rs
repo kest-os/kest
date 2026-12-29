@@ -11,7 +11,7 @@ fn main() {
     let stdout = io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
-    let env = LinuxBootEnv;
+    let env = LinuxBootEnv::default();
 
     if let Err(err) = run_session(&mut reader, &mut writer, &env) {
         eprintln!("KEST_INIT_ERROR io: {err}");
