@@ -17,6 +17,13 @@ _ROADMAP_PHASE_RE = re.compile(r"^##\s+(Phase\s+\d+\s+[—-]\s+.+)$", re.MULTILI
 
 
 def detect_phase_from_roadmap(root: Path) -> str:
+    try:
+        cfg = gates.load_gates_config(root)
+        title = cfg.get("phase", {}).get("title")
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+    except (FileNotFoundError, ValueError, OSError, KeyError):
+        pass
     roadmap = root / "ROADMAP.md"
     if roadmap.is_file():
         try:
@@ -259,7 +266,7 @@ def format_status_text(report: dict[str, Any]) -> str:
                 actual_str = gate["status"]
             else:
                 actual_str = gates.format_gate_value(gate["actual"])
-            lines.append(f"  {tag} {gate['id']:<28} actual={actual_str:<8} rule=({rule})")
+            lines.append(f"  {tag} {gate['id']:<30} actual={actual_str:<8} rule=({rule})")
 
     lines.extend(
         [

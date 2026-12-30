@@ -31,6 +31,9 @@ _TEST_RESULT_RE = re.compile(
     r"(\d+)\s+measured;\s+"
     r"(\d+)\s+filtered out"
 )
+_SIM_METRIC_RE = re.compile(
+    r"\bKEST_SIM_METRIC\s+crate=([A-Za-z0-9_-]+)\s+power_cuts=(\d+)\s+crashes=(\d+)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -160,6 +163,23 @@ def parse_cargo_test_output(output: str) -> SimTestSummary:
     )
 
 
+def parse_sim_metrics(output: str) -> tuple[int, int, dict[str, dict[str, int]]]:
+    """Parse `KEST_SIM_METRIC crate=<c> power_cuts=<p> crashes=<k>` lines from test stdout."""
+    total_power_cuts = 0
+    total_crashes = 0
+    per_crate: dict[str, dict[str, int]] = {}
+    for match in _SIM_METRIC_RE.finditer(output):
+        crate, cuts_s, crashes_s = match.groups()
+        cuts = int(cuts_s)
+        crashes = int(crashes_s)
+        total_power_cuts += cuts
+        total_crashes += crashes
+        entry = per_crate.setdefault(crate, {"power_cuts": 0, "crashes": 0})
+        entry["power_cuts"] += cuts
+        entry["crashes"] += crashes
+    return total_power_cuts, total_crashes, per_crate
+
+
 def format_reproduce_cmd(
     seed: int,
     *,
@@ -186,7 +206,9 @@ def build_cargo_sim_cmd(
         cmd.append("--locked")
     cmd.append("--no-fail-fast")
     if filter_pat:
-        cmd.extend(["--", filter_pat])
+        cmd.extend(["--", filter_pat, "--nocapture"])
+    else:
+        cmd.extend(["--", "--nocapture"])
     return cmd
 
 
@@ -267,6 +289,7 @@ def cmd_sim(
 
     combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
     summary = parse_cargo_test_output(combined)
+    total_power_cuts, total_crashes, sim_metrics = parse_sim_metrics(combined)
 
     error_msg: str | None = None
     if proc.returncode != 0:
@@ -291,6 +314,9 @@ def cmd_sim(
             "failed": summary.failed,
             "ignored": summary.ignored,
             "filtered_out": summary.filtered_out,
+            "total_power_cuts": total_power_cuts,
+            "total_crashes": total_crashes,
+            "sim_metrics": sim_metrics,
             "elapsed_s": round(elapsed_s, 4),
             "reproduce": reproduce,
             "error": error_msg,
@@ -309,6 +335,7 @@ def cmd_sim(
     print(
         f"kest sim: {status_tag} "
         f"({summary.passed} passed, {summary.failed} failed, {summary.ignored} ignored, "
+        f"power_cuts={total_power_cuts}, crashes={total_crashes}, "
         f"seed={seed_val}, iters={iters_val}, {elapsed_s:.2f}s)"
     )
     if error_msg is not None:

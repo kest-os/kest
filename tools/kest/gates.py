@@ -1,4 +1,4 @@
-"""Executable Phase 0 gate evaluator, evidence cache, and periodic audit cadence."""
+"""Executable phase gate evaluator, evidence cache, and periodic audit cadence."""
 
 from __future__ import annotations
 
@@ -419,13 +419,55 @@ def _kest_cmd(root: Path, *args: str) -> list[str]:
     return [sys.executable, str(root / "kest"), *args]
 
 
+def extract_phase1_test_metrics(test_data: Mapping[str, Any]) -> dict[str, Any]:
+    """Strictly extract Phase 1 KVM test booleans and cold boot time from `test_data['tests']`.
+
+    Missing, duplicated, or non-passing tests ALWAYS evaluate to False (or None for timing),
+    and `cold_boot_ms` must be strictly positive (`> 0`).
+    """
+    raw_tests = test_data.get("tests")
+    by_name: dict[str, Mapping[str, Any]] = {}
+    duplicate_names: set[str] = set()
+    if isinstance(raw_tests, list):
+        for entry in raw_tests:
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+                name = entry["name"]
+                if name in by_name:
+                    duplicate_names.add(name)
+                else:
+                    by_name[name] = entry
+
+    def _test_passed(name: str) -> bool:
+        if name in duplicate_names:
+            return False
+        entry = by_name.get(name)
+        return isinstance(entry, Mapping) and entry.get("passed") is True
+
+    shell_boot_ms: float | None = None
+    if _test_passed("shell_boot_and_acpi_poweroff"):
+        shell_entry = by_name["shell_boot_and_acpi_poweroff"]
+        entry_metrics = shell_entry.get("metrics")
+        if isinstance(entry_metrics, Mapping) and _is_finite_number(entry_metrics.get("cold_boot_ms")):
+            ms_val = float(entry_metrics["cold_boot_ms"])
+            if ms_val > 0.0:
+                shell_boot_ms = ms_val
+
+    return {
+        "shell_boot_passed": _test_passed("shell_boot_and_acpi_poweroff"),
+        "shell_boot_ms": shell_boot_ms,
+        "sigkill_durability_passed": _test_passed("sigkill_powercut_durability"),
+        "ab_rollback_passed": _test_passed("ab_erofs_rollback"),
+        "sandbox_escape_passed": _test_passed("sandbox_escape_negative"),
+    }
+
+
 def collect_and_save_evidence(
     root: Path,
     *,
     bench_runs: int = 1,
     profile_runs: int = 1,
 ) -> dict[str, Any]:
-    """Run all Phase 0 verification tiers, atomically cache evidence, and evaluate all gates."""
+    """Run all verification tiers, atomically cache evidence, and evaluate all phase gates."""
     root = root.resolve()
     gates_cfg = load_gates_config(root)
     env = common.toolchain_env()
@@ -478,10 +520,16 @@ def collect_and_save_evidence(
         if _is_finite_number(sim_data.get("elapsed_s"))
         else sim_wall
     )
+    def _nonbool_int(mapping: Mapping[str, Any], key: str) -> int:
+        val = mapping.get(key)
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
     metrics["sim"] = {
         "passed": sim_proc.returncode == 0 and sim_data.get("ok") is True,
         "elapsed_s": sim_elapsed,
-        "passed_tests": sim_data.get("passed", 0) if isinstance(sim_data.get("passed"), int) else 0,
+        "passed_tests": _nonbool_int(sim_data, "passed"),
+        "total_power_cuts": _nonbool_int(sim_data, "total_power_cuts"),
+        "total_crashes": _nonbool_int(sim_data, "total_crashes"),
     }
 
     # 4. Tier 2 direct-boot KVM tests
@@ -492,6 +540,7 @@ def collect_and_save_evidence(
     )
     test_data = _parse_json_object(test_proc.stdout)
     snap_data = test_data.get("snapshot") if isinstance(test_data.get("snapshot"), dict) else {}
+    phase1_test_metrics = extract_phase1_test_metrics(test_data)
     metrics["test"] = {
         "passed": test_proc.returncode == 0 and test_data.get("passed") is True,
         "cold_boot_ms": (
@@ -509,6 +558,7 @@ def collect_and_save_evidence(
             if _is_finite_number(test_data.get("total_ms"))
             else None
         ),
+        **phase1_test_metrics,
     }
 
     # 5. Tier 2 visual & audio scene tests

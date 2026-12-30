@@ -34,8 +34,24 @@ def _all_passing_metrics() -> dict:
     return {
         "check": {"passed": True, "elapsed_s": 0.45},
         "self_tests": {"passed": True, "elapsed_s": 0.25},
-        "sim": {"passed": True, "elapsed_s": 0.65, "passed_tests": 24},
-        "test": {"passed": True, "cold_boot_ms": 380.0, "avg_restore_ms": 95.0, "total_ms": 1400.0},
+        "sim": {
+            "passed": True,
+            "elapsed_s": 0.65,
+            "passed_tests": 150,
+            "total_power_cuts": 21000,
+            "total_crashes": 10000,
+        },
+        "test": {
+            "passed": True,
+            "cold_boot_ms": 110.0,
+            "avg_restore_ms": 65.0,
+            "total_ms": 1500.0,
+            "shell_boot_passed": True,
+            "shell_boot_ms": 115.0,
+            "sigkill_durability_passed": True,
+            "ab_rollback_passed": True,
+            "sandbox_escape_passed": True,
+        },
         "look": {"passed": True, "scenes": 1, "total_ms": 1800.0},
         "profile": {"passed": True, "total_boot_ms": 420.0},
         "bench": {"passed": True, "kest_boot_ms": 115.0, "ubuntu_boot_ms": 2000.0, "boot_speedup_x": 17.39},
@@ -50,20 +66,36 @@ def _cp(cmd: list[str], rc: int = 0, stdout: str = "", stderr: str = "") -> subp
 class GatesConfigAndEvalTests(unittest.TestCase):
     def test_real_gates_toml_loads_and_uses_live_bench_cold_boot(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
-        self.assertEqual(cfg["phase"]["number"], 0)
+        self.assertEqual(cfg["phase"]["number"], 1)
+        self.assertEqual(cfg["phase"]["title"], "Phase 1 — Core OS & Boot")
         self.assertEqual(cfg["audit"]["interval_landings"], 10)
         self.assertEqual(cfg["audit"]["audit_commit_prefix"], "[audit]")
-        self.assertEqual(len(cfg["gates"]), 12)
+        self.assertEqual(len(cfg["gates"]), 20)
 
         by_id = {g["id"]: g for g in cfg["gates"]}
-        # I8: cold boot gate uses fresh live bench.kest_boot_ms (not cached snapshot timestamp).
-        self.assertEqual(by_id["tier2_cold_boot_under_1s"]["metric"], "bench.kest_boot_ms")
+        # I8: cold boot gate uses fresh live bench.kest_boot_ms (<500ms for Phase 1).
+        self.assertEqual(by_id["tier2_cold_boot_under_500ms"]["metric"], "bench.kest_boot_ms")
+        self.assertEqual(by_id["tier2_cold_boot_under_500ms"]["target"], 500.0)
+        self.assertEqual(by_id["tier2_shell_boot_under_500ms"]["metric"], "test.shell_boot_ms")
+        self.assertEqual(by_id["tier2_shell_boot_under_500ms"]["target"], 500.0)
+        self.assertEqual(by_id["tier1_sim_tests_min"]["target"], 100)
+        self.assertEqual(by_id["tier1_sim_power_cuts_10k"]["metric"], "sim.total_power_cuts")
+        self.assertEqual(by_id["tier1_sim_power_cuts_10k"]["target"], 10000)
+        self.assertEqual(by_id["tier1_sim_crashes_10k"]["metric"], "sim.total_crashes")
+        self.assertEqual(by_id["tier1_sim_crashes_10k"]["target"], 10000)
+        for gid in (
+            "tier2_shell_boot_pass",
+            "tier2_sigkill_durability_pass",
+            "tier2_ab_rollback_pass",
+            "tier2_sandbox_escape_pass",
+        ):
+            self.assertIn(gid, by_id)
 
         rep = gates.evaluate_gates(cfg, _all_passing_metrics())
         self.assertTrue(rep["all_green"])
-        self.assertEqual(rep["passed_count"], 12)
-        self.assertEqual(rep["total_count"], 12)
-        self.assertEqual(rep["verdict"], "Phase 0: ALL GATES GREEN")
+        self.assertEqual(rep["passed_count"], 20)
+        self.assertEqual(rep["total_count"], 20)
+        self.assertEqual(rep["verdict"], "Phase 1: ALL GATES GREEN")
 
     def test_gates_toml_rejects_invalid_operator_missing_key_and_bad_target(self) -> None:
         cases = [
@@ -151,14 +183,14 @@ class GatesConfigAndEvalTests(unittest.TestCase):
 
         # Single numeric regression -> NOT READY
         slow = _all_passing_metrics()
-        slow["bench"]["kest_boot_ms"] = 1250.0
+        slow["bench"]["kest_boot_ms"] = 650.0
         rep_slow = gates.evaluate_gates(cfg, slow)
         self.assertFalse(rep_slow["all_green"])
-        self.assertEqual(rep_slow["verdict"], "Phase 0: NOT READY")
-        self.assertEqual(rep_slow["passed_count"], 11)
+        self.assertEqual(rep_slow["verdict"], "Phase 1: NOT READY")
+        self.assertEqual(rep_slow["passed_count"], 19)
         by_id = {g["id"]: g for g in rep_slow["gates"]}
-        self.assertFalse(by_id["tier2_cold_boot_under_1s"]["passed"])
-        self.assertEqual(by_id["tier2_cold_boot_under_1s"]["status"], "FAIL")
+        self.assertFalse(by_id["tier2_cold_boot_under_500ms"]["passed"])
+        self.assertEqual(by_id["tier2_cold_boot_under_500ms"]["status"], "FAIL")
 
         # Huge integer causing float OverflowError fails cleanly without crashing
         huge = _all_passing_metrics()
@@ -166,7 +198,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         rep_huge = gates.evaluate_gates(cfg, huge)
         self.assertFalse(rep_huge["all_green"])
         by_id_h = {g["id"]: g for g in rep_huge["gates"]}
-        self.assertFalse(by_id_h["tier2_cold_boot_under_1s"]["passed"])
+        self.assertFalse(by_id_h["tier2_cold_boot_under_500ms"]["passed"])
 
         # Missing metric -> MISSING & NOT READY
         missing = _all_passing_metrics()
@@ -190,11 +222,235 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         self.assertTrue(by_id_s["ci_workflow_present"]["passed"])
         self.assertEqual(by_id_s["tier0_check_pass"]["status"], "STALE")
 
-        # Dirty working tree prevents ALL GATES GREEN even when all 12 metrics pass
+        # Dirty working tree prevents ALL GATES GREEN even when all 20 metrics pass
         rep_dirty = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=False)
         self.assertFalse(rep_dirty["all_green"])
-        self.assertEqual(rep_dirty["passed_count"], 12)
-        self.assertEqual(rep_dirty["verdict"], "Phase 0: NOT READY")
+        self.assertEqual(rep_dirty["passed_count"], 20)
+        self.assertEqual(rep_dirty["verdict"], "Phase 1: NOT READY")
+
+    def test_extract_phase1_test_metrics_strict_and_missing_test_fails_gates(self) -> None:
+        cfg = gates.load_gates_config(REPO_ROOT)
+
+        # Empty or missing tests array MUST default every Phase 1 boolean to False (never True!).
+        empty = gates.extract_phase1_test_metrics({"passed": True})
+        self.assertFalse(empty["shell_boot_passed"])
+        self.assertIsNone(empty["shell_boot_ms"])
+        self.assertFalse(empty["sigkill_durability_passed"])
+        self.assertFalse(empty["ab_rollback_passed"])
+        self.assertFalse(empty["sandbox_escape_passed"])
+
+        # Full passing tests array extracts exact booleans + cold_boot_ms.
+        full = gates.extract_phase1_test_metrics(
+            {
+                "passed": True,
+                "tests": [
+                    {
+                        "name": "shell_boot_and_acpi_poweroff",
+                        "passed": True,
+                        "metrics": {"cold_boot_ms": 112.5},
+                    },
+                    {"name": "sigkill_powercut_durability", "passed": True},
+                    {"name": "ab_erofs_rollback", "passed": True},
+                    {"name": "sandbox_escape_negative", "passed": True},
+                ],
+            }
+        )
+        self.assertTrue(full["shell_boot_passed"])
+        self.assertEqual(full["shell_boot_ms"], 112.5)
+        self.assertTrue(full["sigkill_durability_passed"])
+        self.assertTrue(full["ab_rollback_passed"])
+        self.assertTrue(full["sandbox_escape_passed"])
+
+        # Missing a single Phase 1 test or failing one -> gate fails hard!
+        partial = gates.extract_phase1_test_metrics(
+            {
+                "passed": True,
+                "tests": [
+                    {
+                        "name": "shell_boot_and_acpi_poweroff",
+                        "passed": True,
+                        "metrics": {"cold_boot_ms": 520.0},
+                    },
+                    {"name": "sigkill_powercut_durability", "passed": False},
+                    {"name": "sandbox_escape_negative", "passed": True},
+                    # ab_erofs_rollback intentionally omitted!
+                ],
+            }
+        )
+        self.assertFalse(partial["sigkill_durability_passed"])
+        self.assertFalse(partial["ab_rollback_passed"])
+        self.assertEqual(partial["shell_boot_ms"], 520.0)
+
+        m = _all_passing_metrics()
+        m["sim"]["passed_tests"] = 99
+        m["sim"]["total_power_cuts"] = 9999
+        m["sim"]["total_crashes"] = 9999
+        m["test"].update(partial)
+        rep = gates.evaluate_gates(cfg, m)
+        self.assertFalse(rep["all_green"])
+        by_id = {g["id"]: g for g in rep["gates"]}
+        self.assertFalse(by_id["tier1_sim_tests_min"]["passed"])
+        self.assertFalse(by_id["tier1_sim_power_cuts_10k"]["passed"])
+        self.assertFalse(by_id["tier1_sim_crashes_10k"]["passed"])
+        self.assertFalse(by_id["tier2_shell_boot_under_500ms"]["passed"])
+        self.assertFalse(by_id["tier2_sigkill_durability_pass"]["passed"])
+        self.assertFalse(by_id["tier2_ab_rollback_pass"]["passed"])
+        self.assertTrue(by_id["tier2_sandbox_escape_pass"]["passed"])
+
+        # M4: duplicate test names MUST be rejected (marked False) and cold_boot_ms <= 0 rejected (None)!
+        dup = gates.extract_phase1_test_metrics(
+            {
+                "passed": True,
+                "tests": [
+                    {"name": "sigkill_powercut_durability", "passed": False},
+                    {"name": "sigkill_powercut_durability", "passed": True},
+                    {"name": "ab_erofs_rollback", "passed": True},
+                    {"name": "ab_erofs_rollback", "passed": True},
+                    {
+                        "name": "shell_boot_and_acpi_poweroff",
+                        "passed": True,
+                        "metrics": {"cold_boot_ms": 0.0},
+                    },
+                    {"name": "sandbox_escape_negative", "passed": True},
+                ],
+            }
+        )
+        self.assertFalse(dup["sigkill_durability_passed"])
+        self.assertFalse(dup["ab_rollback_passed"])
+        self.assertTrue(dup["shell_boot_passed"])
+        self.assertIsNone(dup["shell_boot_ms"])
+        self.assertTrue(dup["sandbox_escape_passed"])
+
+        neg_boot = gates.extract_phase1_test_metrics(
+            {
+                "passed": True,
+                "tests": [
+                    {
+                        "name": "shell_boot_and_acpi_poweroff",
+                        "passed": True,
+                        "metrics": {"cold_boot_ms": -12.5},
+                    },
+                ],
+            }
+        )
+        self.assertIsNone(neg_boot["shell_boot_ms"])
+
+    def test_collect_and_save_evidence_wires_all_phase1_metrics_and_20_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Copy real gates.toml and create non-empty verify.yml so live CI check passes.
+            (root / "tools" / "kest").mkdir(parents=True, exist_ok=True)
+            (root / "tools" / "kest" / "gates.toml").write_text(
+                (REPO_ROOT / "tools" / "kest" / "gates.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            _write_text(root / ".github" / "workflows" / "verify.yml", "name: Verify\n")
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:2] == ["git", "rev-parse"]:
+                    return _cp(cmd, 0, VERIFIED_SHA + "\n")
+                if cmd[:2] == ["git", "status"]:
+                    return _cp(cmd, 0, "")
+                if "-m" in cmd and "unittest" in cmd:
+                    return _cp(cmd, 0, "OK\n")
+                if len(cmd) >= 3 and cmd[2] == "sim":
+                    return _cp(
+                        cmd,
+                        0,
+                        json.dumps(
+                            {
+                                "ok": True,
+                                "elapsed_s": 0.9,
+                                "passed": 152,
+                                "total_power_cuts": 21005,
+                                "total_crashes": 10000,
+                            }
+                        ),
+                    )
+                if len(cmd) >= 3 and cmd[2] == "test":
+                    return _cp(
+                        cmd,
+                        0,
+                        json.dumps(
+                            {
+                                "passed": True,
+                                "avg_restore_ms": 58.0,
+                                "total_ms": 2200.0,
+                                "snapshot": {"cold_boot_ms": 115.0},
+                                "tests": [
+                                    {
+                                        "name": "shell_boot_and_acpi_poweroff",
+                                        "passed": True,
+                                        "metrics": {"cold_boot_ms": 128.4},
+                                    },
+                                    {"name": "sigkill_powercut_durability", "passed": True},
+                                    {"name": "ab_erofs_rollback", "passed": True},
+                                    {"name": "sandbox_escape_negative", "passed": True},
+                                ],
+                            }
+                        ),
+                    )
+                if len(cmd) >= 3 and cmd[2] == "look":
+                    return _cp(cmd, 0, json.dumps({"passed": True, "scenes": [{"name": "a"}], "total_ms": 1500.0}))
+                if len(cmd) >= 3 and cmd[2] == "profile":
+                    return _cp(cmd, 0, json.dumps({"passed": True, "total_boot_ms": {"median": 310.0}}))
+                if len(cmd) >= 3 and cmd[2] == "bench":
+                    return _cp(
+                        cmd,
+                        0,
+                        json.dumps(
+                            {
+                                "passed": True,
+                                "kest": {"cold_boot_ms": {"median": 118.0}},
+                                "ubuntu": {"cold_boot_ms": {"median": 2100.0}},
+                                "ratios": {"boot_speedup_x": 17.8},
+                            }
+                        ),
+                    )
+                return _cp(cmd, 0, "")
+
+            passing_checks = [gates.checks.CheckResult("cargo", True, "ok", [], 50.0)]
+            with (
+                mock.patch.object(gates.checks, "run_all_checks", return_value=passing_checks),
+                mock.patch.object(common, "run", side_effect=fake_run),
+            ):
+                report = gates.collect_and_save_evidence(root)
+
+            self.assertTrue(report["all_green"])
+            self.assertEqual(report["passed_count"], 20)
+            self.assertEqual(report["total_count"], 20)
+            self.assertEqual(report["metrics"]["sim"]["total_power_cuts"], 21005)
+            self.assertEqual(report["metrics"]["sim"]["total_crashes"], 10000)
+            self.assertTrue(report["metrics"]["test"]["shell_boot_passed"])
+            self.assertEqual(report["metrics"]["test"]["shell_boot_ms"], 128.4)
+            self.assertTrue(report["metrics"]["test"]["sigkill_durability_passed"])
+            self.assertTrue(report["metrics"]["test"]["ab_rollback_passed"])
+            self.assertTrue(report["metrics"]["test"]["sandbox_escape_passed"])
+            self.assertTrue(gates.evidence_path(root).is_file())
+
+    def test_detect_phase_prefers_gates_toml_over_roadmap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_text(root / "ROADMAP.md", "## Phase 0 — Build & Verification\n")
+            _write_text(
+                root / "tools" / "kest" / "gates.toml",
+                """\
+                [phase]
+                number = 1
+                title = "Phase 1 — Core OS & Boot"
+                [audit]
+                interval_landings = 10
+                audit_commit_prefix = "[audit]"
+                [[gates]]
+                id = "g1"
+                description = "g"
+                tier = "tier0"
+                metric = "check.passed"
+                op = "eq"
+                target = true
+                """,
+            )
+            self.assertEqual(status.detect_phase_from_roadmap(root), "Phase 1 — Core OS & Boot")
 
     def test_load_valid_evidence_schema_utf8_head_and_untracked_all(self) -> None:
         head_a = "a" * 40
@@ -837,6 +1093,14 @@ class CiWorkflowSanityTests(unittest.TestCase):
         self.assertIn('toolchain: "1.100.1"', text)
         self.assertNotIn("dtolnay/rust-toolchain@stable", text)
         self.assertIn("libarchive-tools", text)
+        # Both tier0-tier1 and tier2-kvm jobs must install e2fsprogs and erofs-utils (M2: zero silent skips).
+        tier2_pos = text.index("tier2-kvm:")
+        tier01_section = text[:tier2_pos]
+        tier2_section = text[tier2_pos:]
+        self.assertIn("e2fsprogs", tier01_section)
+        self.assertIn("erofs-utils", tier01_section)
+        self.assertIn("e2fsprogs", tier2_section)
+        self.assertIn("erofs-utils", tier2_section)
         self.assertIn("timeout-minutes: 45", text)
         self.assertIn("actions/cache/restore@v6", text)
         self.assertIn("actions/cache/save@v6", text)

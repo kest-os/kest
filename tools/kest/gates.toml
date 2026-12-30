@@ -1,9 +1,9 @@
-# Executable Phase 0 completion gates & periodic audit cadence.
+# Executable Phase 1 completion gates & periodic audit cadence.
 # Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
 
 [phase]
-number = 0
-title = "Phase 0 — Build & Verification"
+number = 1
+title = "Phase 1 — Core OS & Boot"
 
 [audit]
 interval_landings = 10
@@ -50,6 +50,30 @@ op = "lt"
 target = 5.0
 
 [[gates]]
+id = "tier1_sim_tests_min"
+description = "Tier 1 deterministic host simulation executes at least 100 tests"
+tier = "tier1"
+metric = "sim.passed_tests"
+op = "gte"
+target = 100
+
+[[gates]]
+id = "tier1_sim_power_cuts_10k"
+description = "Tier 1 deterministic simulation executes at least 10,000 simulated power cuts"
+tier = "tier1"
+metric = "sim.total_power_cuts"
+op = "gte"
+target = 10000
+
+[[gates]]
+id = "tier1_sim_crashes_10k"
+description = "Tier 1 deterministic simulation executes at least 10,000 simulated service crashes"
+tier = "tier1"
+metric = "sim.total_crashes"
+op = "gte"
+target = 10000
+
+[[gates]]
 id = "tier2_kvm_pass"
 description = "Tier 2 direct-boot KVM integration test suite passes"
 tier = "tier2"
@@ -58,12 +82,20 @@ op = "eq"
 target = true
 
 [[gates]]
-id = "tier2_cold_boot_under_1s"
-description = "Fresh live direct-boot KVM cold boot completes in under 1000 ms"
+id = "tier2_cold_boot_under_500ms"
+description = "Fresh live direct-boot KVM cold boot completes in under 500 ms"
 tier = "tier2"
 metric = "bench.kest_boot_ms"
 op = "lt"
-target = 1000.0
+target = 500.0
+
+[[gates]]
+id = "tier2_shell_boot_under_500ms"
+description = "Fresh live KVM cold boot to interactive PID 1 shell completes in under 500 ms"
+tier = "tier2"
+metric = "test.shell_boot_ms"
+op = "lt"
+target = 500.0
 
 [[gates]]
 id = "tier2_snapshot_restore_fast"
@@ -72,6 +104,38 @@ tier = "tier2"
 metric = "test.avg_restore_ms"
 op = "lt"
 target = 250.0
+
+[[gates]]
+id = "tier2_shell_boot_pass"
+description = "Tier 2 live KVM interactive shell boot and ACPI poweroff test passes"
+tier = "tier2"
+metric = "test.shell_boot_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier2_sigkill_durability_pass"
+description = "Tier 2 live KVM SIGKILL hard power-cut durability test passes"
+tier = "tier2"
+metric = "test.sigkill_durability_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier2_ab_rollback_pass"
+description = "Tier 2 live KVM EROFS A/B trial failure and automatic rollback test passes"
+tier = "tier2"
+metric = "test.ab_rollback_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "tier2_sandbox_escape_pass"
+description = "Tier 2 live KVM capability sandbox escape negative tests pass"
+tier = "tier2"
+metric = "test.sandbox_escape_passed"
+op = "eq"
+target = true
 
 [[gates]]
 id = "tier2_look_pass"
