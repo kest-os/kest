@@ -8,12 +8,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use kest_compositor::KeyMods;
+use kest_compositor::{KeyMods, PointerButton};
 use kest_desktop::{
-    DESKTOP_READY_PREFIX, DesktopMounts, DesktopSession, EvdevEvent, EvdevReader,
-    INIT_READY_BANNER, KEY_POWER, MAX_LINE_BYTES, ReadFrame, backend_kind_str, clean_shutdown,
-    handle_serial_command, handle_serial_command_interactive, read_bounded_line, setup_mounts,
-    theme_label,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, DESKTOP_READY_PREFIX, DesktopMounts, DesktopSession,
+    EvdevInput, EvdevReader, INIT_READY_BANNER, KEY_POWER, MAX_LINE_BYTES, ReadFrame,
+    backend_kind_str, clean_shutdown, handle_serial_command, handle_serial_command_interactive,
+    read_bounded_line, setup_mounts, theme_label,
 };
 use kest_gfx::Renderer;
 use kest_pal::{Clock, LinuxPal};
@@ -159,28 +159,52 @@ fn run_interactive_loop(
     loop {
         let mut dirty = false;
 
-        while let Some(EvdevEvent { code, value }) = input.try_recv() {
-            let pressed = value != 0;
-            let is_repeat = value == 2;
-            if mods.update(code, pressed) {
-                continue;
-            }
-            if !pressed {
-                continue;
-            }
-            if code == KEY_POWER && !is_repeat {
-                emit_line("POWEROFF_BEGIN");
-                if let Err(err) = clean_shutdown(pal, session, mounts) {
-                    emit_line(&format!("KEST_INIT_ERROR poweroff: {err}"));
+        while let Some(ev) = input.try_recv_input() {
+            match ev {
+                EvdevInput::RelMotion { dx, dy } => {
+                    if let Err(err) = session.handle_pointer_motion(dx, dy, pal) {
+                        emit_line(&format!("ERR pointer: {err}"));
+                    }
+                    dirty = true;
                 }
-                return;
+                EvdevInput::Button { code, pressed } => {
+                    let btn = match code {
+                        BTN_LEFT => PointerButton::Left,
+                        BTN_RIGHT => PointerButton::Right,
+                        BTN_MIDDLE => PointerButton::Middle,
+                        _ => continue,
+                    };
+                    match session.handle_pointer_button(btn, pressed, pal) {
+                        Ok(Some(marker)) => emit_line(&marker),
+                        Ok(None) => {}
+                        Err(err) => emit_line(&format!("ERR button: {err}")),
+                    }
+                    dirty = true;
+                }
+                EvdevInput::Key { code, value } => {
+                    let pressed = value != 0;
+                    let is_repeat = value == 2;
+                    if mods.update(code, pressed) {
+                        continue;
+                    }
+                    if !pressed {
+                        continue;
+                    }
+                    if code == KEY_POWER && !is_repeat {
+                        emit_line("POWEROFF_BEGIN");
+                        if let Err(err) = clean_shutdown(pal, session, mounts) {
+                            emit_line(&format!("KEST_INIT_ERROR poweroff: {err}"));
+                        }
+                        return;
+                    }
+                    match session.handle_evdev_key_event(code, mods.mods(), is_repeat, pal) {
+                        Ok(Some(marker)) => emit_line(&marker),
+                        Ok(None) => {}
+                        Err(err) => emit_line(&format!("ERR key: {err}")),
+                    }
+                    dirty = true;
+                }
             }
-            match session.handle_evdev_key_event(code, mods.mods(), is_repeat, pal) {
-                Ok(Some(marker)) => emit_line(&marker),
-                Ok(None) => {}
-                Err(err) => emit_line(&format!("ERR key: {err}")),
-            }
-            dirty = true;
         }
 
         while let Ok(line) = serial_rx.try_recv() {

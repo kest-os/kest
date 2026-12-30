@@ -4,23 +4,27 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kest_apps::AppManager;
 use kest_cap::{AppId, CapBroker, ProfileSpec, app_data_profile};
+use kest_cli::{CliContext, run_argv};
 use kest_compositor::{
     Compositor, CompositorAction, CompositorConfig, KeyEvent, KeyMods, OutputId, OutputState,
-    ThemeMode, WindowId, WindowMode, WorkspaceId, content_rect_for_window,
+    PointerButton, PointerEvent, ThemeMode, WindowId, WindowMode, WorkspaceId,
+    content_rect_for_window,
 };
 use kest_gfx::{
-    Color, DrawCmd, DrawList, Framebuffer, PixelFormat, Rect, Renderer, TextureId, TextureStore,
-    render_full,
+    Color, DrawCmd, DrawList, Framebuffer, GpuProbeReport, PixelFormat, Rect, Renderer, TextureId,
+    TextureStore, probe_gpu_capabilities, render_full,
 };
-use kest_pal::{Clock, Storage};
+use kest_pal::{Clock, Process, Storage};
 use kest_proto::{Error, Result};
 use kest_shell::{
     DesktopShell, QuickSettingControl, ShellAction, SystemStatus, ThemePalette, Urgency,
     keycode_to_char, keycodes,
 };
-use kest_state::StateStore;
-use kest_term::{KeyMods as TermKeyMods, TermKey, TermTheme, Terminal, encode_key};
+use kest_state::{OwnedStateValue, StateStore};
+use kest_store::DataStore;
+use kest_term::{KeyMods as TermKeyMods, PtyBackend, TermKey, TermTheme, Terminal, encode_key};
 use kest_wayland::WaylandServer;
 
 /// Default Kest OS Phase 2 desktop terminal welcome banner.
@@ -163,6 +167,10 @@ pub struct DesktopSession {
     compositor: Compositor,
     shell: DesktopShell,
     terminals: BTreeMap<WindowId, Terminal>,
+    line_buffers: BTreeMap<WindowId, String>,
+    apps: Option<AppManager>,
+    cursor_x: i32,
+    cursor_y: i32,
     frame_count: u64,
     restarts: u64,
     width: u32,
@@ -219,6 +227,10 @@ impl DesktopSession {
             let _ = broker.register_profile(pal, profile);
         }
 
+        let apps = DataStore::open_default(pal)
+            .ok()
+            .and_then(|ds| AppManager::open(pal, ds).ok());
+
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let mut session = Self {
             session_id,
@@ -228,6 +240,10 @@ impl DesktopSession {
             compositor,
             shell,
             terminals: BTreeMap::new(),
+            line_buffers: BTreeMap::new(),
+            apps,
+            cursor_x: (width / 2) as i32,
+            cursor_y: (height / 2) as i32,
             frame_count: 0,
             restarts: 0,
             width,
@@ -420,20 +436,227 @@ impl DesktopSession {
     fn prune_closed_terminals(&mut self) {
         let comp = &self.compositor;
         self.terminals.retain(|wid, _| comp.window(*wid).is_some());
+        self.line_buffers
+            .retain(|wid, _| comp.window(*wid).is_some());
     }
 
     fn current_status(&self) -> SystemStatus {
         if self.deterministic_mode || self.active_scene.is_some() {
             deterministic_status()
         } else {
+            let network_label = match self.store.get("net.default_iface") {
+                Some(OwnedStateValue::Text(s)) if !s.is_empty() => s.clone(),
+                _ => match self.store.get("net.status") {
+                    Some(OwnedStateValue::Text(s)) if !s.is_empty() => s.clone(),
+                    _ => String::from("offline"),
+                },
+            };
+            let muted = matches!(
+                self.store.get("audio.muted"),
+                Some(OwnedStateValue::Bool(true))
+            );
+            let volume_pct = if muted {
+                0
+            } else {
+                match self.store.get("audio.volume") {
+                    Some(OwnedStateValue::Int(v)) => (*v).clamp(0, 100) as u8,
+                    _ => 75,
+                }
+            };
             SystemStatus {
                 clock_label: None,
                 battery_pct: None,
                 battery_charging: false,
-                network_label: String::from("local"),
-                volume_pct: 0,
+                network_label,
+                volume_pct,
             }
         }
+    }
+
+    /// Return the current logical pointer cursor position `(x, y)`.
+    pub const fn cursor_pos(&self) -> (i32, i32) {
+        (self.cursor_x, self.cursor_y)
+    }
+
+    /// Probe runtime GPU/DRM/GBM/Vulkan capabilities for diagnostics.
+    pub fn gpu_probe_summary(&self) -> GpuProbeReport {
+        probe_gpu_capabilities()
+    }
+
+    /// Route relative pointer motion `(dx, dy)` through shell and compositor.
+    pub fn handle_pointer_motion<P: Storage + Clock>(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        pal: &mut P,
+    ) -> Result<Option<String>> {
+        let max_x = self.width.saturating_sub(1) as i32;
+        let max_y = self.height.saturating_sub(1) as i32;
+        self.cursor_x = self.cursor_x.saturating_add(dx).clamp(0, max_x);
+        self.cursor_y = self.cursor_y.saturating_add(dy).clamp(0, max_y);
+        let ev = PointerEvent::Motion {
+            x: self.cursor_x,
+            y: self.cursor_y,
+            timestamp_ns: pal.now_monotonic_ns(),
+        };
+        let action = self.shell.handle_pointer(ev, &mut self.compositor, pal);
+        if matches!(action, ShellAction::PassThrough) {
+            let _ = self.compositor.handle_pointer(ev, pal);
+            return Ok(None);
+        }
+        self.apply_shell_action(action, pal)
+    }
+
+    /// Route a pointer button press/release at the current cursor position.
+    pub fn handle_pointer_button<P: Storage + Clock>(
+        &mut self,
+        button: PointerButton,
+        pressed: bool,
+        pal: &mut P,
+    ) -> Result<Option<String>> {
+        let ev = PointerEvent::Button {
+            x: self.cursor_x,
+            y: self.cursor_y,
+            button,
+            pressed,
+            mods: KeyMods::NONE,
+            timestamp_ns: pal.now_monotonic_ns(),
+        };
+        let action = self.shell.handle_pointer(ev, &mut self.compositor, pal);
+        if matches!(action, ShellAction::PassThrough) {
+            let _ = self.compositor.handle_pointer(ev, pal);
+            return Ok(None);
+        }
+        self.apply_shell_action(action, pal)
+    }
+
+    fn apply_shell_action<P: Storage + Clock>(
+        &mut self,
+        action: ShellAction,
+        pal: &mut P,
+    ) -> Result<Option<String>> {
+        match action {
+            ShellAction::ToggleTheme => {
+                let target = self.shell.theme_mode();
+                let _ = self.set_theme_live(target, pal)?;
+                Ok(Some(self.theme_switched_marker(target)))
+            }
+            ShellAction::LaunchApp(entry) => {
+                self.next_term_seq = self.next_term_seq.saturating_add(1);
+                let title = if entry.id == "kest.terminal" {
+                    format!("Kest Terminal #{}", self.next_term_seq)
+                } else {
+                    entry.name.clone()
+                };
+                let banner = format!("{}\r\nkest@kest:~$ ", entry.description);
+                self.open_terminal_window(title, entry.id, &banner, pal)?;
+                Ok(None)
+            }
+            ShellAction::SwitchWorkspace(ws) => {
+                if let Ok(ws_id) = WorkspaceId::new(ws) {
+                    let _ = self.compositor.switch_workspace(ws_id, pal);
+                    self.settle_animations(pal);
+                }
+                Ok(None)
+            }
+            ShellAction::CycleLayout => {
+                let _ = self.compositor.cycle_layout(pal);
+                self.settle_animations(pal);
+                Ok(None)
+            }
+            ShellAction::ApplyQuickSetting(ctrl) => {
+                let _ = self.shell.apply_quick_setting(
+                    ctrl,
+                    &mut self.store,
+                    &mut self.compositor,
+                    pal,
+                )?;
+                self.settle_animations(pal);
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Drain pending output from a [`PtyBackend`] into terminal window `wid`.
+    pub fn pump_pty_output<B: PtyBackend>(&mut self, wid: WindowId, pty: &mut B) -> Result<usize> {
+        let term = self.terminals.get_mut(&wid).ok_or(Error::NotFound)?;
+        let mut buf = [0u8; 1024];
+        let mut total = 0usize;
+        for _ in 0..8 {
+            match pty.read(&mut buf) {
+                Ok(0) | Err(Error::WouldBlock) => break,
+                Ok(n) => {
+                    term.feed(&buf[..n]);
+                    total = total.saturating_add(n);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(total)
+    }
+
+    /// Execute an interactive command line inside the focused terminal via `kest-cli`,
+    /// printing output directly to the VT100 grid and applying live `StateStore` changes.
+    pub fn exec_terminal_line<P: Storage + Clock + Process>(
+        &mut self,
+        line: &str,
+        pal: &mut P,
+    ) -> Result<()> {
+        let trimmed = line.trim();
+        let output = if trimmed.is_empty() {
+            String::new()
+        } else if trimmed == "clear" {
+            String::from("\x1b[2J\x1b[H")
+        } else if trimmed == "gpu" {
+            let r = self.gpu_probe_summary();
+            format!(
+                "gbm_gles={} vulkan={}\r\n",
+                r.gbm_gles.is_some(),
+                r.vulkan.is_some()
+            )
+        } else {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            let argv = if parts.first() == Some(&"kest") {
+                &parts[1..]
+            } else {
+                &parts[..]
+            };
+            if self.apps.is_none() {
+                self.apps = DataStore::open_default(pal)
+                    .ok()
+                    .and_then(|ds| AppManager::open(pal, ds).ok());
+            }
+            if let Some(apps) = self.apps.as_mut() {
+                let mut ctx = CliContext {
+                    pal,
+                    store: &mut self.store,
+                    apps,
+                    broker: &mut self.broker,
+                    ab: None,
+                };
+                let res = run_argv(&mut ctx, argv);
+                let mut text = res.stdout;
+                if !res.stderr.is_empty() {
+                    text.push_str(&res.stderr);
+                }
+                text.replace('\n', "\r\n")
+            } else {
+                String::from("error: /data store unavailable\r\n")
+            }
+        };
+
+        // Immediately sync any live StateStore changes (theme, layout, audio, etc.) with 0 restarts.
+        self.compositor.apply_state_store(&self.store, pal);
+        self.shell.apply_state_store(&self.store);
+
+        if let Some(term) = self.focused_terminal_mut() {
+            if !output.is_empty() {
+                term.feed(output.as_bytes());
+            }
+            term.feed(b"kest@kest:~$ ");
+        }
+        Ok(())
     }
 
     /// Rasterize every live embedded terminal into an `XRGB8888` [`Framebuffer`] sized to its

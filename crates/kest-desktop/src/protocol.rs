@@ -26,6 +26,15 @@ pub const INPUT_EVENT_BYTES: usize = 24;
 
 /// Linux evdev key event type (`EV_KEY`).
 pub const EV_KEY: u16 = 1;
+/// Linux evdev relative pointer motion event type (`EV_REL`).
+pub const EV_REL: u16 = 2;
+/// Relative pointer axis codes (`REL_X`, `REL_Y`).
+pub const REL_X: u16 = 0;
+pub const REL_Y: u16 = 1;
+/// Mouse button codes (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
+pub const BTN_LEFT: u16 = 272;
+pub const BTN_RIGHT: u16 = 273;
+pub const BTN_MIDDLE: u16 = 274;
 
 /// Linux evdev `KEY_POWER` code for ACPI/virtio power button shutdown.
 pub const KEY_POWER: u16 = 116;
@@ -132,6 +141,14 @@ pub struct EvdevEvent {
     pub value: i32,
 }
 
+/// Unified evdev input event covering keyboard keys, relative pointer motion, and mouse buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvdevInput {
+    Key { code: u16, value: i32 },
+    RelMotion { dx: i32, dy: i32 },
+    Button { code: u16, pressed: bool },
+}
+
 /// Parse a raw 24-byte x86_64 Linux `struct input_event` into `(ev_type, code, value)`.
 pub fn parse_input_event(raw: &[u8; INPUT_EVENT_BYTES]) -> (u16, u16, i32) {
     let ev_type = u16::from_le_bytes([raw[16], raw[17]]);
@@ -140,10 +157,10 @@ pub fn parse_input_event(raw: &[u8; INPUT_EVENT_BYTES]) -> (u16, u16, i32) {
     (ev_type, code, value)
 }
 
-/// Non-unsafe `/dev/input/event0..8` background keyboard reader.
+/// Non-unsafe `/dev/input/event0..8` background keyboard & pointer reader.
 #[derive(Default)]
 pub struct EvdevReader {
-    rx: Option<mpsc::Receiver<EvdevEvent>>,
+    rx: Option<mpsc::Receiver<EvdevInput>>,
     device_count: usize,
 }
 
@@ -163,14 +180,28 @@ impl EvdevReader {
             ));
         }
         let count = files.len();
-        let (tx, rx) = mpsc::channel::<EvdevEvent>();
+        let (tx, rx) = mpsc::channel::<EvdevInput>();
         for mut file in files {
             let tx_c = tx.clone();
             thread::spawn(move || {
                 let mut raw = [0u8; INPUT_EVENT_BYTES];
                 while file.read_exact(&mut raw).is_ok() {
                     let (ev_type, code, value) = parse_input_event(&raw);
-                    if ev_type == EV_KEY && tx_c.send(EvdevEvent { code, value }).is_err() {
+                    let parsed = match ev_type {
+                        EV_KEY if matches!(code, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) => {
+                            Some(EvdevInput::Button {
+                                code,
+                                pressed: value != 0,
+                            })
+                        }
+                        EV_KEY => Some(EvdevInput::Key { code, value }),
+                        EV_REL if code == REL_X => Some(EvdevInput::RelMotion { dx: value, dy: 0 }),
+                        EV_REL if code == REL_Y => Some(EvdevInput::RelMotion { dx: 0, dy: value }),
+                        _ => None,
+                    };
+                    if let Some(ev) = parsed
+                        && tx_c.send(ev).is_err()
+                    {
                         break;
                     }
                 }
@@ -192,14 +223,25 @@ impl EvdevReader {
             let ev = rx
                 .recv()
                 .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "evdev closed"))?;
-            if ev.value == 1 {
-                return Ok(ev.code);
+            if let EvdevInput::Key { code, value: 1 } = ev {
+                return Ok(code);
             }
         }
     }
 
-    /// Drain any pending evdev key events without blocking.
+    /// Drain any pending evdev keyboard event without blocking.
     pub fn try_recv(&self) -> Option<EvdevEvent> {
+        let rx = self.rx.as_ref()?;
+        loop {
+            match rx.try_recv().ok()? {
+                EvdevInput::Key { code, value } => return Some(EvdevEvent { code, value }),
+                EvdevInput::RelMotion { .. } | EvdevInput::Button { .. } => continue,
+            }
+        }
+    }
+
+    /// Drain any pending unified keyboard or pointer evdev input without blocking.
+    pub fn try_recv_input(&self) -> Option<EvdevInput> {
         self.rx.as_ref()?.try_recv().ok()
     }
 }

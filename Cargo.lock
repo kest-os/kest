@@ -57,13 +57,16 @@ dependencies = [
 name = "kest-desktop"
 version = "0.1.0"
 dependencies = [
+ "kest-apps",
  "kest-cap",
+ "kest-cli",
  "kest-compositor",
  "kest-gfx",
  "kest-pal",
  "kest-proto",
  "kest-shell",
  "kest-state",
+ "kest-store",
  "kest-term",
  "kest-wayland",
 ]
