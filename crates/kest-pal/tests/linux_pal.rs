@@ -10,10 +10,11 @@ use std::process::Command;
 use std::time::Instant;
 
 use kest_pal::{
-    AsyncIO, ExitStatus, IoInterest, IoSource, IoToken, Ipc, LinuxPal, MountFlags, Pal, Pid, Power,
-    PowerAction, Process, ProcessSpec, Sandbox, SandboxPolicy, Signal, SimPal, Storage,
+    AsyncIO, ExitStatus, IoInterest, IoSource, IoToken, Ipc, LinuxPal, MountFlags, NamespaceIds,
+    OwnedCapabilityGrant, Pal, Pid, Power, PowerAction, Process, ProcessSpec, Sandbox,
+    SandboxPolicy, Signal, SimPal, Storage,
 };
-use kest_proto::Error;
+use kest_proto::{CapabilityKind, Error};
 
 fn unique_tmp_dir(tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -486,4 +487,113 @@ fn shared_spawn_ipc_channel_stays_open_until_child_exits() {
     let mut linux = LinuxPal::new(tmp.clone());
     run_spawn_ipc_lifecycle(&mut linux, "/bin/sleep", &["30"]);
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn shared_current_namespaces_and_sim_spawn_uid_gid_hardening() {
+    // I1: LinuxPal::current_namespaces() returns stable, non-zero kernel namespace inodes.
+    let tmp = unique_tmp_dir("ns-conf");
+    let linux = LinuxPal::new(tmp.clone());
+    let lns1 = linux.current_namespaces().unwrap();
+    let lns2 = linux.current_namespaces().unwrap();
+    assert!(lns1.net != 0 && lns1.uts != 0 && lns1.ipc != 0);
+    assert_eq!(lns1, lns2);
+    let _ = fs::remove_dir_all(&tmp);
+
+    // I1: SimPal::current_namespaces() deterministically tracks (1,1,1) -> sandbox -> power_cut.
+    let mut sim = SimPal::new(42);
+    assert_eq!(
+        sim.current_namespaces().unwrap(),
+        NamespaceIds {
+            net: 1,
+            uts: 1,
+            ipc: 1
+        }
+    );
+    sim.apply_sandbox(&SandboxPolicy::new()).unwrap();
+    assert_eq!(
+        sim.current_namespaces().unwrap(),
+        NamespaceIds {
+            net: 2,
+            uts: 2,
+            ipc: 2
+        }
+    );
+    // Monotonic re-apply keeps namespaces unchanged (matching LinuxPal seccomp behavior).
+    sim.apply_sandbox(&SandboxPolicy::new()).unwrap();
+    assert_eq!(
+        sim.current_namespaces().unwrap(),
+        NamespaceIds {
+            net: 2,
+            uts: 2,
+            ipc: 2
+        }
+    );
+    sim.power_cut();
+    assert_eq!(
+        sim.current_namespaces().unwrap(),
+        NamespaceIds {
+            net: 1,
+            uts: 1,
+            ipc: 1
+        }
+    );
+    let net_policy = SandboxPolicy::new()
+        .with_grant(OwnedCapabilityGrant::new(CapabilityKind::NetClient, "*", false).unwrap());
+    sim.apply_sandbox(&net_policy).unwrap();
+    assert_eq!(
+        sim.current_namespaces().unwrap(),
+        NamespaceIds {
+            net: 1,
+            uts: 2,
+            ipc: 2
+        }
+    );
+
+    // C3: SimPal::spawn rejects uid==Some(0)/gid==Some(0) under sandbox & digests uid/gid.
+    let mut s1 = SimPal::new(7);
+    let sb = SandboxPolicy::new();
+    assert_eq!(
+        s1.spawn(
+            &ProcessSpec::new("/bin/app")
+                .with_sandbox(sb.clone())
+                .with_ids(0, 1000)
+        ),
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        s1.spawn(
+            &ProcessSpec::new("/bin/app")
+                .with_sandbox(sb.clone())
+                .with_ids(1000, 0)
+        ),
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        s1.spawn(
+            &ProcessSpec::new("/bin/app")
+                .with_sandbox(sb.clone())
+                .with_ids(u32::MAX, 1000)
+        ),
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(
+        s1.spawn(&ProcessSpec::new("/bin/app").with_ids(1000, u32::MAX)),
+        Err(Error::InvalidInput)
+    );
+    let mut s_a = SimPal::new(7);
+    s_a.spawn(
+        &ProcessSpec::new("/bin/app")
+            .with_sandbox(sb.clone())
+            .with_ids(1000, 1000),
+    )
+    .unwrap();
+    let mut s_b = SimPal::new(7);
+    s_b.spawn(
+        &ProcessSpec::new("/bin/app")
+            .with_sandbox(sb)
+            .with_ids(1001, 1000),
+    )
+    .unwrap();
+    assert_ne!(s_a.trace_digest(), s_b.trace_digest());
 }

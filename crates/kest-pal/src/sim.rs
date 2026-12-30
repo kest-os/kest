@@ -15,8 +15,8 @@ static NEXT_SIM_INSTANCE: AtomicU64 = AtomicU64::new(1);
 use crate::traits::{AsyncIO, Clock, Display, Input, Ipc, Net, Power, Process, Sandbox, Storage};
 use crate::types::{
     BatteryState, BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent,
-    IoEvent, IoInterest, IoSource, IoToken, MountEntry, MountFlags, NetInterface, Pid, PowerAction,
-    ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name, normalize_dir_path,
+    IoEvent, IoInterest, IoSource, IoToken, MountEntry, MountFlags, NamespaceIds, NetInterface,
+    Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name, normalize_dir_path,
     normalize_storage_path,
 };
 
@@ -93,12 +93,6 @@ pub struct TraceEntry {
 }
 
 #[derive(Clone, Debug)]
-struct DirtyWrite {
-    data: Vec<u8>,
-    in_place_over_durable: bool,
-}
-
-#[derive(Clone, Debug)]
 struct SimProcess {
     program: String,
     exit_status: Option<ExitStatus>,
@@ -113,12 +107,6 @@ struct SimChannelEndpoint {
     handed_to_child: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct IoRegistration {
-    source: IoSource,
-    interest: IoInterest,
-}
-
 fn path_under_prefix(path: &str, prefix: &str) -> bool {
     prefix == "/"
         || path == prefix
@@ -127,14 +115,12 @@ fn path_under_prefix(path: &str, prefix: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-#[derive(Clone, Debug, Default)]
-struct ScheduledFaults {
-    power_cut: u32,
-    io_write: u32,
-    fsync: u32,
-    proc_crash: u32,
-    ipc_drop: u32,
-}
+// Scheduled fault slot indices: 0=power_cut, 1=io_write, 2=fsync, 3=proc_crash, 4=ipc_drop.
+const F_POWER: usize = 0;
+const F_IO: usize = 1;
+const F_FSYNC: usize = 2;
+const F_CRASH: usize = 3;
+const F_IPC: usize = 4;
 
 /// Deterministic, fault-injecting in-process simulator implementing all 10 PAL traits.
 pub struct SimPal {
@@ -142,19 +128,20 @@ pub struct SimPal {
     seed: u64,
     rng: SimRng,
     fault_config: FaultConfig,
-    sched: ScheduledFaults,
+    sched: [u32; 5],
     fault_count: u64,
     boot_generation: u64,
     monotonic_ns: u64,
     wall_ns: u64,
     sandbox: Option<SandboxPolicy>,
+    namespaces: NamespaceIds,
     durable_files: BTreeMap<String, Vec<u8>>,
     durable_dirs: BTreeSet<String>,
-    dirty_files: BTreeMap<String, DirtyWrite>,
+    dirty_files: BTreeMap<String, (Vec<u8>, bool)>, // (data, in_place_over_durable)
     mounts: BTreeMap<String, MountEntry>,
     next_pid: u32,
     processes: BTreeMap<Pid, SimProcess>,
-    io_registry: BTreeMap<IoToken, IoRegistration>,
+    io_registry: BTreeMap<IoToken, (IoSource, IoInterest)>,
     next_channel_id: u64,
     channels: BTreeMap<ChannelId, SimChannelEndpoint>,
     outputs: BTreeMap<u32, DisplayOutput>,
@@ -165,6 +152,12 @@ pub struct SimPal {
     trace: RefCell<Vec<TraceEntry>>,
 }
 
+const INIT_NS: NamespaceIds = NamespaceIds {
+    net: 1,
+    uts: 1,
+    ipc: 1,
+};
+
 impl SimPal {
     /// Construct a fresh deterministic simulator from `seed`.
     pub fn new(seed: u64) -> Self {
@@ -173,12 +166,13 @@ impl SimPal {
             seed,
             rng: SimRng::new(seed),
             fault_config: FaultConfig::default(),
-            sched: ScheduledFaults::default(),
+            sched: [0; 5],
             fault_count: 0,
             boot_generation: 1,
             monotonic_ns: 1_000_000_000,
             wall_ns: 1_700_000_000_000_000_000,
             sandbox: None,
+            namespaces: INIT_NS,
             durable_files: BTreeMap::new(),
             durable_dirs: BTreeSet::from([String::from("/")]),
             dirty_files: BTreeMap::new(),
@@ -217,18 +211,17 @@ impl SimPal {
         BTreeMap::from([(1, out)])
     }
 
+    fn new_net_iface(name: &str, up: bool, link_detected: bool) -> NetInterface {
+        NetInterface {
+            name: name.to_owned(),
+            up,
+            link_detected,
+            mtu: 1500,
+        }
+    }
+
     fn default_net_interfaces() -> BTreeMap<String, NetInterface> {
-        let mk = |n: &str, up: bool| {
-            (
-                n.to_owned(),
-                NetInterface {
-                    name: n.to_owned(),
-                    up,
-                    link_detected: up,
-                    mtu: 1500,
-                },
-            )
-        };
+        let mk = |n: &str, up| (n.to_owned(), Self::new_net_iface(n, up, up));
         BTreeMap::from([mk("eth0", true), mk("wlan0", false)])
     }
 
@@ -238,6 +231,16 @@ impl SimPal {
     pub fn rng_mut(&mut self) -> &mut SimRng {
         &mut self.rng
     }
+    pub const fn fault_count(&self) -> u64 {
+        self.fault_count
+    }
+    pub const fn boot_generation(&self) -> u64 {
+        self.boot_generation
+    }
+    pub const fn last_power_action(&self) -> Option<PowerAction> {
+        self.last_power_action
+    }
+
     pub fn set_fault_config(&mut self, c: FaultConfig) {
         self.fault_config = c;
         let d = format!(
@@ -249,15 +252,6 @@ impl SimPal {
             c.ipc_drop_bps
         );
         self.record("fault.config", d);
-    }
-    pub const fn fault_count(&self) -> u64 {
-        self.fault_count
-    }
-    pub const fn boot_generation(&self) -> u64 {
-        self.boot_generation
-    }
-    pub const fn last_power_action(&self) -> Option<PowerAction> {
-        self.last_power_action
     }
 
     /// Create an IPC channel pair bound to a named logical endpoint for scoped capability checks.
@@ -283,36 +277,18 @@ impl SimPal {
     /// Inject a deterministic immediate or operation-triggered fault.
     pub fn inject_fault(&mut self, fault: SimFault) -> Result<()> {
         match fault {
-            SimFault::PowerCutBeforeSync
-            | SimFault::IoErrorOnWrite
-            | SimFault::FsyncError
-            | SimFault::ProcessCrash(None)
-            | SimFault::IpcDrop => {
-                let (slot, label) = match fault {
-                    SimFault::PowerCutBeforeSync => {
-                        (&mut self.sched.power_cut, "power_cut_before_sync")
-                    }
-                    SimFault::IoErrorOnWrite => (&mut self.sched.io_write, "io_error_on_write"),
-                    SimFault::FsyncError => (&mut self.sched.fsync, "fsync_error"),
-                    SimFault::ProcessCrash(None) => (&mut self.sched.proc_crash, "process_crash"),
-                    _ => (&mut self.sched.ipc_drop, "ipc_drop"),
-                };
-                *slot += 1;
-                self.record("fault.schedule", label.to_owned());
-            }
+            SimFault::PowerCutBeforeSync => self.sched_fault(F_POWER, "power_cut_before_sync"),
+            SimFault::IoErrorOnWrite => self.sched_fault(F_IO, "io_error_on_write"),
+            SimFault::FsyncError => self.sched_fault(F_FSYNC, "fsync_error"),
+            SimFault::ProcessCrash(None) => self.sched_fault(F_CRASH, "process_crash"),
+            SimFault::IpcDrop => self.sched_fault(F_IPC, "ipc_drop"),
             SimFault::ProcessCrash(Some(pid)) => {
                 match self.terminate_process(pid, ExitStatus::Signaled(11), false) {
                     None => {
-                        return self.fail(
-                            "fault.err",
-                            format!("proc_crash pid={} NotFound", pid.0),
-                            Error::NotFound,
-                        );
+                        let d = format!("proc_crash pid={} NotFound", pid.0);
+                        return self.fail("fault.err", d, Error::NotFound);
                     }
-                    Some(true) => {
-                        self.fault_count += 1;
-                        self.record("fault.proc_crash", format!("pid={}", pid.0));
-                    }
+                    Some(true) => self.rec_fault("fault.proc_crash", format!("pid={}", pid.0)),
                     Some(false) => {}
                 }
             }
@@ -321,65 +297,64 @@ impl SimPal {
                 connected,
             } => {
                 output.connected = connected;
-                let (id, name) = (output.id, output.name.clone());
-                self.outputs.insert(id, output);
-                self.fault_count += 1;
-                self.record(
-                    "fault.display_hotplug",
-                    format!("id={id} name={name} connected={connected}"),
+                let d = format!(
+                    "id={} name={} connected={connected}",
+                    output.id, output.name
                 );
+                self.outputs.insert(output.id, output);
+                self.rec_fault("fault.display_hotplug", d);
             }
             SimFault::InputInject(ev) => {
                 self.input_queue.push_back(ev);
-                self.fault_count += 1;
-                self.record("fault.input_inject", format!("{ev:?}"));
+                self.rec_fault("fault.input_inject", format!("{ev:?}"));
             }
             SimFault::NetLinkFlap { interface, up } => {
-                let entry = self
-                    .net_interfaces
+                self.net_interfaces
                     .entry(interface.clone())
-                    .or_insert_with(|| NetInterface {
-                        name: interface.clone(),
-                        up: false,
-                        link_detected: up,
-                        mtu: 1500,
-                    });
-                entry.link_detected = up;
-                self.fault_count += 1;
-                self.record("fault.net_flap", format!("iface={interface} link={up}"));
+                    .or_insert_with(|| Self::new_net_iface(&interface, false, up))
+                    .link_detected = up;
+                self.rec_fault("fault.net_flap", format!("iface={interface} link={up}"));
             }
         }
         Ok(())
+    }
+
+    fn sched_fault(&mut self, slot: usize, label: &str) {
+        self.sched[slot] += 1;
+        self.record("fault.schedule", label.to_owned());
+    }
+
+    fn rec_fault(&mut self, tag: &'static str, detail: String) {
+        self.fault_count += 1;
+        self.record(tag, detail);
     }
 
     fn apply_partial_disk_outcome(
         &mut self,
         path: &str,
         data: Vec<u8>,
-        zero_label: &'static str,
+        zero: &'static str,
     ) -> &'static str {
-        match self.rng.range_u64(4) {
-            0 => zero_label,
-            1 => {
-                self.durable_files.insert(path.to_owned(), Vec::new());
-                "empty"
-            }
+        let (label, val) = match self.rng.range_u64(4) {
+            0 => return zero,
+            1 => ("empty", Vec::new()),
             2 => {
                 let cut = self.torn_cut_len(data.len());
-                self.durable_files
-                    .insert(path.to_owned(), data[..cut].to_vec());
-                "torn"
+                ("torn", data[..cut].to_vec())
             }
-            _ => {
-                self.durable_files.insert(path.to_owned(), data);
-                "new"
-            }
-        }
+            _ => ("new", data),
+        };
+        self.durable_files.insert(path.to_owned(), val);
+        label
     }
 
-    fn resolve_dirty_entry_on_disk(&mut self, path: &str, entry: DirtyWrite) -> &'static str {
-        if entry.in_place_over_durable {
-            self.apply_partial_disk_outcome(path, entry.data, "old")
+    fn resolve_dirty_entry_on_disk(
+        &mut self,
+        path: &str,
+        (data, in_place): (Vec<u8>, bool),
+    ) -> &'static str {
+        if in_place {
+            self.apply_partial_disk_outcome(path, data, "old")
         } else {
             "lost"
         }
@@ -395,28 +370,25 @@ impl SimPal {
 
     /// Simulate an abrupt power cut and cold reboot.
     pub fn power_cut(&mut self) {
-        let dirty = std::mem::take(&mut self.dirty_files);
-        let mut outcomes = Vec::new();
-        for (path, entry) in dirty {
-            let kind = self.resolve_dirty_entry_on_disk(&path, entry);
-            outcomes.push(format!("{path}:{kind}"));
-        }
-
+        let outcomes: Vec<String> = std::mem::take(&mut self.dirty_files)
+            .into_iter()
+            .map(|(p, e)| format!("{p}:{}", self.resolve_dirty_entry_on_disk(&p, e)))
+            .collect();
         // Volatile tmpfs/ramfs mounts lose all files on power loss.
-        let volatile_mounts: Vec<String> = self
+        let volatile: Vec<String> = self
             .mounts
             .iter()
-            .filter(|(_, m)| m.fstype == "tmpfs" || m.fstype == "ramfs")
+            .filter(|(_, m)| matches!(m.fstype.as_str(), "tmpfs" | "ramfs"))
             .map(|(t, _)| t.clone())
             .collect();
-        if !volatile_mounts.is_empty() {
+        if !volatile.is_empty() {
             self.durable_files
-                .retain(|p, _| !volatile_mounts.iter().any(|t| path_under_prefix(p, t)));
+                .retain(|p, _| !volatile.iter().any(|t| path_under_prefix(p, t)));
         }
-
         self.monotonic_ns = 0;
         self.wall_ns = self.wall_ns.saturating_add(1_000_000);
         self.sandbox = None;
+        self.namespaces = INIT_NS;
         self.mounts.clear();
         self.io_registry.clear();
         self.channels.clear();
@@ -426,17 +398,14 @@ impl SimPal {
         self.input_queue.clear();
         self.outputs = Self::default_outputs();
         self.net_interfaces = Self::default_net_interfaces();
-        self.sched = ScheduledFaults::default();
+        self.sched = [0; 5];
         self.boot_generation += 1;
-
-        self.record(
-            "sim.power_cut",
-            format!(
-                "boot={} outcomes=[{}]",
-                self.boot_generation,
-                outcomes.join(",")
-            ),
+        let d = format!(
+            "boot={} outcomes=[{}]",
+            self.boot_generation,
+            outcomes.join(",")
         );
+        self.record("sim.power_cut", d);
     }
 
     fn terminate_process(&mut self, pid: Pid, status: ExitStatus, overwrite: bool) -> Option<bool> {
@@ -462,15 +431,12 @@ impl SimPal {
     pub fn durable_files(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.durable_files
     }
-
     pub fn mounts(&self) -> &BTreeMap<String, MountEntry> {
         &self.mounts
     }
-
     pub fn trace(&self) -> Vec<TraceEntry> {
         self.trace.borrow().clone()
     }
-
     pub fn trace_len(&self) -> usize {
         self.trace.borrow().len()
     }
@@ -478,37 +444,39 @@ impl SimPal {
     /// Compute a deterministic 64-bit FNV-1a digest over execution trace events and durable state.
     pub fn trace_digest(&self) -> u64 {
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;
-        fn mix(h: &mut u64, bytes: &[u8]) {
+        let mut mix = |bytes: &[u8]| {
             for &b in bytes {
-                *h = (*h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+                h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
             }
-        }
-        fn tagged(h: &mut u64, b: &[u8], sep: u8) {
-            mix(h, b);
-            mix(h, &[sep]);
-        }
-        mix(&mut h, &self.fault_count.to_le_bytes());
-        mix(&mut h, &self.boot_generation.to_le_bytes());
+        };
+        mix(&self.fault_count.to_le_bytes());
+        mix(&self.boot_generation.to_le_bytes());
         for e in self.trace.borrow().iter() {
-            mix(&mut h, &e.seq.to_le_bytes());
-            mix(&mut h, &e.monotonic_ns.to_le_bytes());
-            tagged(&mut h, e.tag.as_bytes(), 0xFF);
-            tagged(&mut h, e.detail.as_bytes(), 0xFE);
+            mix(&e.seq.to_le_bytes());
+            mix(&e.monotonic_ns.to_le_bytes());
+            mix(e.tag.as_bytes());
+            mix(&[0xFF]);
+            mix(e.detail.as_bytes());
+            mix(&[0xFE]);
         }
         for dir in &self.durable_dirs {
-            tagged(&mut h, dir.as_bytes(), 0xFC);
+            mix(dir.as_bytes());
+            mix(&[0xFC]);
         }
         for (path, data) in &self.durable_files {
-            tagged(&mut h, path.as_bytes(), 0xFD);
-            mix(&mut h, &(data.len() as u64).to_le_bytes());
-            mix(&mut h, data);
+            mix(path.as_bytes());
+            mix(&[0xFD]);
+            mix(&(data.len() as u64).to_le_bytes());
+            mix(data);
         }
         for (t, m) in &self.mounts {
-            tagged(&mut h, t.as_bytes(), 0xFB);
-            tagged(&mut h, m.source.as_bytes(), 0xFA);
-            tagged(&mut h, m.fstype.as_bytes(), 0xF9);
-            mix(&mut h, &m.flags.bits().to_le_bytes());
-            tagged(&mut h, m.data.as_bytes(), 0xF8);
+            for (s, sep) in [(t, 0xFB), (&m.source, 0xFA), (&m.fstype, 0xF9)] {
+                mix(s.as_bytes());
+                mix(&[sep]);
+            }
+            mix(&m.flags.bits().to_le_bytes());
+            mix(m.data.as_bytes());
+            mix(&[0xF8]);
         }
         h
     }
@@ -533,6 +501,100 @@ impl SimPal {
         self.fail(tag, format!("{subj} err={err:?}"), err)
     }
 
+    fn fail_ch<T>(&self, tag: &'static str, ch: ChannelId, err: Error) -> Result<T> {
+        self.fail_code(tag, &format!("ch={}", ch.0), err)
+    }
+
+    fn rec_crc(&self, tag: &'static str, head: &str, data: &[u8]) {
+        self.record(
+            tag,
+            format!("{head} len={} crc={:08x}", data.len(), crc32(data)),
+        );
+    }
+
+    fn prep_path(
+        &self,
+        path: &str,
+        allow_root: bool,
+        kind: CapabilityKind,
+        mutating: bool,
+        err_tag: &'static str,
+    ) -> Result<String> {
+        let norm = self.norm_path(path, allow_root, err_tag)?;
+        self.enforce_sandbox(kind, &norm, mutating)?;
+        self.check_ancestors(&norm, err_tag)?;
+        Ok(norm)
+    }
+
+    fn maybe_power_cut(&mut self, tag: &'static str, norm: &str) -> Result<()> {
+        if self.hit(F_POWER) {
+            self.record(tag, norm.to_owned());
+            self.power_cut();
+            return Err(Error::PowerCut);
+        }
+        Ok(())
+    }
+
+    fn active_channel(&self, ch: ChannelId) -> Option<(ChannelId, String)> {
+        self.channels
+            .get(&ch)
+            .filter(|ep| !ep.handed_to_child)
+            .map(|ep| (ep.peer, ep.endpoint.clone()))
+    }
+
+    fn try_atomic_fault(
+        &mut self,
+        norm: &str,
+        tags: (&'static str, &'static str),
+        cuts: (&str, &str),
+        data: Option<&[u8]>,
+    ) -> Option<Result<()>> {
+        let (tag, cut_power) = if self.hit(F_FSYNC) {
+            (tags.0, false)
+        } else if self.hit(F_POWER) {
+            (tags.1, true)
+        } else {
+            return None;
+        };
+        let after = (self.rng.next_u64() & 1) == 1;
+        let cut = if after { cuts.1 } else { cuts.0 };
+        self.record(tag, format!("{norm} cut={cut}"));
+        if after {
+            self.dirty_files.remove(norm);
+            if let Some(b) = data {
+                self.durable_files.insert(norm.to_owned(), b.to_vec());
+            } else {
+                self.durable_files.remove(norm);
+            }
+        }
+        if cut_power {
+            self.power_cut();
+            Some(Err(Error::PowerCut))
+        } else {
+            Some(Err(Error::Io))
+        }
+    }
+
+    fn filter_sandbox_list<T: Clone>(
+        &self,
+        kind: CapabilityKind,
+        deny_detail: &'static str,
+        items: impl Iterator<Item = (String, T)>,
+    ) -> Result<Vec<T>> {
+        let sb = self.sandbox.as_ref();
+        if sb.is_some_and(|p| !p.has_any_grant(kind)) {
+            return self.fail(
+                "sandbox.deny",
+                deny_detail.to_owned(),
+                Error::PermissionDenied,
+            );
+        }
+        Ok(items
+            .filter(|(n, _)| sb.is_none_or(|p| p.allows_access(kind, n, false)))
+            .map(|(_, v)| v)
+            .collect())
+    }
+
     fn norm_path(&self, path: &str, allow_root: bool, err_tag: &'static str) -> Result<String> {
         let res = if allow_root {
             normalize_dir_path(path)
@@ -542,52 +604,12 @@ impl SimPal {
         res.inspect_err(|e| self.record(err_tag, format!("{path} err={e:?}")))
     }
 
-    fn apply_atomic_cut(
-        &mut self,
-        norm: &str,
-        tag: &'static str,
-        pre: &str,
-        post: &str,
-        data: Option<&[u8]>,
-        power_cut: bool,
-    ) -> Result<()> {
-        if self.cut_coin(tag, norm, pre, post) {
-            self.dirty_files.remove(norm);
-            match data {
-                Some(b) => {
-                    self.durable_files.insert(norm.to_owned(), b.to_vec());
-                }
-                None => {
-                    self.durable_files.remove(norm);
-                }
-            }
-        }
-        if power_cut {
-            self.power_cut();
-            Err(Error::PowerCut)
-        } else {
-            Err(Error::Io)
-        }
-    }
-
-    fn cut_coin(&mut self, tag: &'static str, norm: &str, pre: &str, post: &str) -> bool {
-        let after = (self.rng.next_u64() & 1) == 1;
-        self.record(
-            tag,
-            format!("{norm} cut={}", if after { post } else { pre }),
-        );
-        after
-    }
-
     fn enforce_sandbox(&self, kind: CapabilityKind, scope: &str, mutating: bool) -> Result<()> {
-        if let Some(policy) = &self.sandbox
-            && !policy.allows_access(kind, scope, mutating)
+        if let Some(p) = &self.sandbox
+            && !p.allows_access(kind, scope, mutating)
         {
-            return self.fail(
-                "sandbox.deny",
-                format!("{kind:?} mut={mutating} {scope}"),
-                Error::PermissionDenied,
-            );
+            let d = format!("{kind:?} mut={mutating} {scope}");
+            return self.fail("sandbox.deny", d, Error::PermissionDenied);
         }
         Ok(())
     }
@@ -596,26 +618,15 @@ impl SimPal {
         self.dirty_files.contains_key(norm) || self.durable_files.contains_key(norm)
     }
 
-    fn is_under_read_only_mount(&self, norm: &str) -> bool {
-        let mut best: Option<(&str, MountFlags)> = None;
-        for (target, entry) in &self.mounts {
-            if path_under_prefix(norm, target)
-                && best.is_none_or(|(prev, _)| target.len() >= prev.len())
-            {
-                best = Some((target.as_str(), entry.flags));
-            }
-        }
-        best.is_some_and(|(_, flags)| flags.contains(MountFlags::READ_ONLY))
-    }
-
-    fn check_ancestors(&self, norm: &str, err_tag: &'static str) -> Result<()> {
-        self.check_ancestors_not_files(norm)
-            .inspect_err(|e| self.record(err_tag, format!("{norm} err={e:?}")))
-    }
-
     fn check_writable(&self, norm: &str, err_tag: &'static str) -> Result<()> {
         self.enforce_sandbox(CapabilityKind::WritePath, norm, true)?;
-        if self.is_under_read_only_mount(norm) {
+        let ro = self
+            .mounts
+            .iter()
+            .filter(|(t, _)| path_under_prefix(norm, t))
+            .max_by_key(|(t, _)| t.len())
+            .is_some_and(|(_, e)| e.flags.contains(MountFlags::READ_ONLY));
+        if ro {
             return self.fail(
                 err_tag,
                 format!("{norm} err=ReadOnlyMount"),
@@ -628,18 +639,25 @@ impl SimPal {
         Ok(())
     }
 
-    fn hit(&mut self, slot: fn(&mut ScheduledFaults) -> &mut u32, bps: u16) -> bool {
-        let s = slot(&mut self.sched);
-        if *s > 0 {
-            *s -= 1;
+    fn hit(&mut self, kind: usize) -> bool {
+        let c = self.fault_config;
+        let bps = [
+            c.power_cut_before_sync_bps,
+            c.io_error_on_write_bps,
+            c.fsync_error_bps,
+            c.process_crash_bps,
+            c.ipc_drop_bps,
+        ][kind];
+        let ok = if self.sched[kind] > 0 {
+            self.sched[kind] -= 1;
+            true
+        } else {
+            self.rng.chance_bps(bps)
+        };
+        if ok {
             self.fault_count += 1;
-            return true;
         }
-        if self.rng.chance_bps(bps) {
-            self.fault_count += 1;
-            return true;
-        }
-        false
+        ok
     }
 
     fn walk_ancestors(norm: &str, mut f: impl FnMut(&str) -> Result<()>) -> Result<()> {
@@ -648,7 +666,7 @@ impl SimPal {
         }
         let segs: Vec<&str> = norm.trim_start_matches('/').split('/').collect();
         let mut acc = String::new();
-        for seg in segs.iter().take(segs.len().saturating_sub(1)) {
+        for seg in &segs[..segs.len().saturating_sub(1)] {
             acc.push('/');
             acc.push_str(seg);
             f(&acc)?;
@@ -656,54 +674,54 @@ impl SimPal {
         Ok(())
     }
 
-    fn check_ancestors_not_files(&self, norm: &str) -> Result<()> {
-        Self::walk_ancestors(norm, |acc| {
-            if self.file_exists_now(acc) {
+    fn check_ancestors(&self, norm: &str, err_tag: &'static str) -> Result<()> {
+        Self::walk_ancestors(norm, |a| {
+            if self.file_exists_now(a) {
                 Err(Error::InvalidInput)
             } else {
                 Ok(())
             }
         })
+        .inspect_err(|e| self.record(err_tag, format!("{norm} err={e:?}")))
     }
 
     fn ensure_ancestors_dirs(&mut self, norm_file: &str) -> Result<()> {
-        self.check_ancestors_not_files(norm_file)?;
-        Self::walk_ancestors(norm_file, |acc| {
-            self.durable_dirs.insert(acc.to_owned());
+        Self::walk_ancestors(norm_file, |a| {
+            if self.file_exists_now(a) {
+                return Err(Error::InvalidInput);
+            }
+            self.durable_dirs.insert(a.to_owned());
             Ok(())
         })
     }
 
     fn evaluate_io_ready(&self, out: &mut Vec<IoEvent>) -> usize {
         let mut count = 0;
-        for (&token, reg) in &self.io_registry {
-            let ev = match reg.source {
-                IoSource::Ipc(ch) => {
-                    match self.channels.get(&ch).filter(|ep| !ep.handed_to_child) {
-                        None => Some(IoEvent::hangup(token, false)),
-                        Some(ep) => {
-                            let peer_alive = self.channels.contains_key(&ep.peer);
-                            let has_msg = !ep.inbox.is_empty();
-                            let peer_space = self
-                                .channels
-                                .get(&ep.peer)
-                                .is_some_and(|p| p.inbox.len() < MAX_CHANNEL_QUEUE);
-                            let r = (has_msg || !peer_alive) && reg.interest.readable;
-                            let w = peer_alive && peer_space && reg.interest.writable;
-                            let hup = !peer_alive;
-                            (r || w || hup).then_some(IoEvent::new(token, r, w, hup))
-                        }
+        for (&token, &(source, interest)) in &self.io_registry {
+            let ev = match source {
+                IoSource::Ipc(ch) => match self.channels.get(&ch).filter(|e| !e.handed_to_child) {
+                    None => Some(IoEvent::hangup(token, false)),
+                    Some(ep) => {
+                        let peer = self.channels.get(&ep.peer);
+                        let alive = peer.is_some();
+                        let r = (!ep.inbox.is_empty() || !alive) && interest.readable;
+                        let w = peer.is_some_and(|p| p.inbox.len() < MAX_CHANNEL_QUEUE)
+                            && interest.writable;
+                        (r || w || !alive).then_some(IoEvent::new(token, r, w, !alive))
                     }
-                }
+                },
                 IoSource::Process(pid) => self
                     .processes
                     .get(&pid)
                     .is_none_or(|p| p.exit_status.is_some())
-                    .then_some(IoEvent::hangup(token, reg.interest.readable)),
-                IoSource::Input => (!self.input_queue.is_empty() && reg.interest.readable)
-                    .then_some(IoEvent::new(token, true, false, false)),
-                IoSource::Timer(dl) => (self.monotonic_ns >= dl && reg.interest.readable)
-                    .then_some(IoEvent::new(token, true, false, false)),
+                    .then_some(IoEvent::hangup(token, interest.readable)),
+                IoSource::Input if !self.input_queue.is_empty() && interest.readable => {
+                    Some(IoEvent::new(token, true, false, false))
+                }
+                IoSource::Timer(dl) if self.monotonic_ns >= dl && interest.readable => {
+                    Some(IoEvent::new(token, true, false, false))
+                }
+                _ => None,
             };
             if let Some(event) = ev {
                 out.push(event);
@@ -711,18 +729,6 @@ impl SimPal {
             }
         }
         count
-    }
-
-    fn next_timer_wait_ns(&self) -> Option<u64> {
-        self.io_registry
-            .values()
-            .filter_map(|reg| match reg.source {
-                IoSource::Timer(dl) if reg.interest.readable => {
-                    Some(dl.saturating_sub(self.monotonic_ns))
-                }
-                _ => None,
-            })
-            .min()
     }
 }
 
@@ -747,34 +753,39 @@ impl Process for SimPal {
         if spec.program.is_empty() {
             return self.fail_code("proc.spawn.err", "", Error::InvalidInput);
         }
+        if spec.uid == Some(u32::MAX) || spec.gid == Some(u32::MAX) {
+            return self.fail_code("proc.spawn.err", "invalid_id", Error::InvalidInput);
+        }
         self.enforce_sandbox(CapabilityKind::ProcessSpawn, &spec.program, true)?;
         if let Some(child_policy) = &spec.sandbox {
             if let Err(err) = child_policy.validate() {
                 return self.fail_code("proc.spawn.err", "sandbox_invalid", err);
             }
-            if let Some(active) = &self.sandbox
-                && !child_policy.is_subset_of(active)
-            {
-                return self.fail(
+            if spec.uid == Some(0) || spec.gid == Some(0) {
+                return self.fail_code(
                     "proc.spawn.err",
-                    format!("prog={} err=SandboxWidenDenied", spec.program),
+                    "sandbox_root_id",
                     Error::PermissionDenied,
                 );
             }
+            if self
+                .sandbox
+                .as_ref()
+                .is_some_and(|a| !child_policy.is_subset_of(a))
+            {
+                let d = format!("prog={} err=SandboxWidenDenied", spec.program);
+                return self.fail("proc.spawn.err", d, Error::PermissionDenied);
+            }
         }
         if let Some(ch) = spec.ipc_channel
-            && self.channels.get(&ch).is_none_or(|ep| ep.handed_to_child)
+            && self.active_channel(ch).is_none()
         {
-            return self.fail_code(
-                "proc.spawn.err",
-                &format!("prog={} ch={}", spec.program, ch.0),
-                Error::NotFound,
-            );
+            let subj = format!("prog={} ch={}", spec.program, ch.0);
+            return self.fail_code("proc.spawn.err", &subj, Error::NotFound);
         }
-
         let pid = Pid(self.next_pid);
         self.next_pid += 1;
-        let crashed = self.hit(|s| &mut s.proc_crash, self.fault_config.process_crash_bps);
+        let crashed = self.hit(F_CRASH);
         if let Some(ch) = spec.ipc_channel {
             if crashed {
                 self.channels.remove(&ch);
@@ -790,25 +801,13 @@ impl Process for SimPal {
                 ipc_channel: (!crashed).then_some(spec.ipc_channel).flatten(),
             },
         );
-        let detail = format!(
-            "pid={} prog={} args={:?} env={:?} cwd={:?} clear_env={} sandbox={:?} ipc={:?}",
-            pid.0,
-            spec.program,
-            spec.args,
-            spec.env,
-            spec.cwd,
-            spec.clear_env,
-            spec.sandbox,
-            spec.ipc_channel
-        );
-        self.record(
-            if crashed {
-                "fault.proc_crash"
-            } else {
-                "proc.spawn"
-            },
-            detail,
-        );
+        let d = format!("pid={} spec={spec:?}", pid.0);
+        let tag = if crashed {
+            "fault.proc_crash"
+        } else {
+            "proc.spawn"
+        };
+        self.record(tag, d);
         Ok(pid)
     }
 
@@ -820,10 +819,8 @@ impl Process for SimPal {
         if let Some(st) = status {
             let prog = entry.program.clone();
             self.processes.remove(&pid);
-            self.record(
-                "proc.reap",
-                format!("pid={} prog={prog} status={st:?}", pid.0),
-            );
+            let d = format!("pid={} prog={prog} status={st:?}", pid.0);
+            self.record("proc.reap", d);
         } else {
             self.record("proc.wait.none", format!("pid={}", pid.0));
         }
@@ -831,29 +828,27 @@ impl Process for SimPal {
     }
 
     fn wait_any(&mut self) -> Result<Option<(Pid, ExitStatus)>> {
-        match self
+        if let Some(pid) = self
             .processes
             .iter()
-            .find_map(|(&pid, p)| p.exit_status.map(|_| pid))
+            .find_map(|(&p, e)| e.exit_status.map(|_| p))
         {
-            Some(pid) => Ok(self.try_wait(pid)?.map(|st| (pid, st))),
-            None => {
-                self.record("proc.wait_any.none", String::new());
-                Ok(None)
-            }
+            Ok(self.try_wait(pid)?.map(|st| (pid, st)))
+        } else {
+            self.record("proc.wait_any.none", String::new());
+            Ok(None)
         }
     }
 
     fn signal(&mut self, pid: Pid, sig: Signal) -> Result<()> {
-        let st = ExitStatus::Signaled(sig.as_num());
-        if self.terminate_process(pid, st, false).is_none() {
-            return self.fail_code(
-                "proc.signal.err",
-                &format!("pid={} sig={sig:?}", pid.0),
-                Error::NotFound,
-            );
+        let subj = format!("pid={} sig={sig:?}", pid.0);
+        if self
+            .terminate_process(pid, ExitStatus::Signaled(sig.as_num()), false)
+            .is_none()
+        {
+            return self.fail_code("proc.signal.err", &subj, Error::NotFound);
         }
-        self.record("proc.signal", format!("pid={} sig={sig:?}", pid.0));
+        self.record("proc.signal", subj);
         Ok(())
     }
 }
@@ -872,6 +867,15 @@ impl Sandbox for SimPal {
                 Error::PermissionDenied,
             );
         }
+        if self.sandbox.is_none() {
+            let allow_net = policy.has_any_grant(CapabilityKind::NetClient)
+                || policy.has_any_grant(CapabilityKind::NetBind);
+            self.namespaces.uts += 1;
+            self.namespaces.ipc += 1;
+            if !allow_net {
+                self.namespaces.net += 1;
+            }
+        }
         self.sandbox = Some(policy.clone());
         self.record("sandbox.apply", format!("policy={policy:?}"));
         Ok(())
@@ -886,6 +890,15 @@ impl Sandbox for SimPal {
     fn active_policy(&self) -> Option<&SandboxPolicy> {
         self.sandbox.as_ref()
     }
+
+    fn current_namespaces(&self) -> Result<NamespaceIds> {
+        let ns = self.namespaces;
+        self.record(
+            "sandbox.namespaces",
+            format!("net={} uts={} ipc={}", ns.net, ns.uts, ns.ipc),
+        );
+        Ok(ns)
+    }
 }
 
 impl AsyncIO for SimPal {
@@ -895,34 +908,27 @@ impl AsyncIO for SimPal {
         source: IoSource,
         interest: IoInterest,
     ) -> Result<()> {
+        let tok = format!("token={}", token.0);
         if self.io_registry.contains_key(&token)
             || (matches!(source, IoSource::Ipc(_))
-                && self.io_registry.values().any(|r| r.source == source))
+                && self.io_registry.values().any(|&(s, _)| s == source))
         {
-            return self.fail_code(
-                "io.register.err",
-                &format!("token={}", token.0),
-                Error::AlreadyExists,
-            );
+            return self.fail_code("io.register.err", &tok, Error::AlreadyExists);
         }
-        self.io_registry
-            .insert(token, IoRegistration { source, interest });
+        self.io_registry.insert(token, (source, interest));
         self.record(
             "io.register",
-            format!("token={} src={source:?} int={interest:?}", token.0),
+            format!("{tok} src={source:?} int={interest:?}"),
         );
         Ok(())
     }
 
     fn deregister_io(&mut self, token: IoToken) -> Result<()> {
+        let tok = format!("token={}", token.0);
         if self.io_registry.remove(&token).is_none() {
-            return self.fail_code(
-                "io.deregister.err",
-                &format!("token={}", token.0),
-                Error::NotFound,
-            );
+            return self.fail_code("io.deregister.err", &tok, Error::NotFound);
         }
-        self.record("io.deregister", format!("token={}", token.0));
+        self.record("io.deregister", tok);
         Ok(())
     }
 
@@ -932,9 +938,16 @@ impl AsyncIO for SimPal {
             self.record("io.poll", format!("count={immediate} dt=0"));
             return Ok(immediate);
         }
+        let next_timer = self
+            .io_registry
+            .values()
+            .filter_map(|&(s, i)| match s {
+                IoSource::Timer(dl) if i.readable => Some(dl.saturating_sub(self.monotonic_ns)),
+                _ => None,
+            })
+            .min();
         let dt = if timeout_ns > 0 {
-            self.next_timer_wait_ns()
-                .map_or(timeout_ns, |t| timeout_ns.min(t))
+            next_timer.map_or(timeout_ns, |t| timeout_ns.min(t))
         } else {
             0
         };
@@ -955,69 +968,31 @@ impl Ipc for SimPal {
 
     fn send(&mut self, channel: ChannelId, payload: &[u8]) -> Result<()> {
         if payload.len() > MAX_IPC_FRAME_LEN {
-            return self.fail_code(
-                "ipc.send.err",
-                &format!("ch={}", channel.0),
-                Error::InvalidInput,
-            );
+            return self.fail_ch("ipc.send.err", channel, Error::InvalidInput);
         }
-        let Some((peer, endpoint)) = self
-            .channels
-            .get(&channel)
-            .filter(|ep| !ep.handed_to_child)
-            .map(|ep| (ep.peer, ep.endpoint.clone()))
-        else {
-            return self.fail_code(
-                "ipc.send.err",
-                &format!("ch={}", channel.0),
-                Error::NotFound,
-            );
+        let Some((peer, endpoint)) = self.active_channel(channel) else {
+            return self.fail_ch("ipc.send.err", channel, Error::NotFound);
         };
         self.enforce_sandbox(CapabilityKind::IpcConnect, &endpoint, true)?;
         if !self.channels.contains_key(&peer) {
-            return self.fail_code(
-                "ipc.send.err",
-                &format!("ch={}", channel.0),
-                Error::BrokenPipe,
-            );
+            return self.fail_ch("ipc.send.err", channel, Error::BrokenPipe);
         }
-        if self.hit(|s| &mut s.ipc_drop, self.fault_config.ipc_drop_bps) {
-            return self.fail(
-                "fault.ipc_drop",
-                format!("ch={} crc={:08x}", channel.0, crc32(payload)),
-                Error::Io,
-            );
+        if self.hit(F_IPC) {
+            let d = format!("ch={} crc={:08x}", channel.0, crc32(payload));
+            return self.fail("fault.ipc_drop", d, Error::Io);
         }
         let peer_ep = self.channels.get_mut(&peer).ok_or(Error::BrokenPipe)?;
         if peer_ep.inbox.len() >= MAX_CHANNEL_QUEUE {
-            return self.fail_code(
-                "ipc.send.err",
-                &format!("ch={}", channel.0),
-                Error::WouldBlock,
-            );
+            return self.fail_ch("ipc.send.err", channel, Error::WouldBlock);
         }
         peer_ep.inbox.push_back(payload.to_vec());
-        self.record(
-            "ipc.send",
-            format!(
-                "ch={} len={} crc={:08x}",
-                channel.0,
-                payload.len(),
-                crc32(payload)
-            ),
-        );
+        self.rec_crc("ipc.send", &format!("ch={}", channel.0), payload);
         Ok(())
     }
 
     fn recv(&mut self, channel: ChannelId, buf: &mut [u8]) -> Result<usize> {
-        let ch = format!("ch={}", channel.0);
-        let Some((peer, endpoint)) = self
-            .channels
-            .get(&channel)
-            .filter(|ep| !ep.handed_to_child)
-            .map(|ep| (ep.peer, ep.endpoint.clone()))
-        else {
-            return self.fail_code("ipc.recv.err", &ch, Error::NotFound);
+        let Some((peer, endpoint)) = self.active_channel(channel) else {
+            return self.fail_ch("ipc.recv.err", channel, Error::NotFound);
         };
         self.enforce_sandbox(CapabilityKind::IpcConnect, &endpoint, false)?;
         let peer_alive = self.channels.contains_key(&peer);
@@ -1028,31 +1003,20 @@ impl Ipc for SimPal {
             } else {
                 Error::BrokenPipe
             };
-            return self.fail_code("ipc.recv.err", &ch, err);
+            return self.fail_ch("ipc.recv.err", channel, err);
         };
         if buf.len() < msg.len() {
-            return self.fail_code("ipc.recv.err", &ch, Error::InvalidInput);
+            return self.fail_ch("ipc.recv.err", channel, Error::InvalidInput);
         }
         let msg = ep.inbox.pop_front().ok_or(Error::WouldBlock)?;
         buf[..msg.len()].copy_from_slice(&msg);
-        self.record(
-            "ipc.recv",
-            format!("{ch} len={} crc={:08x}", msg.len(), crc32(&msg)),
-        );
+        self.rec_crc("ipc.recv", &format!("ch={}", channel.0), &msg);
         Ok(msg.len())
     }
 
     fn close_channel(&mut self, channel: ChannelId) -> Result<()> {
-        if self
-            .channels
-            .get(&channel)
-            .is_none_or(|ep| ep.handed_to_child)
-        {
-            return self.fail_code(
-                "ipc.close.err",
-                &format!("ch={}", channel.0),
-                Error::NotFound,
-            );
+        if self.active_channel(channel).is_none() {
+            return self.fail_ch("ipc.close.err", channel, Error::NotFound);
         }
         self.channels.remove(&channel);
         self.record("ipc.close", format!("ch={}", channel.0));
@@ -1062,27 +1026,11 @@ impl Ipc for SimPal {
 
 impl Display for SimPal {
     fn list_outputs(&self) -> Result<Vec<DisplayOutput>> {
-        if self
-            .sandbox
-            .as_ref()
-            .is_some_and(|p| !p.has_any_grant(CapabilityKind::Display))
-        {
-            return self.fail(
-                "sandbox.deny",
-                String::from("Display list_outputs"),
-                Error::PermissionDenied,
-            );
-        }
-        let out: Vec<_> = self
-            .outputs
-            .values()
-            .filter(|o| {
-                self.sandbox
-                    .as_ref()
-                    .is_none_or(|p| p.allows_access(CapabilityKind::Display, &o.name, false))
-            })
-            .cloned()
-            .collect();
+        let out = self.filter_sandbox_list(
+            CapabilityKind::Display,
+            "Display list_outputs",
+            self.outputs.values().map(|o| (o.name.clone(), o.clone())),
+        )?;
         self.record("display.list", format!("count={}", out.len()));
         Ok(out)
     }
@@ -1095,19 +1043,17 @@ impl Display for SimPal {
                 Error::NotFound,
             );
         };
-        let out_name = o.name.clone();
-        self.enforce_sandbox(CapabilityKind::Display, &out_name, true)?;
+        let name = o.name.clone();
+        self.enforce_sandbox(CapabilityKind::Display, &name, true)?;
         self.outputs
             .get_mut(&output_id)
             .ok_or(Error::NotFound)?
             .current_mode = mode;
-        self.record(
-            "display.mode",
-            format!(
-                "id={output_id} name={out_name} {}x{}@{}",
-                mode.width, mode.height, mode.refresh_mhz
-            ),
+        let d = format!(
+            "id={output_id} name={name} {}x{}@{}",
+            mode.width, mode.height, mode.refresh_mhz
         );
+        self.record("display.mode", d);
         Ok(())
     }
 }
@@ -1124,23 +1070,18 @@ impl Input for SimPal {
 
 impl Storage for SimPal {
     fn read_file(&self, path: &str) -> Result<Vec<u8>> {
-        let norm = self.norm_path(path, false, "fs.read.err")?;
-        self.enforce_sandbox(CapabilityKind::ReadPath, &norm, false)?;
-        self.check_ancestors(&norm, "fs.read.err")?;
+        let norm = self.prep_path(path, false, CapabilityKind::ReadPath, false, "fs.read.err")?;
         if self.durable_dirs.contains(&norm) {
             return self.fail_code("fs.read.err", &norm, Error::InvalidInput);
         }
-        let data = if let Some(dirty) = self.dirty_files.get(&norm) {
-            dirty.data.clone()
-        } else if let Some(durable) = self.durable_files.get(&norm) {
-            durable.clone()
+        let data = if let Some((d, _)) = self.dirty_files.get(&norm) {
+            d.clone()
+        } else if let Some(d) = self.durable_files.get(&norm) {
+            d.clone()
         } else {
             return self.fail_code("fs.read.err", &norm, Error::NotFound);
         };
-        self.record(
-            "fs.read",
-            format!("{norm} len={} crc={:08x}", data.len(), crc32(&data)),
-        );
+        self.rec_crc("fs.read", &norm, &data);
         Ok(data)
     }
 
@@ -1151,20 +1092,14 @@ impl Storage for SimPal {
             return self.fail_code("fs.write.err", &norm, e);
         }
         let in_place = self.durable_files.contains_key(&norm);
-        if self.hit(|s| &mut s.io_write, self.fault_config.io_error_on_write_bps) {
+        if self.hit(F_IO) {
             let (outcome, partial) = match self.rng.range_u64(3) {
                 0 => ("old", None),
                 1 => ("empty", Some(Vec::new())),
                 _ => ("torn", Some(data[..self.torn_cut_len(data.len())].to_vec())),
             };
             if let Some(bytes) = partial {
-                self.dirty_files.insert(
-                    norm.clone(),
-                    DirtyWrite {
-                        data: bytes,
-                        in_place_over_durable: in_place,
-                    },
-                );
+                self.dirty_files.insert(norm.clone(), (bytes, in_place));
             }
             return self.fail(
                 "fault.io_write",
@@ -1172,34 +1107,24 @@ impl Storage for SimPal {
                 Error::Io,
             );
         }
-        self.dirty_files.insert(
-            norm.clone(),
-            DirtyWrite {
-                data: data.to_vec(),
-                in_place_over_durable: in_place,
-            },
-        );
-        self.record(
-            "fs.write_dirty",
-            format!("{norm} len={} crc={:08x}", data.len(), crc32(data)),
-        );
+        self.dirty_files
+            .insert(norm.clone(), (data.to_vec(), in_place));
+        self.rec_crc("fs.write_dirty", &norm, data);
         Ok(())
     }
 
     fn sync_file(&mut self, path: &str) -> Result<()> {
-        let norm = self.norm_path(path, false, "fs.sync.err")?;
-        self.enforce_sandbox(CapabilityKind::WritePath, &norm, true)?;
-        self.check_ancestors(&norm, "fs.sync.err")?;
+        let norm = self.prep_path(path, false, CapabilityKind::WritePath, true, "fs.sync.err")?;
         if self.durable_dirs.contains(&norm) {
             return self.fail_code("fs.sync.err", &norm, Error::InvalidInput);
         }
         if !self.file_exists_now(&norm) {
             return self.fail_code("fs.sync.err", &norm, Error::NotFound);
         }
-        if self.hit(|s| &mut s.fsync, self.fault_config.fsync_error_bps) {
+        if self.hit(F_FSYNC) {
             let outcome = match self.dirty_files.remove(&norm) {
-                Some(p) if p.in_place_over_durable => self.resolve_dirty_entry_on_disk(&norm, p),
-                Some(p) => self.apply_partial_disk_outcome(&norm, p.data, "lost"),
+                Some((d, true)) => self.apply_partial_disk_outcome(&norm, d, "old"),
+                Some((d, false)) => self.apply_partial_disk_outcome(&norm, d, "lost"),
                 None => "clean",
             };
             return self.fail(
@@ -1208,25 +1133,22 @@ impl Storage for SimPal {
                 Error::Io,
             );
         }
-        if self.hit(
-            |s| &mut s.power_cut,
-            self.fault_config.power_cut_before_sync_bps,
-        ) {
-            self.record("fault.power_cut_before_sync", norm);
-            self.power_cut();
-            return Err(Error::PowerCut);
-        }
-        if let Some(pending) = self.dirty_files.remove(&norm) {
-            self.durable_files.insert(norm.clone(), pending.data);
+        self.maybe_power_cut("fault.power_cut_before_sync", &norm)?;
+        if let Some((d, _)) = self.dirty_files.remove(&norm) {
+            self.durable_files.insert(norm.clone(), d);
         }
         self.record("fs.sync", norm);
         Ok(())
     }
 
     fn sync_fs(&mut self, path: &str) -> Result<()> {
-        let norm = self.norm_path(path, true, "fs.sync_fs.err")?;
-        self.enforce_sandbox(CapabilityKind::WritePath, &norm, true)?;
-        self.check_ancestors(&norm, "fs.sync_fs.err")?;
+        let norm = self.prep_path(
+            path,
+            true,
+            CapabilityKind::WritePath,
+            true,
+            "fs.sync_fs.err",
+        )?;
         if !self.durable_dirs.contains(&norm) && !self.file_exists_now(&norm) {
             return self.fail_code("fs.sync_fs.err", &norm, Error::NotFound);
         }
@@ -1236,26 +1158,19 @@ impl Storage for SimPal {
             .filter(|k| path_under_prefix(k, &norm))
             .cloned()
             .collect();
-        if self.hit(|s| &mut s.fsync, self.fault_config.fsync_error_bps) {
+        if self.hit(F_FSYNC) {
             for k in &matching {
-                if let Some(pending) = self.dirty_files.remove(k) {
-                    let _ = self.resolve_dirty_entry_on_disk(k, pending);
+                if let Some(p) = self.dirty_files.remove(k) {
+                    let _ = self.resolve_dirty_entry_on_disk(k, p);
                 }
             }
             return self.fail("fault.fsync_err_fs", norm, Error::Io);
         }
-        if self.hit(
-            |s| &mut s.power_cut,
-            self.fault_config.power_cut_before_sync_bps,
-        ) {
-            self.record("fault.power_cut_sync_fs", norm);
-            self.power_cut();
-            return Err(Error::PowerCut);
-        }
+        self.maybe_power_cut("fault.power_cut_sync_fs", &norm)?;
         let flushed = matching.len();
         for k in matching {
-            if let Some(pending) = self.dirty_files.remove(&k) {
-                self.durable_files.insert(k, pending.data);
+            if let Some((d, _)) = self.dirty_files.remove(&k) {
+                self.durable_files.insert(k, d);
             }
         }
         self.record("fs.sync_fs", format!("{norm} flushed={flushed}"));
@@ -1266,40 +1181,20 @@ impl Storage for SimPal {
         let norm = self.norm_path(path, false, "fs.write_atomic.err")?;
         self.check_writable(&norm, "fs.write_atomic.err")?;
         if let Err(e) = self.ensure_ancestors_dirs(&norm) {
-            return self.fail("fs.write_atomic.err", format!("{norm} err={e:?}"), e);
+            return self.fail_code("fs.write_atomic.err", &norm, e);
         }
-        if self.hit(|s| &mut s.io_write, self.fault_config.io_error_on_write_bps) {
+        if self.hit(F_IO) {
             return self.fail("fault.io_write_atomic", norm, Error::Io);
         }
-        if self.hit(|s| &mut s.fsync, self.fault_config.fsync_error_bps) {
-            return self.apply_atomic_cut(
-                &norm,
-                "fault.fsync_err_atomic",
-                "pre_rename",
-                "post_rename",
-                Some(data),
-                false,
-            );
-        }
-        if self.hit(
-            |s| &mut s.power_cut,
-            self.fault_config.power_cut_before_sync_bps,
-        ) {
-            return self.apply_atomic_cut(
-                &norm,
-                "fault.power_cut_atomic",
-                "pre_rename",
-                "post_rename",
-                Some(data),
-                true,
-            );
+        let tags = ("fault.fsync_err_atomic", "fault.power_cut_atomic");
+        if let Some(res) =
+            self.try_atomic_fault(&norm, tags, ("pre_rename", "post_rename"), Some(data))
+        {
+            return res;
         }
         self.dirty_files.remove(&norm);
         self.durable_files.insert(norm.clone(), data.to_vec());
-        self.record(
-            "fs.write_atomic",
-            format!("{norm} len={} crc={:08x}", data.len(), crc32(data)),
-        );
+        self.rec_crc("fs.write_atomic", &norm, data);
         Ok(())
     }
 
@@ -1310,28 +1205,9 @@ impl Storage for SimPal {
         if !self.file_exists_now(&norm) {
             return self.fail_code("fs.remove.err", &norm, Error::NotFound);
         }
-        if self.hit(|s| &mut s.fsync, self.fault_config.fsync_error_bps) {
-            return self.apply_atomic_cut(
-                &norm,
-                "fault.fsync_err_remove",
-                "pre_unlink",
-                "post_unlink",
-                None,
-                false,
-            );
-        }
-        if self.hit(
-            |s| &mut s.power_cut,
-            self.fault_config.power_cut_before_sync_bps,
-        ) {
-            return self.apply_atomic_cut(
-                &norm,
-                "fault.power_cut_remove",
-                "pre_unlink",
-                "post_unlink",
-                None,
-                true,
-            );
+        let tags = ("fault.fsync_err_remove", "fault.power_cut_remove");
+        if let Some(res) = self.try_atomic_fault(&norm, tags, ("pre_unlink", "post_unlink"), None) {
+            return res;
         }
         self.dirty_files.remove(&norm);
         self.durable_files.remove(&norm);
@@ -1340,18 +1216,14 @@ impl Storage for SimPal {
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
-        let norm = self.norm_path(path, true, "fs.exists.err")?;
-        self.enforce_sandbox(CapabilityKind::ReadPath, &norm, false)?;
-        self.check_ancestors(&norm, "fs.exists.err")?;
+        let norm = self.prep_path(path, true, CapabilityKind::ReadPath, false, "fs.exists.err")?;
         let present = self.durable_dirs.contains(&norm) || self.file_exists_now(&norm);
         self.record("fs.exists", format!("{norm} present={present}"));
         Ok(present)
     }
 
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>> {
-        let norm = self.norm_path(prefix, true, "fs.list.err")?;
-        self.enforce_sandbox(CapabilityKind::ReadPath, &norm, false)?;
-        self.check_ancestors(&norm, "fs.list.err")?;
+        let norm = self.prep_path(prefix, true, CapabilityKind::ReadPath, false, "fs.list.err")?;
         if self.file_exists_now(&norm) {
             return self.fail_code("fs.list.err", &norm, Error::InvalidInput);
         }
@@ -1364,14 +1236,13 @@ impl Storage for SimPal {
             format!("{norm}/")
         };
         let mut names = BTreeSet::new();
-        for key in self
+        let all = self
             .durable_files
             .keys()
             .chain(self.dirty_files.keys())
-            .chain(self.durable_dirs.iter())
-        {
-            if let Some(rest) = key.strip_prefix(&base)
-                && let Some(child) = rest.split('/').next()
+            .chain(&self.durable_dirs);
+        for key in all {
+            if let Some(child) = key.strip_prefix(&base).and_then(|r| r.split('/').next())
                 && !child.is_empty()
                 && !is_internal_tmp_name(child)
             {
@@ -1404,22 +1275,26 @@ impl Storage for SimPal {
         {
             return self.fail_code("fs.mount.err", target, Error::InvalidInput);
         }
-        let norm = self.norm_path(target, true, "fs.mount.err")?;
-        self.enforce_sandbox(CapabilityKind::WritePath, &norm, true)?;
-        if self.file_exists_now(&norm) || self.check_ancestors_not_files(&norm).is_err() {
+        let norm = self.prep_path(
+            target,
+            true,
+            CapabilityKind::WritePath,
+            true,
+            "fs.mount.err",
+        )?;
+        if self.file_exists_now(&norm) {
             return self.fail_code("fs.mount.err", &norm, Error::InvalidInput);
         }
         if is_remount {
-            let Some(existing) = self.mounts.get_mut(&norm) else {
+            let Some(m) = self.mounts.get_mut(&norm) else {
                 return self.fail_code("fs.mount.err", &norm, Error::NotFound);
             };
-            existing.flags = flags;
-            existing.data = data.to_owned();
+            (m.flags, m.data) = (flags, data.to_owned());
             if !source.is_empty() {
-                existing.source = source.to_owned();
+                m.source = source.to_owned();
             }
             if !fstype.is_empty() {
-                existing.fstype = fstype.to_owned();
+                m.fstype = fstype.to_owned();
             }
         } else {
             if self.mounts.contains_key(&norm) {
@@ -1438,13 +1313,11 @@ impl Storage for SimPal {
                 },
             );
         }
-        self.record(
-            "fs.mount",
-            format!(
-                "src={source} tgt={norm} fs={fstype} flags={:#x} data={data}",
-                flags.bits()
-            ),
+        let d = format!(
+            "src={source} tgt={norm} fs={fstype} flags={:#x} data={data}",
+            flags.bits()
         );
+        self.record("fs.mount", d);
         Ok(())
     }
 
@@ -1476,9 +1349,8 @@ impl Power for SimPal {
         self.last_power_action = Some(action);
         self.record("power.request", format!("{action:?}"));
         if matches!(action, PowerAction::PowerOff | PowerAction::Reboot) {
-            // Model `sync()` prior to clean shutdown/reboot, matching `LinuxPal::request_power`.
-            for (path, dirty) in std::mem::take(&mut self.dirty_files) {
-                self.durable_files.insert(path, dirty.data);
+            for (path, (data, _)) in std::mem::take(&mut self.dirty_files) {
+                self.durable_files.insert(path, data);
             }
             self.power_cut();
         }
@@ -1488,27 +1360,13 @@ impl Power for SimPal {
 
 impl Net for SimPal {
     fn list_interfaces(&self) -> Result<Vec<NetInterface>> {
-        if self
-            .sandbox
-            .as_ref()
-            .is_some_and(|p| !p.has_any_grant(CapabilityKind::NetClient))
-        {
-            return self.fail(
-                "sandbox.deny",
-                String::from("NetClient list_interfaces"),
-                Error::PermissionDenied,
-            );
-        }
-        let out: Vec<_> = self
-            .net_interfaces
-            .values()
-            .filter(|i| {
-                self.sandbox
-                    .as_ref()
-                    .is_none_or(|p| p.allows_access(CapabilityKind::NetClient, &i.name, false))
-            })
-            .cloned()
-            .collect();
+        let out = self.filter_sandbox_list(
+            CapabilityKind::NetClient,
+            "NetClient list_interfaces",
+            self.net_interfaces
+                .values()
+                .map(|i| (i.name.clone(), i.clone())),
+        )?;
         self.record("net.list", format!("count={}", out.len()));
         Ok(out)
     }

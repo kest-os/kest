@@ -41,11 +41,9 @@ pub(crate) const S_IFMT: u32 = 0xf000;
 pub(crate) const S_IFDIR: u32 = 0x4000;
 pub(crate) const S_IFREG: u32 = 0x8000;
 const S_IFLNK: u32 = 0xa000;
-pub(crate) const UMOUNT_NOFOLLOW: i32 = 8;
 const RESOLVE_NO_SYMLINKS: u64 = 0x04;
 const RESOLVE_BENEATH: u64 = 0x08;
 
-pub(crate) const EPOLL_CLOEXEC: i32 = 0o2000000;
 pub(crate) const EPOLL_CTL_ADD: i32 = 1;
 pub(crate) const EPOLL_CTL_DEL: i32 = 2;
 pub(crate) const EPOLL_CTL_MOD: i32 = 3;
@@ -54,12 +52,6 @@ pub(crate) const EPOLLOUT: u32 = 0x004;
 pub(crate) const EPOLLERR: u32 = 0x008;
 pub(crate) const EPOLLHUP: u32 = 0x010;
 pub(crate) const EPOLLRDHUP: u32 = 0x2000;
-pub(crate) const CLOCK_MONOTONIC: i32 = 1;
-pub(crate) const TFD_CLOEXEC: i32 = 0o2000000;
-pub(crate) const TFD_NONBLOCK: i32 = 0o4000;
-pub(crate) const TFD_TIMER_ABSTIME: i32 = 1;
-pub(crate) const LINUX_REBOOT_CMD_RESTART: usize = 0x0123_4567;
-pub(crate) const LINUX_REBOOT_CMD_POWER_OFF: usize = 0x4321_fedc;
 
 const CLONE_NEWUTS: u64 = 0x0400_0000;
 const CLONE_NEWIPC: u64 = 0x0800_0000;
@@ -73,7 +65,7 @@ const LL_READ_FILE: u64 = 1 << 2;
 const LL_READ_DIR: u64 = 1 << 3;
 const LL_FS_V3: u64 = ((1 << 13) - 1) | (1 << 13) | (1 << 14); // v1 | REFER | TRUNCATE
 const LL_WRITE_DIR: u64 = 0x77be;
-const MAX_BPF: usize = 80;
+const MAX_BPF: usize = 128;
 
 // Privileged, escape, io_uring, new-mount-API, cross-process, and keyring syscalls (EPERM).
 const BLOCKED_SYSCALLS: [u32; 42] = [
@@ -82,24 +74,20 @@ const BLOCKED_SYSCALLS: [u32; 42] = [
     438, 248, 249, 250,
 ];
 
+// File-metadata mutation syscalls blocked (EPERM) when policy has no writable WritePath grant:
+// chmod/fchmod/chown/fchown/lchown/utime/setxattr/lsetxattr/fsetxattr/removexattr/lremovexattr/
+// fremovexattr/utimes/fchownat/futimesat/fchmodat/utimensat/fchmodat2/setxattrat/removexattrat/
+// file_setattr.
+const RO_METADATA_SYSCALLS: [u32; 21] = [
+    90, 91, 92, 93, 94, 132, 188, 189, 190, 197, 198, 199, 235, 260, 261, 268, 280, 452, 463, 466,
+    469,
+];
+
 #[repr(C, packed)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EpollEvent {
     pub events: u32,
     pub data: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Timespec {
-    pub tv_sec: i64,
-    pub tv_nsec: i64,
-}
-
-#[repr(C)]
-pub(crate) struct Itimerspec {
-    pub it_interval: Timespec,
-    pub it_value: Timespec,
 }
 
 #[repr(C)]
@@ -137,11 +125,25 @@ struct SockFprog {
     filter: *const SockFilter,
 }
 
+#[repr(C)]
+struct CapUserHeader {
+    version: u32,
+    pid: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapUserData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
 const _: () = {
-    assert!(size_of::<EpollEvent>() == 12 && size_of::<Timespec>() == 16);
-    assert!(size_of::<Itimerspec>() == 32 && size_of::<OpenHow>() == 24);
+    assert!(size_of::<EpollEvent>() == 12 && size_of::<OpenHow>() == 24);
     assert!(size_of::<LandlockRulesetAttr>() == 24 && size_of::<LandlockPathBeneathAttr>() == 12);
     assert!(size_of::<SockFilter>() == 8 && size_of::<SockFprog>() == 16);
+    assert!(size_of::<CapUserHeader>() == 8 && size_of::<[CapUserData; 2]>() == 24);
 };
 
 // SAFETY: Caller supplies a valid Linux x86_64 syscall number and ABI-conforming arguments.
@@ -209,20 +211,78 @@ fn own_fd(fd: i32) -> OwnedFd {
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
+fn map_fd(res: RawRes<i32>) -> Result<OwnedFd> {
+    res.map(own_fd).map_err(map_errno)
+}
+
 pub(crate) fn getpid() -> u32 {
     // SAFETY: `getpid(2)` (39) takes no arguments and never fails.
     (unsafe { raw_sys(39, 0, 0, 0, 0, 0) }) as u32
 }
 
+pub(crate) fn geteuid_egid() -> (u32, u32) {
+    // SAFETY: `geteuid(2)` (107) and `getegid(2)` (108) take no arguments and never fail.
+    unsafe {
+        (
+            raw_sys(107, 0, 0, 0, 0, 0) as u32,
+            raw_sys(108, 0, 0, 0, 0, 0) as u32,
+        )
+    }
+}
+
+/// Validate `spec.uid`/`spec.gid` against current `(euid, egid)` before `fork()`.
+pub(crate) fn validate_spawn_ids(
+    euid: u32,
+    egid: u32,
+    sandboxed: bool,
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> Result<Option<(u32, u32)>> {
+    if uid == Some(u32::MAX) || gid == Some(u32::MAX) {
+        return Err(Error::InvalidInput);
+    }
+    if euid == 0 {
+        match (sandboxed, uid, gid) {
+            (true, Some(u), Some(g)) if u != 0 && g != 0 => Ok(Some((u, g))),
+            (true, _, _) => Err(Error::PermissionDenied),
+            (false, None, None) | (false, Some(0), Some(0)) => Ok(None),
+            (false, u, g) => Ok(Some((u.unwrap_or(euid), g.unwrap_or(egid)))),
+        }
+    } else if uid.is_some_and(|u| u != euid) || gid.is_some_and(|g| g != egid) {
+        Err(Error::PermissionDenied)
+    } else {
+        Ok(None)
+    }
+}
+
+fn clear_caps_raw() -> RawRes<()> {
+    let mut hdr = CapUserHeader {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let data = [CapUserData::default(); 2];
+    let hp = (&mut hdr as *mut CapUserHeader) as usize;
+    // SAFETY: `hdr` and `data` match Linux v3 `capset(2)` (126) ABI and live across the syscall.
+    decode_raw(unsafe { raw_sys(126, hp, data.as_ptr() as usize, 0, 0, 0) }).map(|_| ())
+}
+
+fn drop_ids_async_signal_safe(uid: u32, gid: u32) -> RawRes<()> {
+    let (u, g) = (uid as usize, gid as usize);
+    // SAFETY: `setgroups(0, NULL)` (116) takes scalar count=0 and NULL pointer; async-signal-safe.
+    decode_raw(unsafe { raw_sys(116, 0, 0, 0, 0, 0) })?;
+    // SAFETY: `setresgid(2)` (119) takes scalar gids only; async-signal-safe.
+    decode_raw(unsafe { raw_sys(119, g, g, g, 0, 0) })?;
+    // SAFETY: `setresuid(2)` (117) takes scalar uids only; async-signal-safe.
+    decode_raw(unsafe { raw_sys(117, u, u, u, 0, 0) })?;
+    if uid != 0 {
+        clear_caps_raw()?;
+    }
+    Ok(())
+}
+
 fn close_raw(fd: i32) {
     // SAFETY: `close(2)` (3) takes an integer fd only.
     let _ = unsafe { raw_sys(3, fd as usize, 0, 0, 0, 0) };
-}
-
-fn dup2_raw(oldfd: i32, newfd: i32) -> RawRes<i32> {
-    let (a, b) = (oldfd as usize, newfd as usize);
-    // SAFETY: `dup2(2)` (33) takes scalar fds only and is async-signal-safe.
-    retry_eintr(|| unsafe { raw_sys(33, a, b, 0, 0, 0) }).map(|v| v as i32)
 }
 
 fn fcntl_set_cloexec_raw(fd: i32, cloexec: bool) -> RawRes<()> {
@@ -245,18 +305,23 @@ fn openat_cptr_raw(dirfd: i32, path_ptr: *const u8, flags: u64, mode: u64) -> Ra
     retry_eintr(|| unsafe { raw_sys(257, d, p, fl, md, 0) }).map(|fd| fd as i32)
 }
 
-fn write_all_raw(fd: i32, data: &[u8]) -> RawRes<()> {
+fn write_proc_self_raw(path_nul: &[u8], data: &[u8]) -> RawRes<()> {
+    let fd = openat_cptr_raw(AT_FDCWD, path_nul.as_ptr(), O_WRONLY | O_CLOEXEC, 0)?;
     let mut off = 0;
-    while off < data.len() {
+    let res = loop {
+        if off >= data.len() {
+            break Ok(());
+        }
         let (p, n) = (data[off..].as_ptr() as usize, data.len() - off);
         // SAFETY: `data[off..]` is valid readable memory of length `n`; async-signal-safe.
-        let written = retry_eintr(|| unsafe { raw_sys(1, fd as usize, p, n, 0, 0) })?;
-        if written == 0 {
-            return Err(32); // EPIPE
+        match retry_eintr(|| unsafe { raw_sys(1, fd as usize, p, n, 0, 0) }) {
+            Ok(0) => break Err(32), // EPIPE
+            Ok(w) => off += w,
+            Err(e) => break Err(e),
         }
-        off += written;
-    }
-    Ok(())
+    };
+    close_raw(fd);
+    res
 }
 
 fn openat2_raw(dirfd: i32, path: &CString, flags: u64, mode: u64, resolve: u64) -> RawRes<i32> {
@@ -276,14 +341,12 @@ fn openat2_raw(dirfd: i32, path: &CString, flags: u64, mode: u64, resolve: u64) 
 
 pub(crate) fn open_dir_abs(path: &str) -> Result<OwnedFd> {
     let c = cstr(path)?;
-    openat_cptr_raw(
+    map_fd(openat_cptr_raw(
         AT_FDCWD,
         c.as_ptr().cast(),
         O_RDONLY | O_DIRECTORY | O_CLOEXEC,
         0,
-    )
-    .map(own_fd)
-    .map_err(map_errno)
+    ))
 }
 
 pub(crate) fn openat_nofollow(dirfd: i32, name: &str, flags: u64, mode: u64) -> Result<OwnedFd> {
@@ -317,18 +380,18 @@ fn open_beneath_fallback(root_fd: i32, target: &str, flags: u64, mode: u64) -> R
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
     if parts.is_empty() {
-        return openat_cptr_raw(
+        let dot = cstr(".")?;
+        return map_fd(openat_cptr_raw(
             root_fd,
-            cstr(".")?.as_ptr().cast(),
+            dot.as_ptr().cast(),
             flags | O_NOFOLLOW,
             mode,
-        )
-        .map(own_fd)
-        .map_err(map_errno);
+        ));
     }
+    let dir_fl = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
     let mut owned: Option<OwnedFd> = None;
-    for (idx, seg) in parts.iter().enumerate() {
-        if *seg == ".." {
+    for (idx, &seg) in parts.iter().enumerate() {
+        if seg == ".." {
             return Err(Error::InvalidInput);
         }
         let cur = owned.as_ref().map_or(root_fd, AsRawFd::as_raw_fd);
@@ -336,11 +399,9 @@ fn open_beneath_fallback(root_fd: i32, target: &str, flags: u64, mode: u64) -> R
         let (fl, md) = if last {
             (flags | O_NOFOLLOW, mode)
         } else {
-            (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)
+            (dir_fl, 0)
         };
-        let next = openat_cptr_raw(cur, cstr(seg)?.as_ptr().cast(), fl, md)
-            .map(own_fd)
-            .map_err(map_errno)?;
+        let next = map_fd(openat_cptr_raw(cur, cstr(seg)?.as_ptr().cast(), fl, md))?;
         if last {
             if (flags & O_PATH) != 0 && (fstat_mode(next.as_raw_fd())? & S_IFMT) == S_IFLNK {
                 return Err(Error::PermissionDenied);
@@ -354,14 +415,12 @@ fn open_beneath_fallback(root_fd: i32, target: &str, flags: u64, mode: u64) -> R
 
 pub(crate) fn fstat_mode(fd: i32) -> Result<u32> {
     let mut buf = [0u8; 144];
-    let bp = buf.as_mut_ptr() as usize;
     // SAFETY: `buf` is a 144-byte stack buffer matching `sizeof(struct stat)` for `fstat(2)` (5).
-    raw_unit(unsafe { raw_sys(5, fd as usize, bp, 0, 0, 0) })?;
+    raw_unit(unsafe { raw_sys(5, fd as usize, buf.as_mut_ptr() as usize, 0, 0, 0) })?;
     Ok(u32::from_ne_bytes([buf[24], buf[25], buf[26], buf[27]]))
 }
 
 /// Count non-`.`/`..` entries in an already-open directory fd (`lseek(0)` + `getdents64`).
-/// Works even after Landlock blocks `/proc` because it operates solely on the held fd.
 pub(crate) fn count_dir_entries(fd: i32) -> Result<usize> {
     // SAFETY: `lseek(2)` (8) with SEEK_SET=0 takes scalar args only.
     raw_unit(unsafe { raw_sys(8, fd as usize, 0, 0, 0, 0) })?;
@@ -381,11 +440,11 @@ pub(crate) fn count_dir_entries(fd: i32) -> Result<usize> {
                 return Err(Error::Io);
             }
             let raw_name = &buf[pos + 19..pos + reclen];
-            let name = &raw_name[..raw_name
+            let end = raw_name
                 .iter()
                 .position(|&b| b == 0)
-                .unwrap_or(raw_name.len())];
-            if name != b"." && name != b".." {
+                .unwrap_or(raw_name.len());
+            if &raw_name[..end] != b"." && &raw_name[..end] != b".." {
                 count += 1;
                 if count > 1 {
                     return Ok(count);
@@ -424,14 +483,9 @@ pub(crate) fn unlinkat(dirfd: i32, name: &str, flags: i32) -> Result<()> {
 
 pub(crate) fn renameat(olddirfd: i32, old: &str, newdirfd: i32, new: &str) -> Result<()> {
     let (co, cn) = (cstr(old)?, cstr(new)?);
-    let (od, op, nd, np) = (
-        olddirfd as usize,
-        co.as_ptr() as usize,
-        newdirfd as usize,
-        cn.as_ptr() as usize,
-    );
+    let (od, nd) = (olddirfd as usize, newdirfd as usize);
     // SAFETY: `co` and `cn` are NUL-terminated and alive across `renameat(2)` (264).
-    raw_unit(unsafe { raw_sys(264, od, op, nd, np, 0) })
+    raw_unit(unsafe { raw_sys(264, od, co.as_ptr() as usize, nd, cn.as_ptr() as usize, 0) })
 }
 
 pub(crate) fn fsync_fd(fd: i32) -> Result<()> {
@@ -453,16 +507,12 @@ fn getsockopt_i32(fd: i32, optname: usize) -> RawRes<i32> {
 }
 
 pub(crate) fn verify_unix_stream_fd(fd: i32) -> Result<()> {
-    if fd < 0 {
-        return Err(Error::InvalidInput);
-    }
     // SO_DOMAIN=39 (AF_UNIX=1), SO_TYPE=3 (SOCK_STREAM=1)
-    let dom = getsockopt_i32(fd, 39).map_err(|_| Error::InvalidInput)?;
-    let ty = getsockopt_i32(fd, 3).map_err(|_| Error::InvalidInput)?;
-    if dom != 1 || ty != 1 {
-        return Err(Error::InvalidInput);
+    if fd >= 0 && getsockopt_i32(fd, 39) == Ok(1) && getsockopt_i32(fd, 3) == Ok(1) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput)
     }
-    Ok(())
 }
 
 pub(crate) fn adopt_owned_unix_stream(fd: OwnedFd) -> Result<UnixStream> {
@@ -509,13 +559,14 @@ pub(crate) fn mount(
     raw_unit(unsafe { raw_sys(165, sp, tp, fp, flags as usize, dp) })
 }
 
-pub(crate) fn umount2(target: &str, flags: i32) -> Result<()> {
+pub(crate) fn umount_nofollow(target: &str) -> Result<()> {
     let c_tgt = cstr(target)?;
-    // SAFETY: `c_tgt` is NUL-terminated and alive across `umount2(2)` (166).
-    raw_unit(unsafe { raw_sys(166, c_tgt.as_ptr() as usize, flags as usize, 0, 0, 0) })
+    // SAFETY: `c_tgt` is NUL-terminated and alive across `umount2(2)` (166, UMOUNT_NOFOLLOW=8).
+    raw_unit(unsafe { raw_sys(166, c_tgt.as_ptr() as usize, 8, 0, 0, 0) })
 }
 
-pub(crate) fn reboot(cmd: usize) -> Result<()> {
+pub(crate) fn reboot_machine(restart: bool) -> Result<()> {
+    let cmd = if restart { 0x0123_4567 } else { 0x4321_fedc };
     // SAFETY: `reboot(2)` (169) with standard magic values and null arg pointer touches no user memory.
     raw_unit(unsafe { raw_sys(169, 0xfee1_dead, 672_274_793, cmd, 0, 0) })
 }
@@ -539,9 +590,9 @@ pub(crate) fn wait4_nohang(pid: i32) -> Result<Option<(u32, i32)>> {
     }
 }
 
-pub(crate) fn epoll_create1(flags: i32) -> Result<OwnedFd> {
-    // SAFETY: `epoll_create1(2)` (291) takes scalar flags only.
-    raw_fd(unsafe { raw_sys(291, flags as usize, 0, 0, 0, 0) })
+pub(crate) fn epoll_create_cloexec() -> Result<OwnedFd> {
+    // SAFETY: `epoll_create1(EPOLL_CLOEXEC)` (291) takes scalar flags only.
+    raw_fd(unsafe { raw_sys(291, 0o2000000, 0, 0, 0, 0) })
 }
 
 pub(crate) fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: Option<&EpollEvent>) -> Result<()> {
@@ -551,11 +602,11 @@ pub(crate) fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: Option<&EpollEvent>)
 }
 
 pub(crate) fn epoll_wait(epfd: i32, events: &mut [EpollEvent], timeout_ms: i32) -> Result<usize> {
-    let (p, n, to) = (
+    let (p, n) = (
         events.as_mut_ptr() as usize,
         events.len().min(i32::MAX as usize),
-        timeout_ms as isize as usize,
     );
+    let to = timeout_ms as isize as usize;
     // SAFETY: `events` provides writable storage for `n` `EpollEvent` entries (`epoll_wait` 232).
     match decode_raw(unsafe { raw_sys(232, epfd as usize, p, n, to, 0) }) {
         Ok(cnt) => Ok(cnt),
@@ -564,15 +615,26 @@ pub(crate) fn epoll_wait(epfd: i32, events: &mut [EpollEvent], timeout_ms: i32) 
     }
 }
 
-pub(crate) fn timerfd_create(clockid: i32, flags: i32) -> Result<OwnedFd> {
-    // SAFETY: `timerfd_create(2)` (283) takes scalar arguments only.
-    raw_fd(unsafe { raw_sys(283, clockid as usize, flags as usize, 0, 0, 0) })
-}
-
-pub(crate) fn timerfd_settime(fd: i32, flags: i32, new_val: &Itimerspec) -> Result<()> {
-    let np = (new_val as *const Itimerspec) as usize;
-    // SAFETY: `new_val` points to a valid `Itimerspec`; old_value pointer is NULL (`timerfd_settime` 286).
-    raw_unit(unsafe { raw_sys(286, fd as usize, flags as usize, np, 0, 0) })
+pub(crate) fn create_timerfd_ns(rem_ns: u64) -> Result<OwnedFd> {
+    // SAFETY: `timerfd_create(CLOCK_MONOTONIC=1, TFD_CLOEXEC|TFD_NONBLOCK)` (283) takes scalars only.
+    let tfd = raw_fd(unsafe { raw_sys(283, 1, 0o2004000, 0, 0, 0) })?;
+    let (flags, spec): (usize, [i64; 4]) = if rem_ns == 0 {
+        (1, [0, 0, 0, 1]) // TFD_TIMER_ABSTIME at 1ns (already expired)
+    } else {
+        (
+            0,
+            [
+                0,
+                0,
+                (rem_ns / 1_000_000_000) as i64,
+                (rem_ns % 1_000_000_000) as i64,
+            ],
+        )
+    };
+    let (fd, sp) = (tfd.as_raw_fd() as usize, spec.as_ptr() as usize);
+    // SAFETY: `spec` is `[i64; 4]` (32 bytes) matching `struct itimerspec` for `timerfd_settime` (286).
+    raw_unit(unsafe { raw_sys(286, fd, flags, sp, 0, 0) })?;
+    Ok(tfd)
 }
 
 pub(crate) fn pidfd_open_raw(pid: u32, flags: u32) -> RawRes<OwnedFd> {
@@ -593,88 +655,100 @@ fn access_for_grant(kind: CapabilityKind, read_only: bool, is_dir: bool) -> u64 
     }
 }
 
-fn build_seccomp_program(allow_network: bool) -> ([SockFilter; MAX_BPF], usize) {
-    struct Bpf([SockFilter; MAX_BPF], usize);
-    impl Bpf {
-        fn raw(&mut self, code: u16, jt: u8, jf: u8, k: u32) {
-            self.0[self.1] = SockFilter { code, jt, jf, k };
-            self.1 += 1;
-        }
-        fn jmp(&mut self, code: u16, t: Option<usize>, f: Option<usize>, k: u32) {
-            let jt = t.map_or(0, |d| u8::try_from(d - self.1 - 1).expect("bpf jt"));
-            let jf = f.map_or(0, |d| u8::try_from(d - self.1 - 1).expect("bpf jf"));
-            self.raw(code, jt, jf, k);
-        }
-    }
-    let ret_allow = 4 + 1 + 1 + BLOCKED_SYSCALLS.len() + 3 + if allow_network { 0 } else { 5 };
+fn build_seccomp_program(
+    allow_network: bool,
+    allow_metadata_write: bool,
+) -> ([SockFilter; MAX_BPF], usize) {
+    let meta: &[u32] = if allow_metadata_write {
+        &[]
+    } else {
+        &RO_METADATA_SYSCALLS
+    };
+    let ret_allow = 6
+        + BLOCKED_SYSCALLS.len()
+        + meta.len()
+        + if allow_metadata_write { 0 } else { 5 }
+        + 3
+        + if allow_network { 0 } else { 5 };
     let (ret_eperm, ret_enosys) = (ret_allow + 1, ret_allow + 2);
     assert!(ret_enosys < MAX_BPF);
-    let mut b = Bpf([SockFilter::default(); MAX_BPF], 0);
-    b.raw(0x20, 0, 0, 4); // LD_W_ABS arch
-    b.raw(0x15, 1, 0, 0xC000_003E); // JEQ AUDIT_ARCH_X86_64
-    b.raw(0x06, 0, 0, 0x8000_0000); // RET KILL_PROCESS
-    b.raw(0x20, 0, 0, 0); // LD_W_ABS nr
-    b.jmp(0x35, Some(ret_eperm), None, 0x4000_0000); // JGE x32 -> EPERM
-    b.jmp(0x15, Some(ret_enosys), None, 435); // JEQ clone3 -> ENOSYS
-    for &nr in &BLOCKED_SYSCALLS {
-        b.jmp(0x15, Some(ret_eperm), None, nr);
+    let (mut buf, mut n) = ([SockFilter::default(); MAX_BPF], 0usize);
+    macro_rules! raw {
+        ($c:expr, $jt:expr, $jf:expr, $k:expr) => {{
+            buf[n] = SockFilter {
+                code: $c,
+                jt: $jt,
+                jf: $jf,
+                k: $k,
+            };
+            n += 1;
+        }};
     }
-    b.raw(0x15, 0, 2, 56); // JEQ clone
-    b.raw(0x20, 0, 0, 16); // LD_W_ABS args[0] low
-    b.jmp(0x45, Some(ret_eperm), Some(ret_allow), CLONE_NEW_ALL); // JSET CLONE_NEW*
+    macro_rules! off {
+        ($dst:expr) => {
+            u8::try_from($dst - n - 1).expect("bpf jmp")
+        };
+    }
+    raw!(0x20, 0, 0, 4); // LD_W_ABS arch
+    raw!(0x15, 1, 0, 0xC000_003E); // JEQ AUDIT_ARCH_X86_64
+    raw!(0x06, 0, 0, 0x8000_0000); // RET KILL_PROCESS
+    raw!(0x20, 0, 0, 0); // LD_W_ABS nr
+    raw!(0x35, off!(ret_eperm), 0, 0x4000_0000); // JGE x32 -> EPERM
+    raw!(0x15, off!(ret_enosys), 0, 435); // JEQ clone3 -> ENOSYS
+    for &nr in BLOCKED_SYSCALLS.iter().chain(meta) {
+        raw!(0x15, off!(ret_eperm), 0, nr);
+    }
+    if !allow_metadata_write {
+        // Block inode-flag ioctls (FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR, FS_IOC32_SETFLAGS) -> EPERM.
+        raw!(0x15, 0, 4, 16); // JEQ ioctl; skip 4 -> clone if not ioctl
+        raw!(0x20, 0, 0, 24); // LD_W_ABS args[1] low (ioctl cmd)
+        raw!(0x15, off!(ret_eperm), 0, 0x4008_6602);
+        raw!(0x15, off!(ret_eperm), 0, 0x401c_5820);
+        raw!(0x15, off!(ret_eperm), off!(ret_allow), 0x4004_6602);
+    }
+    raw!(0x15, 0, 2, 56); // JEQ clone
+    raw!(0x20, 0, 0, 16); // LD_W_ABS args[0] low
+    raw!(0x45, off!(ret_eperm), off!(ret_allow), CLONE_NEW_ALL);
     if !allow_network {
-        b.jmp(0x15, None, Some(ret_allow), 41); // JEQ socket
-        b.raw(0x20, 0, 0, 16); // args[0] low
-        b.jmp(0x15, None, Some(ret_eperm), 1); // AF_UNIX
-        b.raw(0x20, 0, 0, 20); // args[0] high
-        b.jmp(0x15, Some(ret_allow), Some(ret_eperm), 0);
+        raw!(0x15, 0, off!(ret_allow), 41); // JEQ socket
+        raw!(0x20, 0, 0, 16); // args[0] low
+        raw!(0x15, 0, off!(ret_eperm), 1); // AF_UNIX
+        raw!(0x20, 0, 0, 20); // args[0] high
+        raw!(0x15, off!(ret_allow), off!(ret_eperm), 0);
     }
-    assert_eq!(b.1, ret_allow);
-    b.raw(0x06, 0, 0, 0x7fff_0000); // RET ALLOW
-    b.raw(0x06, 0, 0, 0x0005_0000 | (EPERM as u32)); // RET EPERM
-    b.raw(0x06, 0, 0, 0x0005_0000 | (ENOSYS as u32)); // RET ENOSYS
-    (b.0, b.1)
+    assert_eq!(n, ret_allow);
+    raw!(0x06, 0, 0, 0x7fff_0000); // RET ALLOW
+    raw!(0x06, 0, 0, 0x0005_0000 | (EPERM as u32)); // RET EPERM
+    raw!(0x06, 0, 0, 0x0005_0000 | (ENOSYS as u32)); // RET ENOSYS
+    (buf, n)
 }
 
-struct IdMap([u8; 32], usize);
-impl IdMap {
-    fn new(host_id: u32) -> Self {
-        let (mut buf, s) = ([0u8; 32], format!("0 {host_id} 1\n"));
-        buf[..s.len()].copy_from_slice(s.as_bytes());
-        Self(buf, s.len())
-    }
-    fn as_bytes(&self) -> &[u8] {
-        &self.0[..self.1]
-    }
-}
-
-fn write_proc_self_raw(path_nul: &[u8], data: &[u8]) -> RawRes<()> {
-    let fd = openat_cptr_raw(AT_FDCWD, path_nul.as_ptr(), O_WRONLY | O_CLOEXEC, 0)?;
-    let res = write_all_raw(fd, data);
-    close_raw(fd);
-    res
-}
-
-struct PreparedRule {
-    fd: OwnedFd,
-    allowed_access: u64,
+fn fmt_id_map(host_id: u32) -> ([u8; 32], usize) {
+    let (mut buf, s) = ([0u8; 32], format!("0 {host_id} 1\n"));
+    buf[..s.len()].copy_from_slice(s.as_bytes());
+    (buf, s.len())
 }
 
 /// Pre-opened, heap-free-on-apply kernel sandbox state (Landlock ABI >= 3 + seccomp-BPF + namespaces).
 pub(crate) struct PreparedSandbox {
     abi: u32,
     handled_fs: u64,
-    rules: Vec<PreparedRule>,
+    rules: Vec<(OwnedFd, u64)>,
     unshare_flags: u64,
     write_userns_maps: bool,
-    uid_map: IdMap,
-    gid_map: IdMap,
+    drop_ids: Option<(u32, u32)>,
+    uid_map: ([u8; 32], usize),
+    gid_map: ([u8; 32], usize),
     bpf: [SockFilter; MAX_BPF],
     bpf_len: usize,
 }
 
 impl PreparedSandbox {
-    pub(crate) fn prepare(policy: &SandboxPolicy, already_sandboxed: bool) -> Result<Self> {
+    pub(crate) fn prepare(
+        policy: &SandboxPolicy,
+        already_sandboxed: bool,
+        drop_ids: Option<(u32, u32)>,
+    ) -> Result<Self> {
         policy.validate()?;
         // SAFETY: Landlock ABI probe (`landlock_create_ruleset` 444, flags=VERSION=1).
         let abi = decode_raw(unsafe { raw_sys(444, 0, 0, 1, 0, 0) }).map_err(map_errno)? as u32;
@@ -684,56 +758,39 @@ impl PreparedSandbox {
         let handled_fs = LL_FS_V3 | if abi >= 5 { 1 << 15 } else { 0 };
         let allow_net = policy.has_any_grant(CapabilityKind::NetClient)
             || policy.has_any_grant(CapabilityKind::NetBind);
-        // SAFETY: `geteuid(2)` (107) and `getegid(2)` (108) take no arguments and never fail.
-        let (euid, egid) = unsafe {
-            (
-                raw_sys(107, 0, 0, 0, 0, 0) as u32,
-                raw_sys(108, 0, 0, 0, 0, 0) as u32,
-            )
-        };
+        let (euid, egid) = geteuid_egid();
         let base_ns = CLONE_NEWIPC | CLONE_NEWUTS | if allow_net { 0 } else { CLONE_NEWNET };
         let (unshare_flags, write_userns_maps) = match (already_sandboxed, euid) {
             (true, _) => (0, false),
             (false, 0) => (base_ns, false),
             (false, _) => (CLONE_NEWUSER | base_ns, true),
         };
-        let (bpf, bpf_len) = build_seccomp_program(allow_net);
+        let (bpf, bpf_len) = build_seccomp_program(allow_net, policy.has_writable_path());
         let mut rules = Vec::new();
         for g in &policy.grants {
-            if !matches!(
-                g.kind,
-                CapabilityKind::ReadPath | CapabilityKind::WritePath | CapabilityKind::ProcessSpawn
-            ) {
+            if access_for_grant(g.kind, g.read_only, true) == 0 {
                 continue;
             }
-            let cpath = cstr(if g.scope == "*" {
-                "/"
-            } else {
-                g.scope.as_str()
-            })?;
-            let raw =
-                match openat2_raw(AT_FDCWD, &cpath, O_PATH | O_CLOEXEC, 0, RESOLVE_NO_SYMLINKS) {
-                    Err(ENOSYS) => openat_cptr_raw(
-                        AT_FDCWD,
-                        cpath.as_ptr().cast(),
-                        O_PATH | O_NOFOLLOW | O_CLOEXEC,
-                        0,
-                    ),
-                    other => other,
-                };
+            let cpath = cstr(if g.scope == "*" { "/" } else { &g.scope })?;
+            let p_fl = O_PATH | O_CLOEXEC;
+            let raw = match openat2_raw(AT_FDCWD, &cpath, p_fl, 0, RESOLVE_NO_SYMLINKS) {
+                Err(ENOSYS) => {
+                    openat_cptr_raw(AT_FDCWD, cpath.as_ptr().cast(), p_fl | O_NOFOLLOW, 0)
+                }
+                other => other,
+            };
             let fd = match raw {
                 Ok(fd) => own_fd(fd),
                 Err(ENOENT) => continue,
                 Err(e) => return Err(map_errno(e)),
             };
-            let mode = fstat_mode(fd.as_raw_fd())?;
-            if (mode & S_IFMT) == S_IFLNK {
+            let mode = fstat_mode(fd.as_raw_fd())? & S_IFMT;
+            if mode == S_IFLNK {
                 return Err(Error::PermissionDenied);
             }
-            let allowed_access =
-                access_for_grant(g.kind, g.read_only, (mode & S_IFMT) == S_IFDIR) & handled_fs;
-            if allowed_access != 0 {
-                rules.push(PreparedRule { fd, allowed_access });
+            let access = access_for_grant(g.kind, g.read_only, mode == S_IFDIR) & handled_fs;
+            if access != 0 {
+                rules.push((fd, access));
             }
         }
         Ok(Self {
@@ -742,15 +799,15 @@ impl PreparedSandbox {
             rules,
             unshare_flags,
             write_userns_maps,
-            uid_map: IdMap::new(euid),
-            gid_map: IdMap::new(egid),
+            drop_ids,
+            uid_map: fmt_id_map(euid),
+            gid_map: fmt_id_map(egid),
             bpf,
             bpf_len,
         })
     }
 
-    /// Apply namespaces, userns uid/gid maps, `NO_NEW_PRIVS`, Landlock, and seccomp(`TSYNC`).
-    /// Returns `Err((mutated_kernel_state, errno))`; strictly async-signal-safe (zero heap allocs).
+    /// Apply namespaces, userns maps, optional uid/gid+cap drop, `NO_NEW_PRIVS`, Landlock, and seccomp(`TSYNC`).
     pub(crate) fn apply_async_signal_safe(&self) -> core::result::Result<(), (bool, i32)> {
         let mut mutated = false;
         if self.unshare_flags != 0 {
@@ -759,21 +816,28 @@ impl PreparedSandbox {
             decode_raw(unsafe { raw_sys(272, f, 0, 0, 0, 0) }).map_err(|e| (false, e))?;
             mutated = true;
             if self.write_userns_maps {
-                write_proc_self_raw(b"/proc/self/setgroups\0", b"deny").map_err(|e| (true, e))?;
-                write_proc_self_raw(b"/proc/self/uid_map\0", self.uid_map.as_bytes())
-                    .map_err(|e| (true, e))?;
-                write_proc_self_raw(b"/proc/self/gid_map\0", self.gid_map.as_bytes())
-                    .map_err(|e| (true, e))?;
+                let maps: [(&[u8], &[u8]); 3] = [
+                    (b"/proc/self/setgroups\0", b"deny"),
+                    (b"/proc/self/uid_map\0", &self.uid_map.0[..self.uid_map.1]),
+                    (b"/proc/self/gid_map\0", &self.gid_map.0[..self.gid_map.1]),
+                ];
+                for (p, d) in maps {
+                    write_proc_self_raw(p, d).map_err(|e| (true, e))?;
+                }
             }
+        }
+        if let Some((uid, gid)) = self.drop_ids {
+            drop_ids_async_signal_safe(uid, gid).map_err(|e| (true, e))?;
+            mutated = true;
         }
         // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS=38, 1)` (157) takes scalars only and is async-signal-safe.
         decode_raw(unsafe { raw_sys(157, 38, 1, 0, 0, 0) }).map_err(|e| (mutated, e))?;
         mutated = true;
-
+        let scoped = if self.abi >= 6 { 0x3 } else { 0 };
         let attr = LandlockRulesetAttr {
             handled_access_fs: self.handled_fs,
             handled_access_net: 0,
-            scoped: if self.abi >= 6 { 0x3 } else { 0 },
+            scoped,
         };
         let sz = if self.abi >= 6 {
             size_of::<LandlockRulesetAttr>()
@@ -784,11 +848,10 @@ impl PreparedSandbox {
         // SAFETY: `attr` is a valid stack `LandlockRulesetAttr` alive across `landlock_create_ruleset` (444).
         let raw_rfd = unsafe { raw_sys(444, ap, sz, 0, 0, 0) };
         let rfd = decode_raw(raw_rfd).map_err(|e| (mutated, e))? as i32;
-
-        for rule in &self.rules {
+        for (fd, allowed_access) in &self.rules {
             let pa = LandlockPathBeneathAttr {
-                allowed_access: rule.allowed_access,
-                parent_fd: rule.fd.as_raw_fd(),
+                allowed_access: *allowed_access,
+                parent_fd: fd.as_raw_fd(),
             };
             let pp = (&pa as *const LandlockPathBeneathAttr) as usize;
             // SAFETY: `pa` is packed `LandlockPathBeneathAttr` alive across `landlock_add_rule` (445, PATH_BENEATH=1).
@@ -801,21 +864,13 @@ impl PreparedSandbox {
         let r = unsafe { raw_sys(446, rfd as usize, 0, 0, 0, 0) };
         close_raw(rfd);
         decode_raw(r).map_err(|e| (mutated, e))?;
-
         let prog = SockFprog {
             len: self.bpf_len as u16,
             filter: self.bpf.as_ptr(),
         };
         let sp = (&prog as *const SockFprog) as usize;
         // SAFETY: `prog` references `self.bpf` across `seccomp(SET_MODE_FILTER=1, TSYNC=1)` (317).
-        let sr = unsafe { raw_sys(317, 1, 1, sp, 0, 0) };
-        decode_seccomp_tsync(sr).map_err(|e| (true, e))?;
-        Ok(())
-    }
-
-    pub(crate) fn apply_current_process(&self) -> core::result::Result<(), (bool, Error)> {
-        self.apply_async_signal_safe()
-            .map_err(|(m, e)| (m, map_errno(e)))
+        decode_seccomp_tsync(unsafe { raw_sys(317, 1, 1, sp, 0, 0) }).map_err(|e| (true, e))
     }
 }
 
@@ -823,19 +878,23 @@ pub(crate) fn configure_child_pre_exec(
     cmd: &mut Command,
     ipc_fd: Option<i32>,
     sandbox: Option<PreparedSandbox>,
+    drop_ids: Option<(u32, u32)>,
 ) {
     // SAFETY: Closure executes strictly async-signal-safe syscalls with zero heap allocation.
     unsafe {
         cmd.pre_exec(move || {
+            let ioe = io::Error::from_raw_os_error;
             if let Some(ref sb) = sandbox {
-                sb.apply_async_signal_safe()
-                    .map_err(|(_, e)| io::Error::from_raw_os_error(e))?;
+                sb.apply_async_signal_safe().map_err(|(_, e)| ioe(e))?;
+            } else if let Some((uid, gid)) = drop_ids {
+                drop_ids_async_signal_safe(uid, gid).map_err(ioe)?;
             }
             if let Some(src_fd) = ipc_fd {
                 if src_fd != 3 {
-                    dup2_raw(src_fd, 3).map_err(io::Error::from_raw_os_error)?;
+                    // SAFETY: `dup2(2)` (33) takes scalar fds only and is async-signal-safe.
+                    retry_eintr(|| raw_sys(33, src_fd as usize, 3, 0, 0, 0)).map_err(ioe)?;
                 }
-                fcntl_set_cloexec_raw(3, false).map_err(io::Error::from_raw_os_error)?;
+                fcntl_set_cloexec_raw(3, false).map_err(ioe)?;
             }
             Ok(())
         });
@@ -844,12 +903,34 @@ pub(crate) fn configure_child_pre_exec(
 
 #[cfg(test)]
 mod tests {
-    use super::{EPERM, decode_seccomp_tsync};
+    use super::*;
 
     #[test]
-    fn seccomp_tsync_rejects_positive_tid_return() {
+    fn seccomp_tsync_bpf_capset_and_spawn_id_validation() {
         assert_eq!(decode_seccomp_tsync(0), Ok(()));
         assert_eq!(decode_seccomp_tsync(4242), Err(EPERM));
         assert_eq!(decode_seccomp_tsync(-22), Err(22));
+        assert_eq!(clear_caps_raw(), Ok(()));
+        for n in [false, true] {
+            assert!(build_seccomp_program(n, false).1 > build_seccomp_program(n, true).1);
+        }
+        let (v, d, inv) = (
+            validate_spawn_ids,
+            Err(Error::PermissionDenied),
+            Err(Error::InvalidInput),
+        );
+        assert_eq!(v(0, 0, true, None, None), d);
+        assert_eq!(v(0, 0, true, Some(0), Some(65534)), d);
+        assert_eq!(v(0, 0, true, Some(65534), Some(0)), d);
+        assert_eq!(v(0, 0, true, Some(u32::MAX), Some(65534)), inv);
+        assert_eq!(v(0, 0, true, Some(65534), Some(u32::MAX)), inv);
+        assert_eq!(v(0, 0, false, Some(u32::MAX), None), inv);
+        assert_eq!(v(0, 0, false, None, Some(u32::MAX)), inv);
+        assert_eq!(v(0, 0, true, Some(9), Some(9)), Ok(Some((9, 9))));
+        assert_eq!(v(0, 0, false, None, None), Ok(None));
+        assert_eq!(v(9, 9, true, None, None), Ok(None));
+        assert_eq!(v(9, 9, true, Some(9), Some(9)), Ok(None));
+        assert_eq!(v(9, 9, true, Some(8), Some(9)), d);
+        assert_eq!(v(9, 9, false, Some(0), Some(0)), d);
     }
 }
