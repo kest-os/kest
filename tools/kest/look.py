@@ -1618,6 +1618,7 @@ def run_scene_kvm(
     vmlinuz = Path(kernel_info["vmlinuz"])
     initrd = Path(initrd_info["path"])
     vm_cfg = tier2._vm_config(mem_mb=LOOK_VM_MEM_MB)
+    vm_cfg["append"] = f"{vm_cfg['append']} vt.global_cursor_default=0"
     base_cmd = tier2._base_qemu_cmd(vmlinuz, initrd, vm_cfg)
 
     render_mode = spec.bug_render_mode if plant_pixel_bug else spec.render_mode
