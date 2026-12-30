@@ -388,6 +388,10 @@ fn sim_sandbox_traversal_reflexivity_monotonic_and_spawn_validation() {
         ),
         Err(Error::NotFound)
     );
+    let mut rbuf = [0u8; 32];
+    assert_eq!(sim.recv(ch_b, &mut rbuf).unwrap(), b"pre-sandbox".len());
+    assert_eq!(sim.send(ch_a, b"blocked"), Err(Error::PermissionDenied));
+
     let child_narrow = SandboxPolicy::new().with_grant(
         OwnedCapabilityGrant::new(CapabilityKind::ReadPath, "/data/home/sub", true).unwrap(),
     );
@@ -399,6 +403,8 @@ fn sim_sandbox_traversal_reflexivity_monotonic_and_spawn_validation() {
         )
         .is_ok()
     );
+    // Passed endpoint is consumed/closed in parent on successful spawn.
+    assert_eq!(sim.recv(ch_b, &mut rbuf), Err(Error::NotFound));
 
     // Read-only enforcement on mutating ops.
     assert!(sim.battery_status().is_ok());
@@ -423,9 +429,6 @@ fn sim_sandbox_traversal_reflexivity_monotonic_and_spawn_validation() {
         sim.set_interface_up("eth0", false),
         Err(Error::PermissionDenied)
     );
-    let mut rbuf = [0u8; 32];
-    assert_eq!(sim.recv(ch_b, &mut rbuf).unwrap(), b"pre-sandbox".len());
-    assert_eq!(sim.send(ch_a, b"blocked"), Err(Error::PermissionDenied));
     assert_eq!(
         sim.spawn(&ProcessSpec::new("/bin/sh")),
         Err(Error::PermissionDenied)
@@ -934,6 +937,7 @@ fn run_storage_conformance<S: Storage>(store: &mut S) {
     store.write_atomic("/data/state/.config", b"dot").unwrap();
     store.write_file("/data/state/z.bin", b"zed").unwrap();
     store.sync_file("/data/state/z.bin").unwrap();
+    store.sync_fs("/data/state").unwrap();
     assert_eq!(
         store.list_dir("/data/state").unwrap(),
         vec![".config", "a.bin", "z.bin"]
@@ -1220,10 +1224,10 @@ fn linux_pal_concurrent_write_atomic_long_names_permissions_symlinks_and_try_exi
         assert_eq!(probe, Err(Error::PermissionDenied));
     }
 
-    // 6. LinuxPal Process & honest Unavailable checks.
+    // 6. LinuxPal Process, real Landlock deny-by-default spawn, and honest Unavailable checks.
     assert_eq!(
         pal.spawn(&ProcessSpec::new("/bin/true").with_sandbox(SandboxPolicy::new())),
-        Err(Error::Unavailable)
+        Err(Error::PermissionDenied)
     );
     let pid = pal
         .spawn(&ProcessSpec::new("/bin/true").clear_env(true))
@@ -1238,12 +1242,16 @@ fn linux_pal_concurrent_write_atomic_long_names_permissions_symlinks_and_try_exi
     }
     assert_eq!(reaped, Some((pid, ExitStatus::Exited(0))));
     assert_eq!(pal.list_outputs(), Err(Error::Unavailable));
-    assert_eq!(pal.battery_status(), Err(Error::Unavailable));
-    assert_eq!(pal.list_interfaces(), Err(Error::Unavailable));
+    match pal.battery_status() {
+        Ok(bat) => assert!(bat.percent <= 100),
+        Err(Error::Unavailable) => {}
+        Err(other) => panic!("unexpected battery_status error: {other:?}"),
+    }
     assert_eq!(
-        pal.apply_sandbox(&SandboxPolicy::new()),
+        pal.request_power(PowerAction::Suspend),
         Err(Error::Unavailable)
     );
+    assert_eq!(pal.list_interfaces(), Err(Error::Unavailable));
 
     let _ = fs::remove_dir_all(&tmp);
     let _ = fs::remove_dir_all(&outside);

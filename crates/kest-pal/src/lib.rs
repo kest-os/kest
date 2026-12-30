@@ -4,10 +4,12 @@
 //! 10 narrow traits in [`traits`], backed by [`LinuxPal`] on Linux/KVM and [`SimPal`] in
 //! deterministic host simulation.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod linux;
 pub mod sim;
+#[allow(unsafe_code)]
+pub(crate) mod syscall;
 pub mod traits;
 pub mod types;
 
@@ -16,6 +18,6 @@ pub use sim::{FaultConfig, MAX_CHANNEL_QUEUE, SimFault, SimPal, SimRng, TraceEnt
 pub use traits::{AsyncIO, Clock, Display, Input, Ipc, Net, Pal, Power, Process, Sandbox, Storage};
 pub use types::{
     BatteryState, BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent,
-    IoEvent, IoInterest, IoSource, IoToken, NetInterface, OwnedCapabilityGrant, Pid, PowerAction,
-    ProcessSpec, SandboxPolicy, Signal,
+    IoEvent, IoInterest, IoSource, IoToken, MountEntry, MountFlags, NetInterface,
+    OwnedCapabilityGrant, Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal,
 };

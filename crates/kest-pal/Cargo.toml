@@ -10,3 +10,7 @@ kest-proto = { path = "../kest-proto" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "sandbox_kernel"
+harness = false
