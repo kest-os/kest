@@ -11,6 +11,7 @@ pub mod dhcp;
 pub mod manager;
 pub mod netlink;
 pub mod types;
+pub mod wifi;
 
 pub use backend::{NetBackend, PalNetBackend, SimDhcpServer, SimFaults, SimNetBackend};
 pub use dhcp::{
@@ -25,4 +26,8 @@ pub use netlink::{
 pub use types::{
     DnsConfig, Ipv4Addr, Ipv4Cidr, LinkInfo, LinkOperState, MAX_DNS_SERVERS, MAX_IFACE_NAME_LEN,
     MAX_SEARCH_DOMAINS, MacAddr, NetSnapshot, NetStatus, RouteEntry, WifiState,
+};
+pub use wifi::{
+    MAX_SSID_LEN, MAX_WIFI_PROFILES, WifiManager, WifiProfile, WifiScanResult, WifiSecurity,
+    validate_ssid,
 };

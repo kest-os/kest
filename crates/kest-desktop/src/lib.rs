@@ -17,6 +17,7 @@ pub use protocol::{
     read_bounded_line, setup_mounts, synthesize_sine_u8, write_dsp_tone,
 };
 pub use session::{
-    DesktopSession, INSPECTOR_BANNER, KEY_F1, KEY_F2, PRIMARY_BANNER, SceneKind,
+    DesktopSession, INSPECTOR_BANNER, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_F1, KEY_F2,
+    KEY_MUTE, KEY_SLEEP, KEY_VOLUMEDOWN, KEY_VOLUMEUP, PRIMARY_BANNER, SceneKind,
     deterministic_status, theme_label,
 };

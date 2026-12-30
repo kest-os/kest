@@ -16,7 +16,7 @@ use kest_gfx::{
     Color, DrawCmd, DrawList, Framebuffer, GpuProbeReport, PixelFormat, Rect, Renderer, TextureId,
     TextureStore, probe_gpu_capabilities, render_full,
 };
-use kest_pal::{Clock, Process, Storage};
+use kest_pal::{BatteryState, Clock, Power, Process, Storage};
 use kest_proto::{Error, Result};
 use kest_shell::{
     DesktopShell, QuickSettingControl, ShellAction, SystemStatus, ThemePalette, Urgency,
@@ -37,9 +37,15 @@ pub const INSPECTOR_BANNER: &str = "Kest Inspector\r\n\
      WCAG:    AA verified\r\n\
      Restarts: 0\r\n";
 
-/// Linux evdev function keys mapped to interactive shell shortcuts.
+/// Linux evdev function & laptop media keys mapped to interactive shell shortcuts.
 pub const KEY_F1: u16 = 59;
 pub const KEY_F2: u16 = 60;
+pub const KEY_MUTE: u16 = 113;
+pub const KEY_VOLUMEDOWN: u16 = 114;
+pub const KEY_VOLUMEUP: u16 = 115;
+pub const KEY_SLEEP: u16 = 142;
+pub const KEY_BRIGHTNESSDOWN: u16 = 224;
+pub const KEY_BRIGHTNESSUP: u16 = 225;
 
 const DEFAULT_LOCK_PIN: &str = "1234";
 const TERM_TEXTURE_BASE: u64 = 0x1000_0000;
@@ -171,6 +177,8 @@ pub struct DesktopSession {
     apps: Option<AppManager>,
     cursor_x: i32,
     cursor_y: i32,
+    battery_pct: Option<u8>,
+    battery_charging: bool,
     frame_count: u64,
     restarts: u64,
     width: u32,
@@ -244,6 +252,8 @@ impl DesktopSession {
             apps,
             cursor_x: (width / 2) as i32,
             cursor_y: (height / 2) as i32,
+            battery_pct: None,
+            battery_charging: false,
             frame_count: 0,
             restarts: 0,
             width,
@@ -465,11 +475,64 @@ impl DesktopSession {
             };
             SystemStatus {
                 clock_label: None,
-                battery_pct: None,
-                battery_charging: false,
+                battery_pct: self.battery_pct,
+                battery_charging: self.battery_charging,
                 network_label,
                 volume_pct,
             }
+        }
+    }
+
+    /// Refresh cached laptop battery telemetry from `kest_pal::Power::battery_status()`.
+    pub fn update_battery_status<P: Power>(&mut self, pal: &P) {
+        if let Ok(st) = pal.battery_status() {
+            self.battery_pct = Some(st.percent.min(100));
+            self.battery_charging = matches!(st.state, BatteryState::Charging | BatteryState::Full);
+        }
+    }
+
+    fn commit_media_key<P: Storage + Clock>(
+        &mut self,
+        keycode: u16,
+        pal: &mut P,
+    ) -> Result<Option<String>> {
+        match keycode {
+            KEY_MUTE => {
+                let muted = !matches!(
+                    self.store.get("audio.muted"),
+                    Some(OwnedStateValue::Bool(true))
+                );
+                let mut tx = self.store.begin();
+                tx.set("audio.muted", OwnedStateValue::Bool(muted))?;
+                let _ = self.store.commit(pal, tx)?;
+                Ok(Some(format!("KEST_AUDIO_MUTE muted={muted}")))
+            }
+            KEY_VOLUMEDOWN | KEY_VOLUMEUP => {
+                let cur = match self.store.get("audio.volume") {
+                    Some(OwnedStateValue::Int(v)) => (*v).clamp(0, 100),
+                    _ => 75,
+                };
+                let delta = if keycode == KEY_VOLUMEUP { 5 } else { -5 };
+                let next = (cur + delta).clamp(0, 100);
+                let mut tx = self.store.begin();
+                tx.set("audio.volume", OwnedStateValue::Int(next))?;
+                let _ = self.store.commit(pal, tx)?;
+                Ok(Some(format!("KEST_AUDIO_VOLUME volume={next}")))
+            }
+            KEY_BRIGHTNESSDOWN | KEY_BRIGHTNESSUP => {
+                let cur = match self.store.get("display.brightness") {
+                    Some(OwnedStateValue::Int(v)) => (*v).clamp(5, 100),
+                    _ => 80,
+                };
+                let delta = if keycode == KEY_BRIGHTNESSUP { 10 } else { -10 };
+                let next = (cur + delta).clamp(5, 100);
+                let mut tx = self.store.begin();
+                tx.set("display.brightness", OwnedStateValue::Int(next))?;
+                let _ = self.store.commit(pal, tx)?;
+                Ok(Some(format!("KEST_BRIGHTNESS brightness={next}")))
+            }
+            KEY_SLEEP => Ok(Some(String::from("KEST_SUSPEND_REQUESTED"))),
+            _ => Ok(None),
         }
     }
 
@@ -1000,7 +1063,7 @@ impl DesktopSession {
             ShellAction::PassThrough => {}
         }
 
-        // 3. Function-key interactive shortcuts (F1 = launcher, F2 = live theme toggle).
+        // 3. Function-key & laptop media-key interactive shortcuts.
         if !mods.super_key && !mods.ctrl && !mods.alt {
             if keycode == KEY_F1 {
                 self.shell.launcher_mut().toggle();
@@ -1009,6 +1072,17 @@ impl DesktopSession {
             if keycode == KEY_F2 {
                 let next = self.toggle_theme_live(pal)?;
                 return Ok(Some(self.theme_switched_marker(next)));
+            }
+            if matches!(
+                keycode,
+                KEY_MUTE
+                    | KEY_VOLUMEDOWN
+                    | KEY_VOLUMEUP
+                    | KEY_BRIGHTNESSDOWN
+                    | KEY_BRIGHTNESSUP
+                    | KEY_SLEEP
+            ) {
+                return self.commit_media_key(keycode, pal);
             }
         }
 
