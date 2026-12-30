@@ -1,0 +1,21 @@
+[package]
+name = "kest-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "kest"
+path = "src/main.rs"
+
+[dependencies]
+kest-proto = { path = "../kest-proto" }
+kest-pal = { path = "../kest-pal" }
+kest-state = { path = "../kest-state" }
+kest-store = { path = "../kest-store" }
+kest-cap = { path = "../kest-cap" }
+kest-apps = { path = "../kest-apps" }
