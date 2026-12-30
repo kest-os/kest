@@ -481,6 +481,14 @@ fn handle_serial_command_inner<P: Storage + Clock + Net>(
         );
     }
 
+    if let Some(rest) = trimmed.strip_prefix("BENCH_FRAMES ") {
+        let count = rest.trim().parse::<usize>().unwrap_or(0).clamp(1, 240);
+        return Some(match run_bench_frames(count, session, renderer, pal) {
+            Ok(msg) => CommandOutcome::single(msg),
+            Err(e) => CommandOutcome::single(format!("ERR bench: {e}")),
+        });
+    }
+
     Some(CommandOutcome::single(format!(
         "ERR unknown command: {trimmed}"
     )))
@@ -664,6 +672,40 @@ fn run_live_wayland_client_test<P: Storage + Clock>(
     Ok(format!(
         "WAYLAND_CLIENT_OK windows={} client_pixels={client_pixels}",
         session.window_count()
+    ))
+}
+
+fn run_bench_frames<P: Storage + Clock>(
+    count: usize,
+    session: &mut DesktopSession,
+    renderer: &mut Renderer,
+    pal: &mut P,
+) -> kest_proto::Result<String> {
+    let mut times_us = Vec::with_capacity(count);
+    for _ in 0..count {
+        let t0 = pal.now_monotonic_ns();
+        let _ = session.render_to_renderer(renderer, pal)?;
+        times_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
+    }
+    times_us.sort_unstable();
+    let pct = |p: usize| {
+        times_us
+            .get((times_us.len().saturating_sub(1) * p) / 100)
+            .copied()
+            .unwrap_or(0)
+    };
+    let ts0 = pal.now_monotonic_ns();
+    let _ = session.toggle_theme_live(pal)?;
+    let render_res = session.render_to_renderer(renderer, pal);
+    let theme_switch_us = pal.now_monotonic_ns().saturating_sub(ts0) / 1_000;
+    let _ = session.toggle_theme_live(pal);
+    let _ = render_res?;
+    Ok(format!(
+        "BENCH_FRAMES_OK frames={count} p50_us={} p95_us={} p99_us={} max_us={} theme_switch_us={theme_switch_us}",
+        pct(50),
+        pct(95),
+        pct(99),
+        times_us.last().copied().unwrap_or(0),
     ))
 }
 

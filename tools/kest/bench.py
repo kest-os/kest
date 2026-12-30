@@ -67,6 +67,21 @@ TIMESTAMP_RESOLUTION_NOTE = (
 _PRINTK_RE = re.compile(r"\[\s*(\d+)\.(\d+)\]\s*(.*)$")
 _ANSI_ESC_RE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z]|c)")
 _KEST_READY_RE = re.compile(r"^KEST_INIT_READY(?:\s|$)")
+_KEST_MEMINFO_RE = re.compile(
+    r"^KEST_MEMINFO\s+"
+    r"mem_total_kb=(\d+)\s+"
+    r"mem_avail_kb=(\d+)\s+"
+    r"mem_used_kb=(\d+)(?:\s|$)"
+)
+_BENCH_FRAMES_RE = re.compile(
+    r"^BENCH_FRAMES_OK\s+"
+    r"frames=(\d+)\s+"
+    r"p50_us=(\d+)\s+"
+    r"p95_us=(\d+)\s+"
+    r"p99_us=(\d+)\s+"
+    r"max_us=(\d+)\s+"
+    r"theme_switch_us=(\d+)(?:\s|$)"
+)
 _UBUNTU_PROVISION_RE = re.compile(r"^UBUNTU_PROVISION_COMPLETE(?:\s|$)")
 _UBUNTU_READY_RE = re.compile(
     r"^UBUNTU_BENCH_READY\s+"
@@ -603,6 +618,19 @@ class TimestampedSerial:
     def lines(self) -> list[tuple[float, str]]:
         return list(self._lines)
 
+    def send_line(self, text: str) -> None:
+        data = (text.rstrip("\r\n") + "\n").encode("utf-8")
+        view = memoryview(data)
+        sent = 0
+        while sent < len(data):
+            _, writable, _ = select.select([], [self._conn], [], 5.0)
+            if not writable:
+                raise TimeoutError("timed out writing to serial socket")
+            n = self._conn.send(view[sent:])
+            if n == 0:
+                raise BrokenPipeError("serial socket closed during write")
+            sent += n
+
     def _finish_eof(self) -> None:
         self.eof_seen = True
         if self._line_buf:
@@ -972,12 +1000,78 @@ def run_kest_cold_boot(
         )
         mem_kb = sample_proc_memory_kb(proc.pid)
         full_text = _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="Kest")
+        lines = serial.lines()
+        guest_total_mb: float | None = None
+        guest_used_mb: float | None = None
+        for _ts, ln in lines:
+            m = _KEST_MEMINFO_RE.match(ln.strip())
+            if m is not None:
+                guest_total_mb = round(int(m.group(1)) / 1024.0, 2)
+                guest_used_mb = round(int(m.group(3)) / 1024.0, 2)
+                break
         return {
             "boot_ms": round(ready_wall_ms, 2),
             "host_rss_mb": round(mem_kb["VmRSS"] / 1024.0, 2),
             "host_rss_anon_mb": round(mem_kb.get("RssAnon", 0) / 1024.0, 2),
-            "lines": serial.lines(),
+            "guest_mem_total_mb": guest_total_mb,
+            "guest_mem_used_mb": guest_used_mb,
+            "lines": lines,
             "serial_text": full_text,
+        }
+
+
+def run_kest_desktop_bench(
+    root: Path,
+    vmlinuz: Path,
+    slot_pool: tier2.MemorySlotPool,
+    *,
+    frames: int = 60,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Boot Kest desktop in KVM (virtio-gpu-pci) and measure cold boot + p50/p95/p99 frame latency."""
+    desktop_bin, _ = tier2.build_kest_desktop(root)
+    cache_dir = tier2.workspace_cache_root(root)
+    desktop_initrd = tier2.pack_initrd(desktop_bin, cache_dir / "initrds")
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(slot_pool.acquire())
+        extra = [
+            "-kernel", str(vmlinuz),
+            "-initrd", str(desktop_initrd["path"]),
+            "-append", KEST_BENCH_APPEND,
+            "-device", "virtio-gpu-pci",
+        ]
+        proc, serial, qmp, cmd, _t0 = _launch_bench_vm(stack, extra, prefix="kest-desktop-bench-")
+        ready_wall_ms, _ = serial.wait_for_line(
+            lambda ln: ln.strip().startswith("KEST_DESKTOP_READY"),
+            timeout_s=timeout_s,
+            proc=proc,
+        )
+        serial.wait_for_line(
+            lambda ln: _KEST_READY_RE.match(ln.strip()) is not None,
+            timeout_s=timeout_s,
+            proc=proc,
+        )
+        mem_kb = sample_proc_memory_kb(proc.pid)
+        serial.send_line(f"BENCH_FRAMES {frames}")
+        _, bench_line = serial.wait_for_line(
+            lambda ln: _BENCH_FRAMES_RE.match(ln.strip()) is not None
+            or ln.strip().startswith("ERR bench:"),
+            timeout_s=timeout_s,
+            proc=proc,
+        )
+        m = _BENCH_FRAMES_RE.match(bench_line.strip())
+        if m is None:
+            raise RuntimeError(f"Kest desktop frame benchmark failed: {bench_line.strip()}")
+        _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="KestDesktop")
+        return {
+            "desktop_boot_ms": round(ready_wall_ms, 2),
+            "host_rss_mb": round(mem_kb["VmRSS"] / 1024.0, 2),
+            "frames": int(m.group(1)),
+            "p50_us": int(m.group(2)),
+            "p95_us": int(m.group(3)),
+            "p99_us": int(m.group(4)),
+            "max_us": int(m.group(5)),
+            "theme_switch_us": int(m.group(6)),
         }
 
 
@@ -1389,9 +1483,21 @@ def format_bench_table(report: dict[str, Any]) -> str:
         ),
         (
             "Guest MemUsed (MemTotal-Avail)",
-            "n/a (Phase 1)",
+            (
+                f"{k['guest_mem_used_mb']['median']:.1f} MB"
+                if k.get("guest_mem_used_mb") is not None
+                else "n/a (Phase 1)"
+            ),
             f"{u['guest_mem_used_mb']['median']:.1f} MB",
-            "guest-reported (Ubuntu only)",
+            (
+                _fmt_ratio(
+                    k["guest_mem_used_mb"]["median"],
+                    u["guest_mem_used_mb"]["median"],
+                    unit="MB",
+                )
+                if k.get("guest_mem_used_mb") is not None
+                else "guest-reported (Ubuntu only)"
+            ),
         ),
         (
             "Base image size (compressed/packed)",
@@ -1432,6 +1538,20 @@ def format_bench_table(report: dict[str, Any]) -> str:
         f"  total_kest_loc:         {ws['total_kest_loc']} LOC across {ws['crate_count']} crate(s)",
         f"  dependencies:           {ws['direct_crate_count']} direct / {ws['transitive_crate_count']} transitive",
     ]
+    desk = report.get("desktop")
+    if isinstance(desk, dict):
+        lines.extend(
+            [
+                "",
+                "Desktop & Compositor (Kest KVM, virtio-gpu-pci):",
+                f"  desktop_cold_boot_ms:   {desk['desktop_boot_ms']:.1f} ms  (KEST_DESKTOP_READY)",
+                f"  desktop_host_rss_mb:    {desk['host_rss_mb']:.1f} MB",
+                f"  frame_latency_us (n={desk['frames']}): "
+                f"p50={desk['p50_us']} us | p95={desk['p95_us']} us | "
+                f"p99={desk['p99_us']} us | max={desk['max_us']} us",
+                f"  live_theme_switch_us:   {desk['theme_switch_us']} us  (0 restarts, StateStore + render)",
+            ]
+        )
     return "\n".join(lines)
 
 
@@ -1564,6 +1684,13 @@ def cmd_bench(
         kest_boot_stats = compute_stats([r["boot_ms"] for r in kest_runs])
         kest_rss_stats = compute_stats([r["host_rss_mb"] for r in kest_runs])
         kest_anon_stats = compute_stats([r["host_rss_anon_mb"] for r in kest_runs])
+        kest_guest_used_vals = [r["guest_mem_used_mb"] for r in kest_runs if r.get("guest_mem_used_mb") is not None]
+        kest_guest_used_stats = compute_stats(kest_guest_used_vals) if kest_guest_used_vals else None
+        kest_guest_total_mb = next(
+            (r["guest_mem_total_mb"] for r in kest_runs if r.get("guest_mem_total_mb") is not None),
+            None,
+        )
+        desktop_metrics = run_kest_desktop_bench(root, vmlinuz, slot_pool)
 
         ubuntu_boot_stats = compute_stats([r["boot_ms"] for r in ubuntu_runs])
         ubuntu_uptime_stats = compute_stats([r["kernel_uptime_ms"] for r in ubuntu_runs])
@@ -1599,7 +1726,10 @@ def cmd_bench(
                 "cold_boot_ms": kest_boot_stats,
                 "host_rss_mb": kest_rss_stats,
                 "host_rss_anon_mb": kest_anon_stats,
+                "guest_mem_used_mb": kest_guest_used_stats,
+                "guest_mem_total_mb": kest_guest_total_mb,
             },
+            "desktop": desktop_metrics,
             "ubuntu": {
                 "release": lock["release"],
                 "build": lock["build"],
@@ -1624,6 +1754,11 @@ def cmd_bench(
                 "boot_speedup_x": safe_ratio(ubuntu_boot_stats["median"], kest_boot_stats["median"]),
                 "host_rss_reduction_x": safe_ratio(ubuntu_rss_stats["median"], kest_rss_stats["median"]),
                 "host_rss_anon_reduction_x": safe_ratio(ubuntu_anon_stats["median"], kest_anon_stats["median"]),
+                "guest_mem_reduction_x": (
+                    safe_ratio(ubuntu_guest_used_stats["median"], kest_guest_used_stats["median"])
+                    if kest_guest_used_stats is not None
+                    else None
+                ),
                 "base_image_reduction_x": safe_ratio(source_mb, kest_base_mb),
             },
             "workspace": workspace_metrics,

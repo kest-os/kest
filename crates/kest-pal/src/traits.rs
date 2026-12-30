@@ -4,8 +4,8 @@ use kest_proto::{CapabilityKind, Result};
 
 use crate::types::{
     BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent, IoEvent,
-    IoInterest, IoSource, IoToken, MountFlags, NamespaceIds, NetInterface, Pid, PowerAction,
-    ProcessSpec, SandboxPolicy, Signal,
+    IoInterest, IoSource, IoToken, MemoryStats, MountFlags, NamespaceIds, NetInterface, Pid,
+    PowerAction, ProcessSpec, SandboxPolicy, Signal,
 };
 
 /// Monotonic and wall-clock time source.
@@ -97,9 +97,12 @@ pub trait Storage {
     fn umount(&mut self, target: &str) -> Result<()>;
 }
 
-/// System battery inspection and power transitions.
+/// System battery inspection, memory telemetry, and power transitions.
 pub trait Power {
     fn battery_status(&self) -> Result<BatteryStatus>;
+    fn memory_stats(&self) -> Result<MemoryStats> {
+        Err(kest_proto::Error::Unavailable)
+    }
     fn request_power(&mut self, action: PowerAction) -> Result<()>;
 }
 

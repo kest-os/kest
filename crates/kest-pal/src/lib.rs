@@ -18,6 +18,6 @@ pub use sim::{FaultConfig, MAX_CHANNEL_QUEUE, SimFault, SimPal, SimRng, TraceEnt
 pub use traits::{AsyncIO, Clock, Display, Input, Ipc, Net, Pal, Power, Process, Sandbox, Storage};
 pub use types::{
     BatteryState, BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent,
-    IoEvent, IoInterest, IoSource, IoToken, MountEntry, MountFlags, NamespaceIds, NetInterface,
-    OwnedCapabilityGrant, Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal,
+    IoEvent, IoInterest, IoSource, IoToken, MemoryStats, MountEntry, MountFlags, NamespaceIds,
+    NetInterface, OwnedCapabilityGrant, Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal,
 };

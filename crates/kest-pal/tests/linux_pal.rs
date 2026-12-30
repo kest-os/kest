@@ -597,3 +597,17 @@ fn shared_current_namespaces_and_sim_spawn_uid_gid_hardening() {
     .unwrap();
     assert_ne!(s_a.trace_digest(), s_b.trace_digest());
 }
+
+#[test]
+fn linux_and_sim_power_memory_stats() {
+    let linux = LinuxPal::new(std::env::temp_dir());
+    let m = linux.memory_stats().unwrap();
+    assert!(m.total_kb > 0);
+    assert!(m.available_kb <= m.total_kb);
+    assert_eq!(m.used_kb(), m.total_kb - m.available_kb);
+
+    let sim = SimPal::new(42);
+    let sm = sim.memory_stats().unwrap();
+    assert_eq!(sm.total_kb, 524_288);
+    assert_eq!(sm.used_kb(), 24_288);
+}

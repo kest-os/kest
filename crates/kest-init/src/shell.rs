@@ -15,8 +15,8 @@ use kest_cap::{
     spawn_sandboxed_with_options,
 };
 use kest_pal::{
-    ChannelId, IoInterest, IoSource, IoToken, Ipc, LinuxPal, NamespaceIds, Pal, Pid, PowerAction,
-    ProcessSpec,
+    ChannelId, IoInterest, IoSource, IoToken, Ipc, LinuxPal, NamespaceIds, Pal, Pid, Power,
+    PowerAction, ProcessSpec,
 };
 use kest_proto::{Error, Result};
 use kest_state::{OwnedStateValue, validate_prefix};
@@ -912,6 +912,15 @@ pub fn run_pid1_main_loop<E: SystemEnv>(mut pal: LinuxPal, rt: InitRuntime, env:
         let _ = writeln!(writer, "{s}");
         let _ = writer.flush();
     };
+    let mem = lock_state(&shared).pal.memory_stats();
+    if let Ok(m) = mem {
+        emit(&format!(
+            "KEST_MEMINFO mem_total_kb={} mem_avail_kb={} mem_used_kb={}",
+            m.total_kb,
+            m.available_kb,
+            m.used_kb()
+        ));
+    }
     emit(READY_BANNER);
     let rx = spawn_console_reader();
 
