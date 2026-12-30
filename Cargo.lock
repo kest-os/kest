@@ -11,6 +11,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kest-compositor"
+version = "0.1.0"
+dependencies = [
+ "kest-gfx",
+ "kest-pal",
+ "kest-proto",
+ "kest-state",
+ "kest-wayland",
+]
+
+[[package]]
 name = "kest-gfx"
 version = "0.1.0"
 dependencies = [

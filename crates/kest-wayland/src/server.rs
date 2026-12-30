@@ -2553,6 +2553,12 @@ impl WaylandServer {
         }
     }
 
+    pub fn clear_keyboard_focus(&mut self) {
+        if let Some((c, s)) = self.seat_focus.keyboard_focus.take() {
+            self.clear_keyboard_focus_on(c, s, true);
+        }
+    }
+
     pub fn set_keyboard_focus(&mut self, cid: ClientId, surf_id: u32) -> Result<u32> {
         if !self
             .clients
@@ -2578,18 +2584,14 @@ impl WaylandServer {
             w.put_object(surf_id);
             w.put_u32_array(&pressed)
         })?;
-        self.fanout_u32s(
-            cid,
-            false,
-            wl_keyboard::evt::MODIFIERS,
-            &[
-                serial,
-                mods.depressed,
-                mods.latched,
-                mods.locked,
-                mods.group,
-            ],
-        )?;
+        let m = [
+            serial,
+            mods.depressed,
+            mods.latched,
+            mods.locked,
+            mods.group,
+        ];
+        self.fanout_u32s(cid, false, wl_keyboard::evt::MODIFIERS, &m)?;
         let sel = self.clipboard.clone();
         if let Some(nc) = self.clients.get_mut(&cid) {
             if prev.map(|(c, _)| c) != Some(cid) {
@@ -2613,34 +2615,53 @@ impl WaylandServer {
     }
 
     pub fn send_key(&mut self, time_ms: u32, key: u32, state: KeyState) -> Result<u32> {
+        let keys = &mut self.seat_focus.pressed_keys;
         match state {
-            KeyState::Pressed if !self.seat_focus.pressed_keys.contains(&key) => {
-                self.seat_focus.pressed_keys.push(key)
-            }
-            KeyState::Released => self.seat_focus.pressed_keys.retain(|&k| k != key),
+            KeyState::Pressed if !keys.contains(&key) => keys.push(key),
+            KeyState::Released => keys.retain(|&k| k != key),
             KeyState::Pressed => {}
         }
-        let serial = self.next_serial();
+        let s = self.next_serial();
         self.fanout_focused(
             false,
             wl_keyboard::evt::KEY,
-            &[serial, time_ms, key, state as u32],
+            &[s, time_ms, key, state as u32],
         )?;
-        Ok(serial)
+        Ok(s)
     }
 
-    pub fn send_modifiers(&mut self, mods: ModifiersState) -> Result<u32> {
-        self.seat_focus.modifiers = mods;
-        let serial = self.next_serial();
-        let v = [
-            serial,
-            mods.depressed,
-            mods.latched,
-            mods.locked,
-            mods.group,
-        ];
+    pub fn send_modifiers(&mut self, m: ModifiersState) -> Result<u32> {
+        self.seat_focus.modifiers = m;
+        let s = self.next_serial();
+        let v = [s, m.depressed, m.latched, m.locked, m.group];
         self.fanout_focused(false, wl_keyboard::evt::MODIFIERS, &v)?;
-        Ok(serial)
+        Ok(s)
+    }
+
+    pub fn clear_pointer_focus(&mut self) {
+        if let Some((c, s)) = self.seat_focus.pointer_focus.take() {
+            let ser = self.next_serial();
+            let _ = self.fanout_u32s(c, true, wl_pointer::evt::LEAVE, &[ser, s]);
+        }
+    }
+
+    pub fn request_clipboard_transfer(&mut self, mime: &str, fd: WireFd) -> Result<u64> {
+        let sel = self.clipboard.clone().ok_or(Error::NotFound)?;
+        if !sel.mime_types.iter().any(|m| m == mime) {
+            return Err(Error::InvalidInput);
+        }
+        let c = self
+            .clients
+            .get_mut(&sel.source_client)
+            .ok_or(Error::NotFound)?;
+        if !c.objects.contains_key(&sel.source_id) {
+            return Err(Error::NotFound);
+        }
+        c.tx.message(sel.source_id, wl_data_source::evt::SEND, |w| {
+            w.put_string(mime)?;
+            w.put_fd(fd)
+        })?;
+        Ok(sel.generation)
     }
 
     pub fn set_pointer_focus(
@@ -2650,34 +2671,28 @@ impl WaylandServer {
         sx: WlFixed,
         sy: WlFixed,
     ) -> Result<u32> {
-        if !self
-            .clients
-            .get(&cid)
-            .is_some_and(|c| c.surfaces.contains_key(&surf_id))
-        {
+        if self.surface(cid, surf_id).is_none() {
             return Err(Error::NotFound);
         }
-        if let Some((old_c, old_s)) = self.seat_focus.pointer_focus
-            && (old_c, old_s) != (cid, surf_id)
-        {
-            let s = self.next_serial();
-            let _ = self.fanout_u32s(old_c, true, wl_pointer::evt::LEAVE, &[s, old_s]);
+        if self.seat_focus.pointer_focus != Some((cid, surf_id)) {
+            self.clear_pointer_focus();
         }
-        let serial = self.next_serial();
+        let s = self.next_serial();
         self.seat_focus.pointer_focus = Some((cid, surf_id));
         self.seat_focus.pointer_pos = (sx, sy);
-        let v = [serial, surf_id, sx.raw() as u32, sy.raw() as u32];
-        self.fanout_u32s(cid, true, wl_pointer::evt::ENTER, &v)?;
-        Ok(serial)
+        self.fanout_u32s(
+            cid,
+            true,
+            wl_pointer::evt::ENTER,
+            &[s, surf_id, sx.raw() as u32, sy.raw() as u32],
+        )?;
+        Ok(s)
     }
 
     pub fn send_pointer_motion(&mut self, time_ms: u32, sx: WlFixed, sy: WlFixed) -> Result<()> {
         self.seat_focus.pointer_pos = (sx, sy);
-        self.fanout_focused(
-            true,
-            wl_pointer::evt::MOTION,
-            &[time_ms, sx.raw() as u32, sy.raw() as u32],
-        )
+        let v = [time_ms, sx.raw() as u32, sy.raw() as u32];
+        self.fanout_focused(true, wl_pointer::evt::MOTION, &v)
     }
 
     pub fn send_pointer_button(
@@ -2686,13 +2701,10 @@ impl WaylandServer {
         button: u32,
         state: ButtonState,
     ) -> Result<u32> {
-        let serial = self.next_serial();
-        self.fanout_focused(
-            true,
-            wl_pointer::evt::BUTTON,
-            &[serial, time_ms, button, state as u32],
-        )?;
-        Ok(serial)
+        let s = self.next_serial();
+        let v = [s, time_ms, button, state as u32];
+        self.fanout_focused(true, wl_pointer::evt::BUTTON, &v)?;
+        Ok(s)
     }
 
     pub fn send_pointer_axis(
