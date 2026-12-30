@@ -648,3 +648,91 @@ fn premultiplied_argb8888_blending_and_subrect_crop() {
         }
     }
 }
+
+#[test]
+fn span_fast_paths_match_clipped_reference_bit_for_bit() {
+    let mut textures = TextureStore::new();
+    let tex_id = TextureId(77);
+    let (tw, th) = (40u32, 32u32);
+    let mut tex_px = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        for x in 0..tw {
+            let off = ((y * tw + x) * 4) as usize;
+            tex_px[off] = ((x * 5 + y * 3) & 0xFF) as u8;
+            tex_px[off + 1] = ((x * 7 + y * 11) & 0xFF) as u8;
+            tex_px[off + 2] = ((x * 13 + y * 2) & 0xFF) as u8;
+            // Deliberately non-0xFF padding byte in Xrgb8888 to verify output forces 0xFF.
+            tex_px[off + 3] = ((x + y) & 0x7F) as u8;
+        }
+    }
+    textures
+        .insert(tex_id, tw, th, tw * 4, PixelFormat::Xrgb8888, tex_px)
+        .unwrap();
+
+    let mut list = DrawList::new();
+    list.clear(Color::rgb(18, 22, 30)).unwrap();
+    list.shadow(
+        Rect::new(8, 8, 56, 44),
+        10,
+        2,
+        8,
+        2,
+        4,
+        Color::rgba(0, 0, 0, 140),
+    )
+    .unwrap();
+    list.rounded_rect(
+        Rect::new(8, 8, 56, 44),
+        10,
+        Color::rgb(40, 50, 70),
+        2,
+        Color::rgba(120, 180, 255, 220),
+    )
+    .unwrap();
+    list.rounded_rect(
+        Rect::new(14, 14, 44, 32),
+        6,
+        Color::rgba(200, 120, 60, 130),
+        1,
+        Color::rgb(255, 200, 100),
+    )
+    .unwrap();
+    list.rounded_rect(
+        Rect::new(4, 4, 64, 52),
+        8,
+        Color::rgba(0, 0, 0, 0),
+        1,
+        Color::rgb(90, 210, 160),
+    )
+    .unwrap();
+    list.texture_blit(Rect::new(16, 16, tw, th), 0, 0, tex_id, 255, 8)
+        .unwrap();
+    list.texture_blit(Rect::new(2, 2, tw, th), 0, 0, tex_id, 255, 0)
+        .unwrap();
+
+    let (w, h) = (72u32, 60u32);
+    let mut fb_fast = Framebuffer::new(w, h).unwrap();
+    render_full(&mut fb_fast, &list, &textures).unwrap();
+
+    // Render using narrow 2px vertical strips so interior spans either split or fall back to
+    // per-pixel SDF evaluation, verifying 0 differing pixels everywhere.
+    let mut fb_strips = Framebuffer::new(w, h).unwrap();
+    for x in (0..w as i32).step_by(2) {
+        render_damaged(&mut fb_strips, &list, &textures, &[Rect::new(x, 0, 2, h)]).unwrap();
+    }
+    assert_eq!(fb_fast.diff_pixels(&fb_strips), Some(0));
+
+    // Verify Xrgb8888 1:1 blit wrote exact RGB and 0xFF alpha on every pixel of the unrounded blit.
+    for y in 0..th {
+        for x in 0..tw {
+            let px = x + 2;
+            let py = y + 2;
+            let off = ((py * w + px) * 4) as usize;
+            let raw = &fb_fast.as_bytes()[off..off + 4];
+            assert_eq!(raw[0], ((x * 5 + y * 3) & 0xFF) as u8);
+            assert_eq!(raw[1], ((x * 7 + y * 11) & 0xFF) as u8);
+            assert_eq!(raw[2], ((x * 13 + y * 2) & 0xFF) as u8);
+            assert_eq!(raw[3], 0xFF);
+        }
+    }
+}

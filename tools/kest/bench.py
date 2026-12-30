@@ -84,7 +84,8 @@ _BENCH_FRAMES_RE = re.compile(
     r"p95_us=(\d+)\s+"
     r"p99_us=(\d+)\s+"
     r"max_us=(\d+)\s+"
-    r"theme_switch_us=(\d+)(?:\s|$)"
+    r"theme_switch_us=(\d+)"
+    r"(?:\s+raster_p50_us=(\d+)\s+raster_p99_us=(\d+))?(?:\s|$)"
 )
 _UBUNTU_PROVISION_RE = re.compile(r"^UBUNTU_PROVISION_COMPLETE(?:\s|$)")
 _UBUNTU_READY_RE = re.compile(
@@ -1076,6 +1077,8 @@ def run_kest_desktop_bench(
             "p99_us": int(m.group(4)),
             "max_us": int(m.group(5)),
             "theme_switch_us": int(m.group(6)),
+            "raster_p50_us": int(m.group(7)) if m.group(7) is not None else None,
+            "raster_p99_us": int(m.group(8)) if m.group(8) is not None else None,
         }
 
 
@@ -1553,6 +1556,16 @@ def format_bench_table(report: dict[str, Any]) -> str:
                 f"  frame_latency_us (n={desk['frames']}): "
                 f"p50={desk['p50_us']} us | p95={desk['p95_us']} us | "
                 f"p99={desk['p99_us']} us | max={desk['max_us']} us",
+                *(
+                    [
+                        f"  cpu_raster_us (n={desk['frames']}):    "
+                        f"p50={desk['raster_p50_us']} us | p99={desk['raster_p99_us']} us  "
+                        f"(pure 1280x800 CPU raster, no DRM vblank)"
+                    ]
+                    if desk.get("raster_p50_us") is not None
+                    and desk.get("raster_p99_us") is not None
+                    else []
+                ),
                 f"  live_theme_switch_us:   {desk['theme_switch_us']} us  (0 restarts, StateStore + render)",
             ]
         )

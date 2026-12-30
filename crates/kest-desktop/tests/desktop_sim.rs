@@ -694,3 +694,34 @@ fn phase4_laptop_media_keys_battery_and_s0ix_suspend() {
         .unwrap();
     assert_eq!(s1.as_deref(), Some("KEST_SUSPEND_REQUESTED"));
 }
+
+#[test]
+fn terminal_texture_cache_updates_on_input_and_theme_switch() {
+    let mut pal = SimPal::new(404);
+    let mut session = DesktopSession::boot(&mut pal, "/data/state/cache.kdb", 640, 480).unwrap();
+    let mut fb1 = Framebuffer::new(640, 480).unwrap();
+    let mut fb2 = Framebuffer::new(640, 480).unwrap();
+
+    // First render populates terminal texture cache; second render hits cache with identical pixels.
+    session.render_to_framebuffer(&mut fb1, &pal).unwrap();
+    session.render_to_framebuffer(&mut fb2, &pal).unwrap();
+    assert_eq!(fb1.crc32(), fb2.crc32());
+
+    // Executing a terminal command dirties the terminal and must re-rasterize its texture.
+    session.exec_terminal_line("help", &mut pal).unwrap();
+    let mut fb3 = Framebuffer::new(640, 480).unwrap();
+    session.render_to_framebuffer(&mut fb3, &pal).unwrap();
+    assert_ne!(fb1.crc32(), fb3.crc32());
+
+    // Live theme switch changes the cache key theme and must re-rasterize cleanly.
+    session.toggle_theme_live(&mut pal).unwrap();
+    let mut fb4 = Framebuffer::new(640, 480).unwrap();
+    session.render_to_framebuffer(&mut fb4, &pal).unwrap();
+    assert_ne!(fb3.crc32(), fb4.crc32());
+
+    // Changing cursor style via DECSCUSR (does not mark rows dirty) must still invalidate cache.
+    session.focused_terminal_mut().unwrap().feed(b"\x1b[5 q");
+    let mut fb5 = Framebuffer::new(640, 480).unwrap();
+    session.render_to_framebuffer(&mut fb5, &pal).unwrap();
+    assert_ne!(fb4.crc32(), fb5.crc32());
+}

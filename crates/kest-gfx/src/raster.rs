@@ -351,6 +351,23 @@ const fn sdf_coverage(sd_fp: i64) -> u8 {
     }
 }
 
+#[inline]
+fn fill_span_color(row: &mut [u8], color: Color) {
+    if color.a == 0 {
+        return;
+    }
+    if color.a == 255 {
+        let px_bytes = [color.b, color.g, color.r, 0xFF];
+        for chunk in row.as_chunks_mut::<4>().0 {
+            *chunk = px_bytes;
+        }
+    } else {
+        for chunk in row.as_chunks_mut::<4>().0 {
+            blend_pixel(chunk, color.r, color.g, color.b, color.a);
+        }
+    }
+}
+
 fn draw_rect(fb: &mut Framebuffer, rect: Rect, color: Color, clip: Rect) {
     if color.a == 0 {
         return;
@@ -364,20 +381,77 @@ fn draw_rect(fb: &mut Framebuffer, rect: Rect, color: Color, clip: Rect) {
     let y0 = area.y as usize;
     let y1 = y0 + area.height as usize;
 
-    if color.a == 255 {
-        let px_bytes = [color.b, color.g, color.r, 0xFF];
-        for y in y0..y1 {
-            let row = &mut fb.pixels[y * stride + x0 * 4..y * stride + x1 * 4];
-            for chunk in row.as_chunks_mut::<4>().0 {
-                *chunk = px_bytes;
-            }
-        }
-    } else {
-        for y in y0..y1 {
-            let row = &mut fb.pixels[y * stride + x0 * 4..y * stride + x1 * 4];
-            for chunk in row.as_chunks_mut::<4>().0 {
-                blend_pixel(chunk, color.r, color.g, color.b, color.a);
-            }
+    for y in y0..y1 {
+        let row = &mut fb.pixels[y * stride + x0 * 4..y * stride + x1 * 4];
+        fill_span_color(row, color);
+    }
+}
+
+/// Compute the horizontal interior span `[fast_x0, fast_x1)` within `[area_x0, area_x1)` where
+/// `rounded_rect_sdf_fp(px, py, rect, r) <= -(margin * 256 + 128)` is mathematically guaranteed.
+#[inline]
+fn interior_span_x(
+    py: i32,
+    rect: Rect,
+    r: i32,
+    margin: i32,
+    area_x0: i32,
+    area_x1: i32,
+) -> Option<(i32, i32)> {
+    let ry0 = i64::from(rect.y);
+    let ry1 = ry0 + i64::from(rect.height);
+    let py64 = i64::from(py);
+    let m64 = i64::from(margin);
+    if py64 < ry0 + m64 || py64 >= ry1 - m64 {
+        return None;
+    }
+    let r64 = i64::from(r);
+    let in_mid_y = py64 >= ry0 + r64 && py64 < ry1 - r64;
+    let mx = if in_mid_y { m64 } else { r64.max(m64) };
+    let rx0 = i64::from(rect.x);
+    let rx1 = rx0 + i64::from(rect.width);
+    let fx0 = i64::from(area_x0).max(rx0 + mx);
+    let fx1 = i64::from(area_x1).min(rx1 - mx);
+    (fx0 < fx1).then_some((fx0 as i32, fx1 as i32))
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn shade_rounded_pixel(
+    dst: &mut [u8],
+    px: i32,
+    py: i32,
+    rect: Rect,
+    rad: u32,
+    fill: Color,
+    border_width: u16,
+    bw_fp: i64,
+    border_color: Color,
+) {
+    let sd_outer = rounded_rect_sdf_fp(px, py, rect, rad);
+    let cov_outer = sdf_coverage(sd_outer);
+    if cov_outer == 0 {
+        return;
+    }
+    if border_width == 0 {
+        let a = scale_alpha(fill.a, cov_outer);
+        blend_pixel(dst, fill.r, fill.g, fill.b, a);
+        return;
+    }
+    let cov_fill = sdf_coverage(sd_outer + bw_fp);
+    let cov_border = cov_outer.saturating_sub(cov_fill);
+    let fa = scale_alpha(fill.a, cov_fill);
+    let ba = scale_alpha(border_color.a, cov_border);
+    match (fa, ba) {
+        (0, 0) => {}
+        (_, 0) => blend_pixel(dst, fill.r, fill.g, fill.b, fa),
+        (0, _) => blend_pixel(dst, border_color.r, border_color.g, border_color.b, ba),
+        _ => {
+            let total_a = fa.saturating_add(ba);
+            let pr = u32::from(fill.r) * u32::from(fa) + u32::from(border_color.r) * u32::from(ba);
+            let pg = u32::from(fill.g) * u32::from(fa) + u32::from(border_color.g) * u32::from(ba);
+            let pb = u32::from(fill.b) * u32::from(fa) + u32::from(border_color.b) * u32::from(ba);
+            blend_premultiplied(dst, pr, pg, pb, total_a);
         }
     }
 }
@@ -403,42 +477,59 @@ fn draw_rounded_rect(
     };
     let stride = fb.stride() as usize;
     let rad = u32::from(radius_px);
+    let r_clamped = rad.min(rect.width / 2).min(rect.height / 2) as i32;
     let bw_fp = i64::from(border_width) * 256;
+    let margin = i32::from(border_width).saturating_add(1);
+    let area_x1 = area.x.saturating_add(area.width as i32);
 
     for py in area.y..area.y + area.height as i32 {
         let row_off = (py as usize) * stride;
-        for px in area.x..area.x + area.width as i32 {
-            let sd_outer = rounded_rect_sdf_fp(px, py, rect, rad);
-            let cov_outer = sdf_coverage(sd_outer);
-            if cov_outer == 0 {
-                continue;
+        if let Some((fx0, fx1)) = interior_span_x(py, rect, r_clamped, margin, area.x, area_x1) {
+            for px in area.x..fx0 {
+                let off = row_off + (px as usize) * 4;
+                shade_rounded_pixel(
+                    &mut fb.pixels[off..off + 4],
+                    px,
+                    py,
+                    rect,
+                    rad,
+                    fill,
+                    border_width,
+                    bw_fp,
+                    border_color,
+                );
             }
-            let off = row_off + (px as usize) * 4;
-            let dst = &mut fb.pixels[off..off + 4];
-
-            if border_width == 0 {
-                let a = scale_alpha(fill.a, cov_outer);
-                blend_pixel(dst, fill.r, fill.g, fill.b, a);
-            } else {
-                let cov_fill = sdf_coverage(sd_outer + bw_fp);
-                let cov_border = cov_outer.saturating_sub(cov_fill);
-                let fa = scale_alpha(fill.a, cov_fill);
-                let ba = scale_alpha(border_color.a, cov_border);
-                match (fa, ba) {
-                    (0, 0) => {}
-                    (_, 0) => blend_pixel(dst, fill.r, fill.g, fill.b, fa),
-                    (0, _) => blend_pixel(dst, border_color.r, border_color.g, border_color.b, ba),
-                    _ => {
-                        let total_a = fa.saturating_add(ba);
-                        let pr = u32::from(fill.r) * u32::from(fa)
-                            + u32::from(border_color.r) * u32::from(ba);
-                        let pg = u32::from(fill.g) * u32::from(fa)
-                            + u32::from(border_color.g) * u32::from(ba);
-                        let pb = u32::from(fill.b) * u32::from(fa)
-                            + u32::from(border_color.b) * u32::from(ba);
-                        blend_premultiplied(dst, pr, pg, pb, total_a);
-                    }
-                }
+            let s0 = row_off + (fx0 as usize) * 4;
+            let s1 = row_off + (fx1 as usize) * 4;
+            fill_span_color(&mut fb.pixels[s0..s1], fill);
+            for px in fx1..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                shade_rounded_pixel(
+                    &mut fb.pixels[off..off + 4],
+                    px,
+                    py,
+                    rect,
+                    rad,
+                    fill,
+                    border_width,
+                    bw_fp,
+                    border_color,
+                );
+            }
+        } else {
+            for px in area.x..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                shade_rounded_pixel(
+                    &mut fb.pixels[off..off + 4],
+                    px,
+                    py,
+                    rect,
+                    rad,
+                    fill,
+                    border_width,
+                    bw_fp,
+                    border_color,
+                );
             }
         }
     }
@@ -520,29 +611,49 @@ fn draw_shadow(
         .min(base.width / 2)
         .min(base.height / 2);
     let blur_fp = i64::from(blur_px) * 256;
+    let margin = i32::from(blur_px).saturating_add(1);
     let stride = fb.stride() as usize;
+    let area_x1 = area.x.saturating_add(area.width as i32);
+
+    let shade_shadow_px = |dst: &mut [u8], px: i32, py: i32| {
+        let sd_fp = rounded_rect_sdf_fp(px, py, base, rad);
+        let cov = if blur_fp == 0 {
+            sdf_coverage(sd_fp)
+        } else if sd_fp >= blur_fp {
+            return;
+        } else if sd_fp <= -blur_fp {
+            255
+        } else {
+            let t = ((blur_fp - sd_fp) * 256) / (2 * blur_fp);
+            let smooth = (t * t * (768 - 2 * t) * 255 + (1 << 23)) >> 24;
+            smooth.clamp(0, 255) as u8
+        };
+        if cov == 0 {
+            return;
+        }
+        let a = scale_alpha(color.a, cov);
+        blend_pixel(dst, color.r, color.g, color.b, a);
+    };
 
     for py in area.y..area.y + area.height as i32 {
         let row_off = (py as usize) * stride;
-        for px in area.x..area.x + area.width as i32 {
-            let sd_fp = rounded_rect_sdf_fp(px, py, base, rad);
-            let cov = if blur_fp == 0 {
-                sdf_coverage(sd_fp)
-            } else if sd_fp >= blur_fp {
-                continue;
-            } else if sd_fp <= -blur_fp {
-                255
-            } else {
-                let t = ((blur_fp - sd_fp) * 256) / (2 * blur_fp);
-                let smooth = (t * t * (768 - 2 * t) * 255 + (1 << 23)) >> 24;
-                smooth.clamp(0, 255) as u8
-            };
-            if cov == 0 {
-                continue;
+        if let Some((fx0, fx1)) = interior_span_x(py, base, rad as i32, margin, area.x, area_x1) {
+            for px in area.x..fx0 {
+                let off = row_off + (px as usize) * 4;
+                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
             }
-            let a = scale_alpha(color.a, cov);
-            let off = row_off + (px as usize) * 4;
-            blend_pixel(&mut fb.pixels[off..off + 4], color.r, color.g, color.b, a);
+            let s0 = row_off + (fx0 as usize) * 4;
+            let s1 = row_off + (fx1 as usize) * 4;
+            fill_span_color(&mut fb.pixels[s0..s1], color);
+            for px in fx1..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
+            }
+        } else {
+            for px in area.x..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
+            }
         }
     }
 }
@@ -711,46 +822,94 @@ fn draw_texture_blit(
     };
     let stride = fb.stride() as usize;
     let rad = u32::from(radius_px);
+    let r_clamped = rad.min(dst.width / 2).min(dst.height / 2) as i32;
     let premul = tex.format == PixelFormat::Argb8888;
+    let fast_xrgb_1to1 = src_w == dst.width
+        && src_h == dst.height
+        && opacity == 255
+        && tex.format == PixelFormat::Xrgb8888;
+    let area_x1 = area.x.saturating_add(area.width as i32);
+
+    let blit_pixel = |dst_px: &mut [u8], px: i32, py: i32, dy: u32, check_sdf: bool| {
+        let cov = if check_sdf && rad > 0 {
+            let c = sdf_coverage(rounded_rect_sdf_fp(px, py, dst, rad));
+            if c == 0 {
+                return;
+            }
+            c
+        } else {
+            255
+        };
+        let Ok(dx) = u32::try_from(i64::from(px) - i64::from(dst.x)) else {
+            return;
+        };
+        let (r, g, b, a) = sample_bilinear(
+            tex,
+            (src_x, src_y),
+            (src_w, src_h),
+            (dx, dy),
+            (dst.width, dst.height),
+        );
+        if premul {
+            let factor = scale_alpha(opacity, cov);
+            blend_premultiplied_over(
+                dst_px,
+                scale_alpha(r, factor),
+                scale_alpha(g, factor),
+                scale_alpha(b, factor),
+                scale_alpha(a, factor),
+            );
+        } else {
+            let eff_a = scale_alpha(scale_alpha(a, opacity), cov);
+            blend_pixel(dst_px, r, g, b, eff_a);
+        }
+    };
 
     for py in area.y..area.y + area.height as i32 {
         let Ok(dy) = u32::try_from(i64::from(py) - i64::from(dst.y)) else {
             continue;
         };
         let row_off = (py as usize) * stride;
-        for px in area.x..area.x + area.width as i32 {
-            let cov = if rad > 0 {
-                let c = sdf_coverage(rounded_rect_sdf_fp(px, py, dst, rad));
-                if c == 0 {
-                    continue;
+        let span = if rad == 0 {
+            Some((area.x, area_x1))
+        } else {
+            interior_span_x(py, dst, r_clamped, 1, area.x, area_x1)
+        };
+        if let Some((fx0, fx1)) = span {
+            for px in area.x..fx0 {
+                let off = row_off + (px as usize) * 4;
+                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
+            }
+            if fast_xrgb_1to1 {
+                let dx0 = (i64::from(fx0) - i64::from(dst.x)) as usize;
+                let count = (fx1 - fx0) as usize;
+                let src_row_off =
+                    ((src_y + dy) as usize) * (tex.stride as usize) + (src_x as usize + dx0) * 4;
+                let dst_row_off = row_off + (fx0 as usize) * 4;
+                let src_slice = &tex.pixels[src_row_off..src_row_off + count * 4];
+                let dst_slice = &mut fb.pixels[dst_row_off..dst_row_off + count * 4];
+                for (d, s) in dst_slice
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src_slice.as_chunks::<4>().0.iter())
+                {
+                    *d = [s[0], s[1], s[2], 0xFF];
                 }
-                c
             } else {
-                255
-            };
-            let Ok(dx) = u32::try_from(i64::from(px) - i64::from(dst.x)) else {
-                continue;
-            };
-            let (r, g, b, a) = sample_bilinear(
-                tex,
-                (src_x, src_y),
-                (src_w, src_h),
-                (dx, dy),
-                (dst.width, dst.height),
-            );
-            let off = row_off + (px as usize) * 4;
-            if premul {
-                let factor = scale_alpha(opacity, cov);
-                blend_premultiplied_over(
-                    &mut fb.pixels[off..off + 4],
-                    scale_alpha(r, factor),
-                    scale_alpha(g, factor),
-                    scale_alpha(b, factor),
-                    scale_alpha(a, factor),
-                );
-            } else {
-                let eff_a = scale_alpha(scale_alpha(a, opacity), cov);
-                blend_pixel(&mut fb.pixels[off..off + 4], r, g, b, eff_a);
+                for px in fx0..fx1 {
+                    let off = row_off + (px as usize) * 4;
+                    blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, false);
+                }
+            }
+            for px in fx1..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
+            }
+        } else {
+            for px in area.x..area_x1 {
+                let off = row_off + (px as usize) * 4;
+                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
             }
         }
     }

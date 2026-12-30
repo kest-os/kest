@@ -24,7 +24,9 @@ use kest_shell::{
 };
 use kest_state::{OwnedStateValue, StateStore};
 use kest_store::DataStore;
-use kest_term::{KeyMods as TermKeyMods, PtyBackend, TermKey, TermTheme, Terminal, encode_key};
+use kest_term::{
+    CursorStyle, KeyMods as TermKeyMods, PtyBackend, TermKey, TermTheme, Terminal, encode_key,
+};
 use kest_wayland::WaylandServer;
 
 /// Default Kest OS Phase 2 desktop terminal welcome banner.
@@ -164,6 +166,20 @@ fn term_theme_for(mode: ThemeMode) -> TermTheme {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TermTexKey {
+    tw: u32,
+    th: u32,
+    scale: u32,
+    theme: ThemeMode,
+    cursor_col: usize,
+    cursor_row: usize,
+    cursor_visible: bool,
+    cursor_style: CursorStyle,
+    scroll_offset: usize,
+    alt_screen: bool,
+}
+
 /// Complete integrated Kest OS desktop session.
 pub struct DesktopSession {
     session_id: u64,
@@ -173,6 +189,7 @@ pub struct DesktopSession {
     compositor: Compositor,
     shell: DesktopShell,
     terminals: BTreeMap<WindowId, Terminal>,
+    term_tex_cache: BTreeMap<WindowId, TermTexKey>,
     line_buffers: BTreeMap<WindowId, String>,
     apps: Option<AppManager>,
     cursor_x: i32,
@@ -248,6 +265,7 @@ impl DesktopSession {
             compositor,
             shell,
             terminals: BTreeMap::new(),
+            term_tex_cache: BTreeMap::new(),
             line_buffers: BTreeMap::new(),
             apps,
             cursor_x: (width / 2) as i32,
@@ -446,6 +464,8 @@ impl DesktopSession {
     fn prune_closed_terminals(&mut self) {
         let comp = &self.compositor;
         self.terminals.retain(|wid, _| comp.window(*wid).is_some());
+        self.term_tex_cache
+            .retain(|wid, _| comp.window(*wid).is_some());
         self.line_buffers
             .retain(|wid, _| comp.window(*wid).is_some());
     }
@@ -742,6 +762,8 @@ impl DesktopSession {
             if win.parked || win.output != self.output_id {
                 continue;
             }
+            let tid = TextureId(TERM_TEXTURE_BASE.saturating_add(wid.0));
+            let win_has_tid = win.texture_id == Some(tid);
             let (tw, th) = if matches!(win.mode, WindowMode::Fullscreen) {
                 (output.physical_width, output.physical_height)
             } else {
@@ -762,12 +784,33 @@ impl DesktopSession {
                 term.resize(cols, rows);
             }
 
+            let cur = term.cursor();
+            let key = TermTexKey {
+                tw,
+                th,
+                scale,
+                theme: self.shell.theme_mode(),
+                cursor_col: cur.col,
+                cursor_row: cur.row,
+                cursor_visible: cur.visible,
+                cursor_style: cur.style,
+                scroll_offset: term.scroll_offset(),
+                alt_screen: term.is_alt_screen(),
+            };
+            let dirty = term.dirty_rows().iter().any(|&d| d);
+            if !dirty
+                && win_has_tid
+                && self.term_tex_cache.get(&wid) == Some(&key)
+                && self.compositor.textures().get(tid).is_some()
+            {
+                continue;
+            }
+
             let mut tlist = DrawList::with_capacity(512);
             kest_term::render_terminal(term, &term_theme, bounds, scale, &mut tlist)?;
             let mut tfb = Framebuffer::new(tw, th)?;
             render_full(&mut tfb, &tlist, &empty_textures)?;
 
-            let tid = TextureId(TERM_TEXTURE_BASE.saturating_add(wid.0));
             self.compositor.textures_mut().insert(
                 tid,
                 tw,
@@ -777,6 +820,10 @@ impl DesktopSession {
                 tfb.as_bytes().to_vec(),
             )?;
             self.compositor.set_window_texture(wid, Some(tid))?;
+            if let Some(term) = self.terminals.get_mut(&wid) {
+                term.clear_dirty();
+            }
+            self.term_tex_cache.insert(wid, key);
         }
         Ok(())
     }
@@ -914,6 +961,7 @@ impl DesktopSession {
             let _ = self.compositor.close_window(wid, pal);
         }
         self.terminals.clear();
+        self.term_tex_cache.clear();
 
         // Force workspace 1 and Dark theme via StateStore (zero restarts).
         let _ = self.compositor.switch_workspace(WorkspaceId::ONE, pal);
