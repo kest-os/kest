@@ -55,7 +55,7 @@ DEFAULT_DISK_GUID = bytes(
 )
 
 DEFAULT_ESP_MB = 64
-DEFAULT_SLOT_MB = 64
+DEFAULT_SLOT_MB = 96
 DEFAULT_DATA_MB = 64
 
 _OVMF_PAIRS: tuple[tuple[str, str], ...] = (
@@ -740,6 +740,106 @@ def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser
     p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
+def collect_firmware_files(
+    manifest_path: Path,
+    *,
+    fw_roots: tuple[Path, ...] = (Path("/lib/firmware"), Path("/usr/lib/firmware")),
+) -> list[tuple[str, Path]]:
+    """Resolve real firmware blobs matching `kernel/latitude5420.toml` `required_globs`."""
+    if not manifest_path.is_file():
+        return []
+    manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    globs = manifest.get("firmware", {}).get("required_globs", [])
+    fw_root = next((r for r in fw_roots if r.is_dir()), None)
+    if fw_root is None:
+        return []
+    seen: dict[str, Path] = {}
+    for pattern in globs:
+        for match in sorted(fw_root.glob(pattern)):
+            if match.is_file():
+                rel = match.relative_to(fw_root).as_posix()
+                seen.setdefault(rel, match)
+    return sorted(seen.items())
+
+
+def build_system_erofs_image(
+    out_erofs: Path,
+    *,
+    profile: str,
+    modules_dir: Path | None,
+    manifest_path: Path | None,
+    binaries: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    """Build the read-only `/system` EROFS image containing Kest binaries, stripped `.ko` modules & firmware."""
+    mkfs = shutil.which("mkfs.erofs")
+    if not mkfs:
+        raise RuntimeError("mkfs.erofs (erofs-utils) not found in PATH")
+    strip_bin = shutil.which("strip")
+
+    module_count = 0
+    firmware_count = 0
+    with tempfile.TemporaryDirectory(prefix="kest-sys-erofs-", dir="/tmp") as td:
+        stage = Path(td) / "system"
+        (stage / "etc").mkdir(parents=True, mode=0o755)
+        (stage / "bin").mkdir(parents=True, mode=0o755)
+        (stage / "etc" / "kest-release").write_text(f"Kest OS 0.1 ({profile})\n", encoding="utf-8")
+
+        for name, bin_path in sorted((binaries or {}).items()):
+            if bin_path.is_file():
+                dst = stage / "bin" / name
+                shutil.copyfile(bin_path, dst)
+                dst.chmod(0o755)
+
+        if modules_dir and modules_dir.is_dir():
+            src_lib_mod = modules_dir / "lib" / "modules"
+            if src_lib_mod.is_dir():
+                for src in sorted(src_lib_mod.rglob("*")):
+                    if not src.is_file():
+                        continue
+                    rel = src.relative_to(modules_dir)
+                    dst = stage / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+                    dst.chmod(0o644)
+                    if src.suffix == ".ko":
+                        module_count += 1
+                        if strip_bin:
+                            common.run([strip_bin, "--strip-debug", str(dst)])
+
+        if profile == "latitude5420" and manifest_path is not None:
+            for rel_fw, src_fw in collect_firmware_files(manifest_path):
+                dst = stage / "lib" / "firmware" / rel_fw
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_fw, dst)
+                dst.chmod(0o644)
+                firmware_count += 1
+
+        out_erofs.parent.mkdir(parents=True, exist_ok=True)
+        proc = common.run(
+            [
+                mkfs,
+                "--all-root",
+                "-T",
+                "0",
+                "-U",
+                "00000000-0000-0000-0000-000000000000",
+                "-zlz4hc",
+                "--quiet",
+                str(out_erofs),
+                str(stage),
+            ]
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"mkfs.erofs failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+
+    return {
+        "path": str(out_erofs),
+        "size_bytes": out_erofs.stat().st_size,
+        "module_count": module_count,
+        "firmware_count": firmware_count,
+    }
+
+
 def cmd_image(
     root: Path,
     *,
@@ -783,11 +883,18 @@ def cmd_image(
     cache_dir = tier2.workspace_cache_root(root)
     initrd_info = look.pack_look_initrd(desktop_bin, cache_dir / "initrds")
 
+    modules_dir = Path(kernel_info["modules_dir"]) if kernel_info.get("modules_dir") else None
+    manifest_path = root / "kernel" / "latitude5420.toml"
+
     with tempfile.TemporaryDirectory(prefix="kest-img-build-", dir="/tmp") as td:
         td_path = Path(td)
-        erofs_path, _ = tier2_phase1.create_erofs_image(
-            td_path / "system-a.erofs",
-            {"etc/kest-release": f"Kest OS 0.1 ({profile})\n".encode("utf-8")},
+        erofs_path = td_path / "system-a.erofs"
+        erofs_meta = build_system_erofs_image(
+            erofs_path,
+            profile=profile,
+            modules_dir=modules_dir,
+            manifest_path=manifest_path if profile == "latitude5420" else None,
+            binaries={"kest-desktop": desktop_bin},
         )
         data_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=16)
         result = assemble_uefi_disk_image(
@@ -798,6 +905,11 @@ def cmd_image(
             system_erofs=erofs_path,
             data_ext4=data_path,
         )
+        result["system_erofs"] = {
+            "size_bytes": erofs_meta["size_bytes"],
+            "module_count": erofs_meta["module_count"],
+            "firmware_count": erofs_meta["firmware_count"],
+        }
 
     if verify_uefi:
         result["uefi_boot"] = verify_uefi_boot(target)
@@ -805,7 +917,13 @@ def cmd_image(
     if as_json:
         print(json.dumps(result, indent=2))
     else:
-        print(f"Built bootable UEFI image: {result['path']} ({result['size_bytes'] // (1024 * 1024)} MiB, uki={result['uki']})")
+        erofs_mb = result["system_erofs"]["size_bytes"] / (1024 * 1024)
+        print(
+            f"Built bootable UEFI image: {result['path']} "
+            f"({result['size_bytes'] // (1024 * 1024)} MiB, uki={result['uki']}, "
+            f"/system EROFS={erofs_mb:.1f} MiB, modules={result['system_erofs']['module_count']}, "
+            f"firmware={result['system_erofs']['firmware_count']})"
+        )
         print(f"SHA-256: {result['sha256']}")
         if "uefi_boot" in result:
             print(f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> KEST_DESKTOP_READY)")
