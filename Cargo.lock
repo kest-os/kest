@@ -24,3 +24,11 @@ dependencies = [
  "kest-pal",
  "kest-proto",
 ]
+
+[[package]]
+name = "kest-store"
+version = "0.1.0"
+dependencies = [
+ "kest-pal",
+ "kest-proto",
+]
