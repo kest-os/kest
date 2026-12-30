@@ -2,28 +2,22 @@
 
 use kest_proto::{CapabilityGrant, CapabilityKind, Error, Result};
 
-/// Process identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pid(pub u32);
 
-/// Termination status of a process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExitStatus {
-    /// Normal exit with process exit code.
     Exited(i32),
-    /// Terminated by signal number.
     Signaled(i32),
 }
 
 impl ExitStatus {
-    /// Returns `true` if the process exited cleanly with status `0`.
     #[inline]
     pub const fn success(self) -> bool {
         matches!(self, Self::Exited(0))
     }
 }
 
-/// POSIX-style process control signals delivered by [`crate::Process::signal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Signal {
     Term,
@@ -34,7 +28,6 @@ pub enum Signal {
 }
 
 impl Signal {
-    /// Canonical Linux signal number.
     #[inline]
     pub const fn as_num(self) -> i32 {
         match self {
@@ -103,7 +96,7 @@ impl ProcessSpec {
 }
 
 /// Kernel namespace inode identifiers for the current process (`net`, `uts`, `ipc`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct NamespaceIds {
     pub net: u64,
     pub uts: u64,
@@ -152,23 +145,19 @@ pub struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// Create a deny-by-default empty sandbox policy.
     pub fn new() -> Self {
         Self { grants: Vec::new() }
     }
 
-    /// Add a capability grant to this policy.
     pub fn with_grant(mut self, grant: OwnedCapabilityGrant) -> Self {
         self.grants.push(grant);
         self
     }
 
-    /// Check whether this policy authorizes `(kind, scope)` (enforcing `!read_only` for writes).
     pub fn allows(&self, kind: CapabilityKind, scope: &str) -> bool {
         self.allows_access(kind, scope, kind == CapabilityKind::WritePath)
     }
 
-    /// Check whether this policy authorizes `(kind, scope)` with explicit read vs mutating access.
     pub fn allows_access(&self, kind: CapabilityKind, scope: &str, mutating: bool) -> bool {
         let Some(req) = norm_scope_for_match(kind, scope) else {
             return false;
@@ -184,7 +173,6 @@ impl SandboxPolicy {
         })
     }
 
-    /// Validate every grant scope in this policy (catches malformed struct-literal grants).
     pub fn validate(&self) -> Result<()> {
         for g in &self.grants {
             let _ = CapabilityGrant::new(g.kind, &g.scope, g.read_only)?;
@@ -195,7 +183,6 @@ impl SandboxPolicy {
         Ok(())
     }
 
-    /// Return `true` iff every grant in `self` is already authorized by `parent`.
     pub fn is_subset_of(&self, parent: &Self) -> bool {
         self.grants.iter().all(|g| {
             let (kind, mutating) = if g.kind == CapabilityKind::WritePath && g.read_only {
@@ -207,12 +194,10 @@ impl SandboxPolicy {
         })
     }
 
-    /// Return `true` iff this policy holds at least one grant for `kind` (any scope).
     pub fn has_any_grant(&self, kind: CapabilityKind) -> bool {
         self.grants.iter().any(|g| g.kind == kind)
     }
 
-    /// Return `true` iff this policy holds at least one writable `WritePath` grant.
     pub fn has_writable_path(&self) -> bool {
         self.grants
             .iter()
@@ -256,11 +241,9 @@ fn scope_matches(kind: CapabilityKind, grant_scope: &str, requested: &str) -> bo
                             .is_some_and(|r| r.is_empty() || r.starts_with('/'))))))
 }
 
-/// Opaque token identifying a registered I/O handle in [`crate::AsyncIO`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IoToken(pub u64);
 
-/// Typed source monitored by [`crate::AsyncIO::register_io`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IoSource {
     Ipc(ChannelId),
@@ -269,7 +252,6 @@ pub enum IoSource {
     Timer(u64),
 }
 
-/// Readiness interest bitset for [`crate::AsyncIO`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IoInterest {
     pub readable: bool,
@@ -277,21 +259,14 @@ pub struct IoInterest {
 }
 
 impl IoInterest {
-    pub const READABLE: Self = Self {
-        readable: true,
-        writable: false,
-    };
-    pub const WRITABLE: Self = Self {
-        readable: false,
-        writable: true,
-    };
-    pub const BOTH: Self = Self {
-        readable: true,
-        writable: true,
-    };
+    pub const fn new(readable: bool, writable: bool) -> Self {
+        Self { readable, writable }
+    }
+    pub const READABLE: Self = Self::new(true, false);
+    pub const WRITABLE: Self = Self::new(false, true);
+    pub const BOTH: Self = Self::new(true, true);
 }
 
-/// Readiness event returned by [`crate::AsyncIO::poll_io`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IoEvent {
     pub token: IoToken,
@@ -317,11 +292,9 @@ impl IoEvent {
     }
 }
 
-/// Identifier of one endpoint of an IPC channel pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChannelId(pub u64);
 
-/// Display output resolution and refresh rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DisplayMode {
     pub width: u32,
@@ -329,7 +302,6 @@ pub struct DisplayMode {
     pub refresh_mhz: u32,
 }
 
-/// Display connector descriptor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DisplayOutput {
     pub id: u32,
@@ -339,7 +311,6 @@ pub struct DisplayOutput {
     pub scale_percent: u32,
 }
 
-/// Synthetic or hardware input event delivered by [`crate::Input`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputEvent {
     Key {
@@ -364,16 +335,17 @@ pub enum InputEvent {
 }
 
 /// Battery charging state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BatteryState {
     Charging,
     Discharging,
     Full,
+    #[default]
     Unknown,
 }
 
 /// Snapshot of system battery status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BatteryStatus {
     pub percent: u8,
     pub state: BatteryState,
