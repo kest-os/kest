@@ -30,14 +30,15 @@ ownership, Kest follows a two-stage kernel architecture:
 │  Runs in native capability sandboxes (/data/store)                       │
 ├──────────────────────────────────────────────────────────────────────────┤
 │  KEST DESKTOP  (kest-wayland · kest-gfx · kest-compositor · kest-shell   │
-│                 · kest-term)                                             │
+│                 · kest-term · kest-desktop)                              │
 │  • Custom GPU-accelerated Wayland compositor (DRM/KMS + Vulkan/GLES)     │
 │  • Bar, launcher, notifications, wallpaper, clipboard, screenshots,      │
 │    settings overlay, lock screen, and permission prompts in-process      │
 │  • Live state updates paint on the next frame with zero restarts         │
 ├──────────────────────────────────────────────────────────────────────────┤
 │  KEST CORE  (kest-init · kest-state · kest-proto · kest-cap · kest-store │
-│              · kest-net · kest-audio · kest-apps · kest-cli)             │
+│              · kest-net · kest-audio · kest-apps · kest-cli              │
+│              · kest-installer)                                           │
 │  • PID 1 supervisor, declarative service graph, <500ms KVM cold boot     │
 │  • Single typed transactional system state store                         │
 │  • Structured IPC bus (shared memory + Unix sockets)                     │
@@ -92,7 +93,7 @@ single-purpose Rust crates:
 | Crate | Role | Initial LOC Ceiling |
 |---|---|---|
 | `kest-proto` | Shared wire types, IPC framing, state schema, error types (`no_std` core) | ~1,500 |
-| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal`) | ~4,000 |
+| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal`) | ~4,100 |
 | `kest-state` | Transactional single source of truth for OS and user settings (atomic write + `fsync`, live subscriptions) | ~2,000 |
 | `kest-init` | PID 1: early mount, device bring-up, service supervisor, structured log ring, clean shutdown and power-button handling | ~2,500 |
 | `kest-cap` | Capability broker: mints and enforces per-app grants (paths, network, audio, camera, mic, clipboard, GPU) via Landlock, seccomp, and namespaces | ~2,500 |
@@ -101,6 +102,7 @@ single-purpose Rust crates:
 | `kest-audio` | Audio control and routing over an isolated minimal PipeWire backend (no WirePlumber/systemd/D-Bus glue) | ~1,500 |
 | `kest-apps` | Content-addressed Linux app and dev-workspace manager (installs, deduplicates, sandboxes, and launches apps from `/data/store`) | ~3,000 |
 | `kest-cli` | Single user command (`kest`) for settings, apps, updates, workspaces, and diagnostics | ~1,500 |
+| `kest-installer` | UEFI GPT + A/B EROFS + `/data` NVMe installer planner, protective MBR + mirrored CRC-32 GPT encoder/validator, and `kest-install` CLI | ~1,500 |
 
 *(LOC ceilings are hard ratchets enforced by `./kest check`, not targets to fill.)*
 
@@ -116,6 +118,7 @@ in the same process:
 | `kest-compositor` | Window layout (tiling + floating), workspaces, 60–240Hz animations, multi-monitor and HiDPI scaling, input routing, native clipboard history, screenshots | ~4,000 |
 | `kest-shell` | In-process UI rendered directly by the compositor: bar, app launcher, notifications, keybinding guide, quick settings, wallpaper, lock screen, and capability permission prompts — with built-in light/dark themes and WCAG contrast checks | ~4,500 |
 | `kest-term` | GPU-native terminal emulator (VT parser + PTY + Kest GPU text renderer, live theme updates) | ~3,500 |
+| `kest-desktop` | Integrated KVM/bare-metal desktop session (`DesktopSession`), PID 1/desktop binary, Wayland socket test client (`kest-wl-client`), and deterministic visual scenes | ~2,700 |
 
 **Design benefits:**
 - Theme, font, layout, and keybinding updates take effect on the next GPU frame with zero

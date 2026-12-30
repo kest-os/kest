@@ -227,7 +227,7 @@ target = 250
 
 [[gates]]
 id = "phase3_apps_audio_data_preservation_pass"
-description = "Phase 3 live KVM audio tone and persistent /data survival across clean reboot passes"
+description = "Phase 3 live KVM virtio-net DHCPv4, LinuxPty /bin/kest, external Wayland client (/run/wayland-0), 440 Hz audio tone, and persistent /data survival across reboot"
 tier = "tier2"
 metric = "test.apps_ab_preservation_passed"
 op = "eq"
