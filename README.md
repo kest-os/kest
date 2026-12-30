@@ -24,8 +24,9 @@ codebase with strict architectural boundaries and reproducible verification.
 
 ## Status
 
-Kest is in **Phase 0 — Build & Verification**: establishing the workspace, Tier 0–3
-verification tooling (`./kest`), external pinned Linux kernel build, and CI pipeline.
+Kest is in **Phase 1 — Core OS & Boot**: implementing `kest-pal`, `kest-proto`,
+`kest-state`, `kest-store`, `kest-cap`, and `kest-init` (PID 1 supervisor, interactive
+shell, A/B EROFS rollback, capability sandboxing, and Tier 1/Tier 2 KVM durability gates).
 
 ## Documentation
 

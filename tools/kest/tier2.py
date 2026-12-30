@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -64,6 +65,16 @@ KERNEL_FAILURE_PATTERNS: tuple[str, ...] = (
     "possible circular locking dependency",
     "INFO: possible irq lock inversion",
     "inconsistent lock state",
+    "EXT4-fs error",
+    r"EXT4-fs.*warning: mounting (?:unchecked fs|fs with errors)",
+    "Aborting journal on device",
+    "JBD2:.*error",
+    r"erofs(?: \(device [^)]*\))?:.*(?:error|failed|cannot|invalid|corrupt)",
+    "Buffer I/O error",
+    "I/O error, dev ",
+)
+_COMPILED_KERNEL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (pat, re.compile(pat)) for pat in KERNEL_FAILURE_PATTERNS
 )
 
 _HEX_ADDR_PATTERNS = (
@@ -79,7 +90,7 @@ _ENTROPY_LINE_RE = re.compile(r"^ENTROPY ([0-9a-f]{32})$")
 
 def detect_kernel_failures(serial_text: str) -> list[str]:
     """Return every kernel failure marker found in serial output (preserving order)."""
-    return [pat for pat in KERNEL_FAILURE_PATTERNS if pat in serial_text]
+    return [pat for pat, rx in _COMPILED_KERNEL_FAILURE_PATTERNS if rx.search(serial_text)]
 
 
 def global_cache_root() -> Path:
@@ -642,14 +653,18 @@ class KernelCrashError(RuntimeError):
 
 
 class QmpClient:
-    """Minimal synchronous QMP JSON client over a Unix domain socket."""
+    """Minimal synchronous QMP JSON client over a Unix domain socket with event retention."""
 
     def __init__(self, conn: socket.socket, *, timeout_s: float = 10.0) -> None:
         self._conn = conn
-        self._conn.settimeout(timeout_s)
-        self._reader = conn.makefile("r", encoding="utf-8", errors="replace")
+        self._timeout_s = timeout_s
+        self._conn.setblocking(False)
+        self._buf = bytearray()
+        self._eof = False
+        self._closed = False
+        self._events: list[dict[str, Any]] = []
         try:
-            greeting = self._reader.readline()
+            greeting = self._readline(timeout_s=timeout_s)
             if not greeting or "QMP" not in json.loads(greeting):
                 raise RuntimeError(f"invalid QMP greeting: {greeting!r}")
             self.command("qmp_capabilities")
@@ -657,26 +672,166 @@ class QmpClient:
             self.close()
             raise
 
+    def _pop_buffered_line(self) -> str | None:
+        nl = self._buf.find(b"\n")
+        if nl != -1:
+            raw = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            return raw.decode("utf-8", errors="replace")
+        if self._eof and self._buf:
+            raw = bytes(self._buf)
+            self._buf.clear()
+            return raw.decode("utf-8", errors="replace")
+        return None
+
+    def _readline(self, *, timeout_s: float | None = None) -> str:
+        if (line := self._pop_buffered_line()) is not None:
+            return line
+        if self._eof or self._closed or self._conn.fileno() < 0:
+            return ""
+        wait_limit = self._timeout_s if timeout_s is None else timeout_s
+        deadline = time.perf_counter() + max(0.0, wait_limit)
+        while True:
+            rem = deadline - time.perf_counter()
+            try:
+                ready, _, _ = select.select([self._conn], [], [], max(0.0, rem))
+            except (OSError, ValueError):
+                self._eof = True
+                return self._pop_buffered_line() or ""
+            if not ready:
+                raise TimeoutError(f"QMP timed out after {wait_limit:.2f}s waiting for message")
+            try:
+                chunk = self._conn.recv(4096)
+            except (ConnectionResetError, BrokenPipeError, OSError, ValueError):
+                self._eof = True
+                return self._pop_buffered_line() or ""
+            if not chunk:
+                self._eof = True
+                return self._pop_buffered_line() or ""
+            self._buf.extend(chunk)
+            if (line := self._pop_buffered_line()) is not None:
+                return line
+            if time.perf_counter() >= deadline:
+                raise TimeoutError(f"QMP timed out after {wait_limit:.2f}s waiting for complete line")
+
+    def _send_all(self, data: bytes) -> None:
+        view = memoryview(data)
+        deadline = time.perf_counter() + self._timeout_s
+        sent = 0
+        while sent < len(view):
+            rem = deadline - time.perf_counter()
+            if rem <= 0:
+                raise TimeoutError(f"QMP write timed out after {self._timeout_s:.2f}s")
+            _, writable, _ = select.select([], [self._conn], [], rem)
+            if not writable:
+                raise TimeoutError(f"QMP write timed out after {self._timeout_s:.2f}s")
+            n = self._conn.send(view[sent:])
+            if n <= 0:
+                raise RuntimeError("QMP connection closed during write")
+            sent += n
+
+    def drain_events(self) -> None:
+        """Non-blockingly read any queued QMP JSON messages and retain events."""
+        while not self._closed and self._conn.fileno() >= 0:
+            line = self._pop_buffered_line()
+            if line is None:
+                if self._eof:
+                    break
+                try:
+                    ready, _, _ = select.select([self._conn], [], [], 0.0)
+                except (OSError, ValueError):
+                    self._eof = True
+                    break
+                if not ready:
+                    break
+                try:
+                    chunk = self._conn.recv(4096)
+                except (ConnectionResetError, BrokenPipeError, OSError, ValueError):
+                    self._eof = True
+                    chunk = b""
+                if not chunk:
+                    self._eof = True
+                else:
+                    self._buf.extend(chunk)
+                line = self._pop_buffered_line()
+                if line is None:
+                    break
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "event" in obj:
+                self._events.append(obj)
+
+    def pop_events(self, event_name: str | None = None) -> list[dict[str, Any]]:
+        """Drain buffered QMP events and pop all matching events (or all events if None)."""
+        self.drain_events()
+        if event_name is None:
+            events = list(self._events)
+            self._events.clear()
+            return events
+        matched: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        for ev in self._events:
+            if ev.get("event") == event_name:
+                matched.append(ev)
+            else:
+                remaining.append(ev)
+        self._events = remaining
+        return matched
+
+    def wait_for_event(self, event_name: str, *, timeout_s: float = 5.0) -> dict[str, Any] | None:
+        """Return the next QMP event matching `event_name`, waiting up to `timeout_s` (or None on timeout/EOF)."""
+        self.drain_events()
+        for idx, ev in enumerate(self._events):
+            if ev.get("event") == event_name:
+                return self._events.pop(idx)
+        deadline = time.perf_counter() + max(0.0, timeout_s)
+        while True:
+            rem = deadline - time.perf_counter()
+            if rem <= 0:
+                return None
+            try:
+                line = self._readline(timeout_s=min(0.05, rem))
+            except TimeoutError:
+                continue
+            if not line:
+                return None
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "event" in obj:
+                if obj.get("event") == event_name:
+                    return obj
+                self._events.append(obj)
+
     def command(self, execute: str, arguments: dict[str, Any] | None = None) -> Any:
         payload: dict[str, Any] = {"execute": execute}
         if arguments is not None:
             payload["arguments"] = arguments
-        self._conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        self._send_all((json.dumps(payload) + "\n").encode("utf-8"))
         while True:
-            line = self._reader.readline()
+            line = self._readline(timeout_s=self._timeout_s)
             if not line:
                 raise RuntimeError(f"QMP connection closed waiting for {execute}")
             obj = json.loads(line)
             if "event" in obj:
+                self._events.append(obj)
                 continue
             if "error" in obj:
                 raise RuntimeError(f"QMP error in {execute}: {obj['error']}")
             return obj.get("return")
 
     def close(self) -> None:
-        try:
-            self._reader.close()
-        finally:
+        if not self._closed:
+            self._closed = True
             self._conn.close()
 
 
@@ -1093,6 +1248,130 @@ class ForkedVm:
         _, line = self.serial.wait_for_line(predicate, start_index=start, timeout_s=timeout_s, proc=self.proc)
         return line
 
+    def send_and_collect_until(self, command: str, end_line: str, *, timeout_s: float = 3.0) -> list[str]:
+        """Send a command and return all serial lines produced through `end_line` (inclusive)."""
+        if len(command.encode("utf-8")) > MAX_CMD_BYTES:
+            raise ValueError(f"command exceeds MAX_CMD_BYTES ({MAX_CMD_BYTES})")
+        start = self.serial.line_count()
+        self.serial.send_line(command)
+        end_idx, _ = self.serial.wait_for_line(
+            lambda ln: ln == end_line or ln.startswith("ERR "), start_index=start, timeout_s=timeout_s, proc=self.proc
+        )
+        lines = self.serial.lines()[start : end_idx + 1]
+        if lines and lines[-1] != end_line:
+            raise AssertionError(f"command {command!r} failed before {end_line!r}: {lines[-1]!r}")
+        return lines
+
+    def wait_for_clean_exit(
+        self, *, timeout_s: float = 5.0, require_qmp_shutdown_reason: str | None = "guest-shutdown"
+    ) -> int:
+        """Wait for guest-initiated poweroff/ACPI exit, drain serial to EOF, verify rc == 0 & QMP SHUTDOWN."""
+        deadline = time.perf_counter() + timeout_s
+        while self.proc.poll() is None and time.perf_counter() < deadline:
+            if hasattr(self.qmp, "drain_events"):
+                self.qmp.drain_events()
+            self.serial.poll_once(min(0.03, max(0.0, deadline - time.perf_counter())))
+        if self.proc.poll() is None:
+            self.serial.drain_buffered()
+            self._stderr_text = _terminate_qemu_process(self.proc)
+            self.serial.drain_to_eof(timeout_s=1.0, raise_on_timeout=False)
+            serial_text = self.serial.transcript()
+            raise KernelCrashError(
+                f"timed out after {timeout_s:.1f}s waiting for clean QEMU exit",
+                matched_patterns=detect_kernel_failures(serial_text),
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        rc = self.proc.wait(timeout=5.0)
+        self.serial.drain_to_eof(timeout_s=2.0, raise_on_timeout=True)
+        self._stderr_text = _terminate_qemu_process(self.proc)
+        serial_text = self.serial.transcript()
+        if matched := detect_kernel_failures(serial_text):
+            raise KernelCrashError(
+                f"kernel failure detected: {', '.join(matched)}",
+                matched_patterns=matched,
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        if rc != 0:
+            raise KernelCrashError(
+                f"QEMU exited with non-zero status {rc}",
+                matched_patterns=[],
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        if require_qmp_shutdown_reason is not None:
+            rem_s = max(0.2, deadline - time.perf_counter())
+            shutdown_ev = self.qmp.wait_for_event("SHUTDOWN", timeout_s=min(1.0, rem_s))
+            if shutdown_ev is None:
+                raise KernelCrashError(
+                    f"missing QMP SHUTDOWN event (expected reason {require_qmp_shutdown_reason!r})",
+                    matched_patterns=[],
+                    serial_text=serial_text,
+                    qemu_cmd=self.cmd,
+                    stderr_text=self._stderr_text,
+                )
+            data = shutdown_ev.get("data")
+            reason = data.get("reason") if isinstance(data, dict) else None
+            if reason != require_qmp_shutdown_reason:
+                raise KernelCrashError(
+                    f"QMP SHUTDOWN reason mismatch: expected {require_qmp_shutdown_reason!r}, got {reason!r}",
+                    matched_patterns=[],
+                    serial_text=serial_text,
+                    qemu_cmd=self.cmd,
+                    stderr_text=self._stderr_text,
+                )
+        return rc
+
+    def hard_powercut_sigkill(self, *, timeout_s: float = 5.0) -> str:
+        """Abruptly SIGKILL QEMU (real hard power cut), verify pre-kill health, and drain serial to EOF."""
+        self.serial.drain_buffered()
+        pre_kill_text = self.serial.transcript()
+        if matched := detect_kernel_failures(pre_kill_text):
+            raise KernelCrashError(
+                f"kernel failure detected before SIGKILL: {', '.join(matched)}",
+                matched_patterns=matched,
+                serial_text=pre_kill_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        if self.proc.poll() is not None:
+            self.serial.drain_to_eof(timeout_s=1.0, raise_on_timeout=False)
+            self._stderr_text = _terminate_qemu_process(self.proc)
+            serial_text = self.serial.transcript()
+            raise KernelCrashError(
+                f"QEMU exited prematurely (status {self.proc.returncode}) before SIGKILL power cut",
+                matched_patterns=detect_kernel_failures(serial_text),
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        os.kill(self.proc.pid, signal.SIGKILL)
+        rc = self.proc.wait(timeout=timeout_s)
+        self.serial.drain_to_eof(timeout_s=2.0, raise_on_timeout=True)
+        self._stderr_text = _terminate_qemu_process(self.proc)
+        serial_text = self.serial.transcript()
+        if matched := detect_kernel_failures(serial_text):
+            raise KernelCrashError(
+                f"kernel failure detected during SIGKILL: {', '.join(matched)}",
+                matched_patterns=matched,
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        if rc != -signal.SIGKILL:
+            raise KernelCrashError(
+                f"expected SIGKILL exit status ({-signal.SIGKILL}), got {rc}",
+                matched_patterns=[],
+                serial_text=serial_text,
+                qemu_cmd=self.cmd,
+                stderr_text=self._stderr_text,
+            )
+        return serial_text
+
     def finalize_and_check_health(self) -> None:
         """Shut down VM, ALWAYS drain serial to EOF, and fail hard on EOF/crash/premature exit."""
         self.serial.drain_buffered()
@@ -1188,8 +1467,82 @@ def fork_vm_from_snapshot(
         ) from exc
 
 
+def build_fresh_qemu_cmd(base_qemu_cmd: Sequence[str], *, extra_append: str = "") -> list[str]:
+    """Clone `base_qemu_cmd` and optionally append extra kernel cmdline tokens to `-append`."""
+    cmd = list(base_qemu_cmd)
+    extra = extra_append.strip()
+    if extra:
+        try:
+            idx = cmd.index("-append")
+        except ValueError as exc:
+            raise ValueError("base_qemu_cmd missing -append argument") from exc
+        if idx + 1 >= len(cmd):
+            raise ValueError("base_qemu_cmd -append missing value")
+        cmd[idx + 1] = f"{cmd[idx + 1]} {extra}".strip()
+    return cmd
+
+
+def boot_fresh_kvm_vm(
+    base_qemu_cmd: Sequence[str],
+    slot_pool: MemorySlotPool,
+    *,
+    extra_append: str = "",
+    extra_args: Sequence[str] = (),
+    timeout_s: float = 10.0,
+    prefix: str = "kest-fresh-",
+) -> contextlib.AbstractContextManager[tuple[ForkedVm, float]]:
+    """Cold-boot a fresh KVM VM (with custom drives / `-append` vars) and return `(vm, cold_boot_ms)`."""
+
+    @contextlib.contextmanager
+    def _ctx() -> Any:
+        stack = contextlib.ExitStack()
+        cmd = build_fresh_qemu_cmd(base_qemu_cmd, extra_append=extra_append)
+        state: dict[str, Any] = {"proc": None, "serial": None, "cmd": cmd}
+        vm: ForkedVm | None = None
+        try:
+            lease = stack.enter_context(slot_pool.acquire(timeout_s=timeout_s))
+            proc, serial, qmp, full_cmd, t0 = _launch_qemu_session(
+                stack, cmd, extra_args=extra_args, prefix=prefix, timeout_s=timeout_s, state=state
+            )
+            serial.wait_for_marker(b"KEST_INIT_READY", timeout_s=timeout_s, proc=proc)
+            cold_boot_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            vm = ForkedVm(
+                proc=proc,
+                serial=serial,
+                qmp=qmp,
+                cmd=full_cmd,
+                restore_ms=0.0,
+                slot_id=lease.slot_id,
+                stack=stack,
+            )
+        except BaseException as exc:
+            stderr_text = _terminate_qemu_process(state["proc"])
+            serial_obj: SerialConsole | None = state["serial"]
+            if serial_obj is not None:
+                serial_obj.drain_to_eof(timeout_s=1.0, raise_on_timeout=False)
+            prev_serial = exc.serial_text if isinstance(exc, KernelCrashError) else ""
+            full_serial = _merge_transcript(prev_serial, serial_obj.transcript() if serial_obj else "")
+            prev_err = exc.stderr_text if isinstance(exc, KernelCrashError) else ""
+            full_err = stderr_text or prev_err
+            prev_matched = list(exc.matched_patterns) if isinstance(exc, KernelCrashError) else []
+            matched = list(dict.fromkeys(prev_matched + detect_kernel_failures(full_serial)))
+            stack.close()
+            raise KernelCrashError(
+                str(exc),
+                matched_patterns=matched,
+                serial_text=full_serial,
+                qemu_cmd=state["cmd"],
+                stderr_text=full_err,
+            ) from exc
+
+        with vm:
+            yield vm, cold_boot_ms
+
+    return _ctx()
+
+
 # ---------------------------------------------------------------------------
-# Phase 0 Tier 2 KVM Test Cases
+# Phase 0 & Phase 1 Tier 2 KVM Test Cases
 # ---------------------------------------------------------------------------
 
 
@@ -1205,6 +1558,7 @@ class KvmTestResult:
     stderr_text: str = ""
     qemu_cmd: list[str] = field(default_factory=list)
     matched_patterns: list[str] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
 
 
 def _failure_from_exc(
@@ -1336,11 +1690,14 @@ def _test_initrd_fs_check(snapshot: SnapshotInfo, slot_pool: MemorySlotPool) -> 
         return _failure_from_exc("initrd_fs_check", t0, exc, vm=vm, fallback_cmd=snapshot.base_qemu_cmd)
 
 
+import tier2_phase1  # noqa: E402
+
 KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResult]]] = [
     ("boot_ping", _test_boot_ping),
     ("echo_roundtrip", _test_echo_roundtrip),
     ("entropy_freshness", _test_entropy_freshness),
     ("initrd_fs_check", _test_initrd_fs_check),
+    *tier2_phase1.PHASE1_KVM_TESTS,
 ]
 
 
@@ -1528,14 +1885,28 @@ def cmd_test(
         max_workers = max(1, min(len(selected), jobs if jobs is not None else slot_pool.max_slots))
         t_suite = time.perf_counter()
         results_by_name: dict[str, KvmTestResult] = {}
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = {pool.submit(fn, snapshot, slot_pool): name for name, fn in selected}
-            for fut in as_completed(futs):
-                name = futs[fut]
-                try:
-                    results_by_name[name] = fut.result()
-                except BaseException as exc:
-                    results_by_name[name] = _failure_from_exc(name, t_suite, exc, fallback_cmd=snapshot.base_qemu_cmd)
+
+        # Run latency-sensitive cold-boot test first in isolation (zero parallel CPU contention).
+        isolated_first = [(n, fn) for n, fn in selected if n == "shell_boot_and_acpi_poweroff"]
+        parallel_rest = [(n, fn) for n, fn in selected if n != "shell_boot_and_acpi_poweroff"]
+        for name, fn in isolated_first:
+            try:
+                results_by_name[name] = fn(snapshot, slot_pool)
+            except BaseException as exc:
+                results_by_name[name] = _failure_from_exc(name, t_suite, exc, fallback_cmd=snapshot.base_qemu_cmd)
+
+        effective_jobs = 1
+        if parallel_rest:
+            pool_workers = max(1, min(len(parallel_rest), jobs if jobs is not None else slot_pool.max_slots))
+            effective_jobs = pool_workers
+            with ThreadPoolExecutor(max_workers=pool_workers) as pool:
+                futs = {pool.submit(fn, snapshot, slot_pool): name for name, fn in parallel_rest}
+                for fut in as_completed(futs):
+                    name = futs[fut]
+                    try:
+                        results_by_name[name] = fut.result()
+                    except BaseException as exc:
+                        results_by_name[name] = _failure_from_exc(name, t_suite, exc, fallback_cmd=snapshot.base_qemu_cmd)
         suite_ms = round((time.perf_counter() - t_suite) * 1000.0, 2)
 
         ordered = [results_by_name[name] for name, _ in selected]
@@ -1550,15 +1921,29 @@ def cmd_test(
         restore_times = [r.restore_ms for r in ordered if r.restore_ms > 0]
         avg_restore_ms = round(sum(restore_times) / len(restore_times), 2) if restore_times else 0.0
 
+        test_results = {r.name: r.passed for r in ordered}
+
         summary = {
             "passed": not failures, "executed": len(ordered), "failed": len(failures),
             "total_ms": total_ms, "suite_ms": suite_ms, "avg_restore_ms": avg_restore_ms,
-            "mem_slots": slot_pool.max_slots, "jobs": max_workers, "init_build_ms": init_build_ms,
+            "mem_slots": slot_pool.max_slots, "jobs": effective_jobs, "init_build_ms": init_build_ms,
             "prereqs": prereqs,
             "kernel": {"version": kernel_info["version"], "hash": kernel_info["hash"], "cache_hit": kernel_info["cache_hit"]},
             "initrd": initrd_info, "erofs": erofs_info,
             "snapshot": {"key": snapshot.key, "path": str(snapshot.path), "cache_hit": snapshot.cache_hit, "cold_boot_ms": snapshot.cold_boot_ms, "save_ms": snapshot.save_ms, "size_bytes": snapshot.size_bytes},
-            "tests": [{"name": r.name, "passed": r.passed, "elapsed_ms": r.elapsed_ms, "restore_ms": r.restore_ms, "detail": r.detail, "error": r.error} for r in ordered],
+            "test_results": test_results,
+            "tests": [
+                {
+                    "name": r.name,
+                    "passed": r.passed,
+                    "elapsed_ms": r.elapsed_ms,
+                    "restore_ms": r.restore_ms,
+                    "detail": r.detail,
+                    "error": r.error,
+                    **({"metrics": r.metrics} if r.metrics else {}),
+                }
+                for r in ordered
+            ],
             "crash_log": str(written_crash) if written_crash else None,
         }
         if as_json:
@@ -1568,7 +1953,13 @@ def cmd_test(
             erofs_note = f", erofs {erofs_info['pack_ms']:.1f}ms" if erofs_info else ""
             print(f"kest test: kernel {kernel_info['version']}, initrd {initrd_info['pack_ms']:.1f}ms{erofs_note}, cold boot {snapshot.cold_boot_ms:.1f}ms, snapshot {snapshot.key[:12]} ({snap_tag})")
             for r in ordered:
-                print(f"[{'PASS' if r.passed else 'FAIL'}] {r.name:<18} {r.detail} (restore {r.restore_ms:.1f}ms, total {r.elapsed_ms:.1f}ms)")
+                if r.restore_ms > 0:
+                    timing_tag = f"restore {r.restore_ms:.1f}ms"
+                elif isinstance(r.metrics.get("cold_boot_ms"), (int, float)):
+                    timing_tag = f"boot {r.metrics['cold_boot_ms']:.1f}ms"
+                else:
+                    timing_tag = "fresh KVM"
+                print(f"[{'PASS' if r.passed else 'FAIL'}] {r.name:<28} {r.detail} ({timing_tag}, total {r.elapsed_ms:.1f}ms)")
                 if r.error:
                     print(f"       error: {r.error}")
             if not failures:

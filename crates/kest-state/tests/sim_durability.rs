@@ -379,6 +379,7 @@ fn sim_power_cut_10k() {
         "got {post_commit_faults} post-commit faults"
     );
     assert!(no_op_commits > 200, "got {no_op_commits} no-op commits");
+    println!("KEST_SIM_METRIC crate=kest-state power_cuts={power_cuts} crashes=0");
 }
 
 #[test]

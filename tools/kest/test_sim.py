@@ -77,6 +77,26 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         self.assertEqual(s.suites, 0)
         self.assertEqual(s.passed, 0)
 
+    def test_parses_sim_metrics_standalone_and_interleaved_with_nocapture(self) -> None:
+        out = (
+            "test sim_power_cut_10k ... KEST_SIM_METRIC crate=kest-state power_cuts=10000 crashes=0\n"
+            "ok\n"
+            "KEST_SIM_METRIC crate=kest-store power_cuts=10005 crashes=0\n"
+            "test sim_supervisor_10k ... KEST_SIM_METRIC crate=kest-init power_cuts=1001 crashes=10000\n"
+            "ok\n"
+        )
+        total_cuts, total_crashes, per_crate = sim.parse_sim_metrics(out)
+        self.assertEqual(total_cuts, 21006)
+        self.assertEqual(total_crashes, 10000)
+        self.assertEqual(
+            per_crate,
+            {
+                "kest-state": {"power_cuts": 10000, "crashes": 0},
+                "kest-store": {"power_cuts": 10005, "crashes": 0},
+                "kest-init": {"power_cuts": 1001, "crashes": 10000},
+            },
+        )
+
 
 class TestCmdSim(unittest.TestCase):
     def test_rejects_zero_tests_executed_even_on_zero_exit(self) -> None:
@@ -142,15 +162,44 @@ class TestCmdSim(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             captured["cmd"],
-            ["cargo", "test", "--workspace", "--locked", "--no-fail-fast", "--", "power_cut"],
+            ["cargo", "test", "--workspace", "--locked", "--no-fail-fast", "--", "power_cut", "--nocapture"],
         )
         env = captured["env"]
         assert isinstance(env, dict)
         self.assertEqual(env["SEED"], "777")
         self.assertEqual(env["KEST_SIM_ITERS"], "128")
         out = stdout.getvalue()
-        self.assertIn("kest sim: PASS (17 passed, 0 failed, 0 ignored, seed=777, iters=128", out)
+        self.assertIn(
+            "kest sim: PASS (17 passed, 0 failed, 0 ignored, power_cuts=0, crashes=0, seed=777, iters=128",
+            out,
+        )
         self.assertIn("Reproduce with: SEED=777 ./kest sim --iterations 128 --filter power_cut", out)
+
+    def test_json_output_emits_sim_metrics_totals(self) -> None:
+        fake_proc = subprocess.CompletedProcess(
+            args=["cargo", "test"],
+            returncode=0,
+            stdout=(
+                "test sim_power_cut_10k ... KEST_SIM_METRIC crate=kest-state power_cuts=10000 crashes=0\n"
+                "KEST_SIM_METRIC crate=kest-store power_cuts=10002 crashes=0\n"
+                "KEST_SIM_METRIC crate=kest-init power_cuts=1005 crashes=10003\n"
+                "test result: ok. 142 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            ),
+            stderr="",
+        )
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(sim.common, "run", return_value=fake_proc),
+            mock.patch.object(sys, "stdout", stdout),
+        ):
+            rc = sim.cmd_sim(Path("/tmp"), seed=42, as_json=True)
+        self.assertEqual(rc, 0)
+        data = json.loads(stdout.getvalue())
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["passed"], 142)
+        self.assertEqual(data["total_power_cuts"], 21007)
+        self.assertEqual(data["total_crashes"], 10003)
+        self.assertEqual(data["sim_metrics"]["kest-init"], {"power_cuts": 1005, "crashes": 10003})
 
     def test_json_output_preserves_cargo_diagnostics_on_failure(self) -> None:
         fake_proc = subprocess.CompletedProcess(

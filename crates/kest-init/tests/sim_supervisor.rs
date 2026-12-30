@@ -463,11 +463,14 @@ fn run_10k_simulation(seed: u64) -> (u64, u64, u64) {
 #[test]
 fn sim_supervisor_10k_crash_loops_and_power_cuts() {
     let seed = read_seed();
-    let (c1, p1, d1) = run_10k_simulation(seed);
+    let (crashes_injected, abrupt_power_cuts, d1) = run_10k_simulation(seed);
     let (c2, p2, d2) = run_10k_simulation(seed);
-    assert_eq!((c1, p1), (c2, p2));
+    assert_eq!((crashes_injected, abrupt_power_cuts), (c2, p2));
     assert_eq!(
         d1, d2,
         "identical seed {seed} must produce identical SimPal trace_digest"
+    );
+    println!(
+        "KEST_SIM_METRIC crate=kest-init power_cuts={abrupt_power_cuts} crashes={crashes_injected}"
     );
 }

@@ -433,6 +433,7 @@ fn sim_ab_and_data_power_cut_10k() {
         "sim_ab_and_data_power_cut_10k took {:.3}s (budget <1.5s)",
         elapsed.as_secs_f64()
     );
+    println!("KEST_SIM_METRIC crate=kest-store power_cuts={power_cuts} crashes=0");
 }
 
 /// Genuinely volatile in-memory storage mock with distinct `visible` vs `durable` layers

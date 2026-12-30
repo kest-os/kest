@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -21,6 +22,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import tier2  # noqa: E402
+import tier2_phase1  # noqa: E402
 
 
 def _parse_newc_archive(blob: bytes) -> list[dict[str, object]]:
@@ -138,6 +140,39 @@ class TestCrashDetectionAndSymbolization(unittest.TestCase):
              ["Oops:", "general protection fault", "RIP: 0010:"]),
         ):
             self.assertEqual(tier2.detect_kernel_failures(sample), expected)
+
+    def test_detect_kernel_failures_catches_fs_and_block_io_errors_without_false_positives(self) -> None:
+        # Normal post-SIGKILL ext4 journal recovery & clean mounts MUST NOT falsely trigger!
+        clean_boot = (
+            "[    0.041] EXT4-fs (vda): recovery complete\n"
+            "[    0.042] EXT4-fs (vda): mounted filesystem 1234-5678 r/w with ordered data mode. Quota mode: none.\n"
+            "[    0.044] erofs (device vdb): mounted with root inode @ nid 36.\n"
+            "KEST_INIT_READY\n"
+        )
+        self.assertEqual(tier2.detect_kernel_failures(clean_boot), [])
+
+        erofs_pat = r"erofs(?: \(device [^)]*\))?:.*(?:error|failed|cannot|invalid|corrupt)"
+        ext4_warn_pat = r"EXT4-fs.*warning: mounting (?:unchecked fs|fs with errors)"
+        # Every single filesystem & block I/O error marker MUST trigger!
+        for sample, expected in (
+            ("[ 0.2] EXT4-fs error (device vda): ext4_lookup:1855: inode #2\n", ["EXT4-fs error"]),
+            (
+                "[ 0.2] EXT4-fs (vda): warning: mounting unchecked fs, running e2fsck is recommended\n",
+                [ext4_warn_pat],
+            ),
+            (
+                "[ 0.2] EXT4-fs (vda): warning: mounting fs with errors, running e2fsck is recommended\n",
+                [ext4_warn_pat],
+            ),
+            ("[ 0.3] Aborting journal on device vda-8.\n", ["Aborting journal on device"]),
+            ("[ 0.3] JBD2: Detected IO errors while flushing file data on vda-8\n", ["JBD2:.*error"]),
+            ("[ 0.4] erofs (device vdb): failed to read compressed block error -5\n", [erofs_pat]),
+            ("[ 0.4] erofs (device vdb): invalid checksum 0xdeadbeef\n", [erofs_pat]),
+            ("[ 0.4] erofs: cannot find valid erofs superblock\n", [erofs_pat]),
+            ("[ 0.5] Buffer I/O error on dev vda, logical block 12, async page read\n", ["Buffer I/O error"]),
+            ("[ 0.6] I/O error, dev vda, sector 2048 op 0x1:(WRITE)\n", ["I/O error, dev "]),
+        ):
+            self.assertEqual(tier2.detect_kernel_failures(sample), expected, f"failed on {sample!r}")
 
     def test_symbolize_extent_bounds_and_relocated_addresses(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kest-t2-sym-") as td:
@@ -708,6 +743,482 @@ class TestFlockMemorySlots(unittest.TestCase):
                 os.environ.pop("KEST_MEM_SLOTS", None)
             else:
                 os.environ["KEST_MEM_SLOTS"] = old
+
+
+class TestPhase1Tier2Helpers(unittest.TestCase):
+    def test_kvm_tests_includes_all_8_phase0_and_phase1_tests(self) -> None:
+        names = [n for n, _ in tier2.KVM_TESTS]
+        self.assertEqual(
+            names,
+            [
+                "boot_ping",
+                "echo_roundtrip",
+                "entropy_freshness",
+                "initrd_fs_check",
+                "shell_boot_and_acpi_poweroff",
+                "sigkill_powercut_durability",
+                "ab_erofs_rollback",
+                "sandbox_escape_negative",
+            ],
+        )
+        self.assertEqual([n for n, _ in tier2.select_tests("sigkill")], ["sigkill_powercut_durability"])
+        self.assertEqual([n for n, _ in tier2.select_tests("*rollback")], ["ab_erofs_rollback"])
+        self.assertEqual([n for n, _ in tier2.select_tests("sandbox")], ["sandbox_escape_negative"])
+
+    def test_build_fresh_qemu_cmd_appends_without_mutating_base(self) -> None:
+        base = ["qemu-system-x86_64", "-append", "console=ttyS0 rdinit=/init", "-m", "128M"]
+        updated = tier2.build_fresh_qemu_cmd(base, extra_append="KEST_DATA_DEV=/dev/vda KEST_FAIL_TRIAL_BOOT=1")
+        self.assertEqual(base[2], "console=ttyS0 rdinit=/init")
+        self.assertEqual(updated[2], "console=ttyS0 rdinit=/init KEST_DATA_DEV=/dev/vda KEST_FAIL_TRIAL_BOOT=1")
+        with self.assertRaises(ValueError):
+            tier2.build_fresh_qemu_cmd(["qemu-system-x86_64", "-m", "128M"], extra_append="KEST_DATA_DEV=/dev/vda")
+
+    def test_ext4_erofs_and_virtio_blk_helpers(self) -> None:
+        img = Path("/tmp/fake.img")
+        self.assertEqual(
+            tier2_phase1.virtio_blk_args(img, drive_id="data0"),
+            ["-drive", "file=/tmp/fake.img,format=raw,if=none,id=data0", "-device", "virtio-blk-pci,drive=data0"],
+        )
+        self.assertEqual(
+            tier2_phase1.virtio_blk_args(img, drive_id="sysa", readonly=True),
+            [
+                "-drive",
+                "file=/tmp/fake.img,format=raw,if=none,id=sysa,readonly=on",
+                "-device",
+                "virtio-blk-pci,drive=sysa",
+            ],
+        )
+
+        with tempfile.TemporaryDirectory(prefix="kest-t2-p1-img-") as td:
+            td_path = Path(td)
+            with self.assertRaises(ValueError):
+                tier2_phase1.create_ext4_image(td_path / "tiny.ext4", size_mb=1)
+            with mock.patch.object(tier2_phase1.shutil, "which", return_value=None):
+                with self.assertRaises(RuntimeError):
+                    tier2_phase1.create_ext4_image(td_path / "missing_tool.ext4")
+                with self.assertRaises(RuntimeError):
+                    tier2_phase1.create_erofs_image(td_path / "missing_tool.erofs", {"a.txt": b"hi"})
+
+            with self.assertRaises(ValueError):
+                tier2_phase1.create_erofs_image(td_path / "empty.erofs", {})
+            with self.assertRaises(ValueError):
+                tier2_phase1.create_erofs_image(td_path / "bad.erofs", {"../escape": b"nope"})
+
+            # Zero silent skips: e2fsprogs & erofs-utils tools MUST be present in host/CI PATH.
+            for req_tool in ("mkfs.ext4", "mkfs.erofs", "dumpe2fs", "debugfs", "dump.erofs"):
+                self.assertIsNotNone(
+                    tier2_phase1.shutil.which(req_tool),
+                    f"required host tool {req_tool!r} missing from PATH (zero silent skips)",
+                )
+
+            ext4_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=4, label="kesttest")
+            self.assertEqual(ext4_path.stat().st_size, 4 * 1024 * 1024)
+            tier2_phase1.assert_ext4_clean_unmounted(ext4_path)
+            with self.assertRaises(AssertionError):
+                tier2_phase1.read_ext4_file_debugfs(ext4_path, "home/does-not-exist.txt")
+
+            # Unclean / needs_recovery ext4 headers MUST fail assert_ext4_clean_unmounted!
+            dirty_features = subprocess.CompletedProcess(
+                ["dumpe2fs"], 0, "Filesystem features: has_journal needs_recovery\nFilesystem state: clean\n", ""
+            )
+            with mock.patch.object(tier2_phase1.common, "run", return_value=dirty_features):
+                with self.assertRaises(AssertionError) as ctx_f:
+                    tier2_phase1.assert_ext4_clean_unmounted(ext4_path)
+                self.assertIn("needs_recovery", str(ctx_f.exception))
+
+            not_clean_state = subprocess.CompletedProcess(
+                ["dumpe2fs"], 0, "Filesystem features: has_journal\nFilesystem state: not clean\n", ""
+            )
+            with mock.patch.object(tier2_phase1.common, "run", return_value=not_clean_state):
+                with self.assertRaises(AssertionError) as ctx_s:
+                    tier2_phase1.assert_ext4_clean_unmounted(ext4_path)
+                self.assertIn("not clean", str(ctx_s.exception))
+
+            p1, sha1 = tier2_phase1.create_erofs_image(td_path / "a1.erofs", {"etc/slot-id": b"slot-a\n"})
+            p2, sha2 = tier2_phase1.create_erofs_image(td_path / "a2.erofs", {"etc/slot-id": b"slot-a\n"})
+            p3, sha3 = tier2_phase1.create_erofs_image(td_path / "b1.erofs", {"etc/slot-id": b"slot-b\n"})
+            self.assertTrue(p1.is_file() and p2.is_file() and p3.is_file())
+            self.assertEqual(sha1, sha2)
+            self.assertNotEqual(sha1, sha3)
+            self.assertEqual(len(sha1), 64)
+            self.assertEqual(tier2_phase1.read_erofs_file(p1, "etc/slot-id"), b"slot-a\n")
+            self.assertEqual(tier2_phase1.read_erofs_file(p3, "etc/slot-id"), b"slot-b\n")
+
+    def test_qmp_client_retains_events_and_wait_for_event(self) -> None:
+        left, right = socket.socketpair()
+        try:
+            def fake_qmp_server() -> None:
+                try:
+                    right.sendall(b'{"QMP": {"version": {"qemu": {"major": 9}}}}\n')
+                    buf = b""
+                    while b"\n" not in buf:
+                        buf += right.recv(1024)
+                    # Interleave an async event BEFORE returning command response!
+                    right.sendall(
+                        b'{"event": "POWERDOWN"}\n'
+                        b'{"return": {}}\n'
+                    )
+                    # Second command: emit SHUTDOWN event asynchronously right before closing.
+                    buf = b""
+                    while b"\n" not in buf:
+                        buf += right.recv(1024)
+                    right.sendall(
+                        b'{"return": {}}\n'
+                        b'{"event": "SHUTDOWN", "data": {"guest": true, "reason": "guest-shutdown"}}\n'
+                    )
+                finally:
+                    right.close()
+
+            t = threading.Thread(target=fake_qmp_server)
+            t.start()
+            try:
+                client = tier2.QmpClient(left, timeout_s=2.0)
+                try:
+                    # Event interleaved during qmp_capabilities MUST be retained, not discarded!
+                    ev_pwr = client.wait_for_event("POWERDOWN", timeout_s=0.5)
+                    self.assertIsNotNone(ev_pwr)
+                    assert ev_pwr is not None
+                    self.assertEqual(ev_pwr["event"], "POWERDOWN")
+                    self.assertEqual(client.pop_events("POWERDOWN"), [])
+
+                    client.command("system_powerdown")
+                    ev_shut = client.wait_for_event("SHUTDOWN", timeout_s=1.0)
+                    self.assertIsNotNone(ev_shut)
+                    assert ev_shut is not None
+                    self.assertEqual(ev_shut["data"]["reason"], "guest-shutdown")
+
+                    # After EOF, waiting for an absent event returns None cleanly.
+                    self.assertIsNone(client.wait_for_event("RESET", timeout_s=0.1))
+                finally:
+                    client.close()
+            finally:
+                t.join()
+        finally:
+            left.close()
+            right.close()
+
+    def test_wait_for_clean_exit_checks_qmp_shutdown_reason_timeout_and_kernel_failure(self) -> None:
+        class _EventQmp:
+            def __init__(self, event: dict[str, object] | None) -> None:
+                self._event = event
+
+            def command(self, *_a: object, **_kw: object) -> dict[str, object]:
+                return {}
+
+            def drain_events(self) -> None:
+                pass
+
+            def wait_for_event(self, event_name: str, *, timeout_s: float = 5.0) -> dict[str, object] | None:
+                _ = timeout_s
+                if self._event is not None and self._event.get("event") == event_name:
+                    return self._event
+                return None
+
+            def close(self) -> None:
+                pass
+
+        # 1. Success: rc == 0 + QMP SHUTDOWN with reason == "guest-shutdown".
+        l1, r1 = socket.socketpair()
+        p1 = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st1 = contextlib.ExitStack()
+        c1 = tier2.SerialConsole(l1)
+        st1.callback(c1.close)
+        vm1 = tier2.ForkedVm(
+            proc=p1, serial=c1,
+            qmp=_EventQmp({"event": "SHUTDOWN", "data": {"guest": True, "reason": "guest-shutdown"}}),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st1,
+        )
+        with vm1:
+            r1.sendall(b"POWEROFF_BEGIN\r\n")
+            r1.close()
+            self.assertEqual(vm1.wait_for_clean_exit(timeout_s=2.0), 0)
+
+        # 2. Wrong QMP SHUTDOWN reason (`guest-reset` from triple-fault / system_reset) MUST fail!
+        l2, r2 = socket.socketpair()
+        p2 = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st2 = contextlib.ExitStack()
+        c2 = tier2.SerialConsole(l2)
+        st2.callback(c2.close)
+        vm2 = tier2.ForkedVm(
+            proc=p2, serial=c2,
+            qmp=_EventQmp({"event": "SHUTDOWN", "data": {"guest": True, "reason": "guest-reset"}}),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st2,
+        )
+        with vm2:
+            r2.sendall(b"KEST_INIT_READY\r\n")
+            r2.close()
+            with self.assertRaises(tier2.KernelCrashError) as ctx2:
+                vm2.wait_for_clean_exit(timeout_s=2.0)
+            self.assertIn("guest-reset", str(ctx2.exception))
+
+        # 3. Missing QMP SHUTDOWN event MUST fail!
+        l3, r3 = socket.socketpair()
+        p3 = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st3 = contextlib.ExitStack()
+        c3 = tier2.SerialConsole(l3)
+        st3.callback(c3.close)
+        vm3 = tier2.ForkedVm(
+            proc=p3, serial=c3,
+            qmp=_EventQmp(None),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st3,
+        )
+        with vm3:
+            r3.sendall(b"KEST_INIT_READY\r\n")
+            r3.close()
+            with self.assertRaises(tier2.KernelCrashError) as ctx3:
+                vm3.wait_for_clean_exit(timeout_s=2.0)
+            self.assertIn("missing QMP SHUTDOWN", str(ctx3.exception))
+
+        # 4. Timeout waiting for clean exit kills hung process and raises KernelCrashError!
+        l4, r4 = socket.socketpair()
+        p4 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st4 = contextlib.ExitStack()
+        c4 = tier2.SerialConsole(l4)
+        st4.callback(c4.close)
+        vm4 = tier2.ForkedVm(
+            proc=p4, serial=c4,
+            qmp=_EventQmp(None),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st4,
+        )
+        try:
+            with vm4:
+                with self.assertRaises(tier2.KernelCrashError) as ctx4:
+                    vm4.wait_for_clean_exit(timeout_s=0.1)
+                self.assertIn("timed out", str(ctx4.exception))
+                self.assertIsNotNone(p4.poll())
+        finally:
+            r4.close()
+
+        # 5. Kernel failure during shutdown MUST fail with matched_patterns!
+        l5, r5 = socket.socketpair()
+        p5 = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st5 = contextlib.ExitStack()
+        c5 = tier2.SerialConsole(l5)
+        st5.callback(c5.close)
+        vm5 = tier2.ForkedVm(
+            proc=p5, serial=c5,
+            qmp=_EventQmp({"event": "SHUTDOWN", "data": {"guest": True, "reason": "guest-shutdown"}}),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st5,
+        )
+        with vm5:
+            r5.sendall(b"[ 0.9] EXT4-fs error (device vda): journal aborted\r\n")
+            r5.close()
+            with self.assertRaises(tier2.KernelCrashError) as ctx5:
+                vm5.wait_for_clean_exit(timeout_s=2.0)
+            self.assertIn("EXT4-fs error", ctx5.exception.matched_patterns)
+
+    def test_send_and_collect_until_and_boot_fresh_kvm_vm(self) -> None:
+        # 1. send_and_collect_until: collects lines through end_line, rejects ERR and oversized commands.
+        left, right = socket.socketpair()
+
+        class _LiveProc:
+            stdout = None
+            stderr = None
+            def poll(self) -> int | None: return None
+            def wait(self, timeout: float | None = None) -> int:
+                _ = timeout
+                return 0
+            def kill(self) -> None: pass
+
+        class _NoopQmp:
+            def command(self, *_a: object, **_kw: object) -> dict[str, object]: return {}
+            def close(self) -> None: pass
+
+        st = contextlib.ExitStack()
+        console = tier2.SerialConsole(left)
+        st.callback(console.close)
+        vm = tier2.ForkedVm(
+            proc=_LiveProc(), serial=console, qmp=_NoopQmp(),  # type: ignore[arg-type]
+            cmd=["qemu"], restore_ms=0.0, slot_id=0, stack=st,
+        )
+        try:
+            with vm:
+                right.sendall(b"SERVICES_BEGIN 1\r\nSVC 1 state=running\r\nSERVICES_END\r\n")
+                lines = vm.send_and_collect_until("services", "SERVICES_END", timeout_s=1.0)
+                self.assertEqual(lines, ["SERVICES_BEGIN 1", "SVC 1 state=running", "SERVICES_END"])
+
+                right.sendall(b"ERR logs: bad arg\r\n")
+                with self.assertRaises(AssertionError) as ctx_err:
+                    vm.send_and_collect_until("logs bad", "LOGS_END", timeout_s=1.0)
+                self.assertIn("ERR logs: bad arg", str(ctx_err.exception))
+
+                with self.assertRaises(ValueError):
+                    vm.send_and_collect_until("x" * (tier2.MAX_CMD_BYTES + 1), "END")
+        finally:
+            right.close()
+
+        # 2. boot_fresh_kvm_vm: fake QEMU verifies -append/extra_args, cold_boot_ms > 0, and slot release.
+        self.assertFalse(hasattr(tier2, "_boot_fresh_kvm_vm"))
+        with tempfile.TemporaryDirectory(prefix="kest-t2-fresh-") as td:
+            td_path = Path(td)
+            args_file = td_path / "argv.json"
+            fake_qemu = td_path / "fake_fresh_qemu.py"
+            fake_qemu.write_text(
+                "import json, re, socket, sys\n"
+                "open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))\n"
+                "ser_path = qmp_path = None\n"
+                "for a in sys.argv[2:]:\n"
+                "    m = re.search(r'id=ser0,path=([^,]+)', a)\n"
+                "    if m: ser_path = m.group(1)\n"
+                "    if a.startswith('unix:'): qmp_path = a.split(':',1)[1].split(',')[0]\n"
+                "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                "s.connect(ser_path)\n"
+                "q = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                "q.connect(qmp_path)\n"
+                "q.sendall(b'{\"QMP\": {\"version\": {\"qemu\": {\"major\": 9}}}}\\n')\n"
+                "buf = b''\n"
+                "while b'\\n' not in buf: buf += q.recv(1024)\n"
+                "q.sendall(b'{\"return\": {}}\\n')\n"
+                "s.sendall(b'KEST_INIT_READY\\r\\n')\n"
+                "s.settimeout(2.0)\n"
+                "try:\n"
+                "    data = s.recv(1024)\n"
+                "    if b'PING' in data: s.sendall(b'PONG\\r\\n')\n"
+                "except Exception:\n"
+                "    pass\n"
+                "q.settimeout(2.0)\n"
+                "try:\n"
+                "    q.recv(1024)\n"
+                "    q.sendall(b'{\"return\": {}}\\n')\n"
+                "except Exception:\n"
+                "    pass\n"
+                "s.close(); q.close()\n",
+                encoding="utf-8",
+            )
+            pool = tier2.MemorySlotPool(slot_dir=td_path / "slots", max_slots=1)
+            base_cmd = [sys.executable, str(fake_qemu), str(args_file), "-append", "console=ttyS0 rdinit=/init"]
+            with tier2.boot_fresh_kvm_vm(
+                base_cmd,
+                pool,
+                extra_append="KEST_DATA_DEV=/dev/vda",
+                extra_args=("-drive", "file=/tmp/d.img,format=raw"),
+                timeout_s=3.0,
+            ) as booted:
+                fresh_vm, boot_ms = booted
+                self.assertGreater(boot_ms, 0.0)
+                self.assertEqual(fresh_vm.send_and_expect("PING", lambda ln: ln == "PONG", timeout_s=2.0), "PONG")
+            recorded = json.loads(args_file.read_text(encoding="utf-8"))
+            self.assertIn("console=ttyS0 rdinit=/init KEST_DATA_DEV=/dev/vda", recorded)
+            self.assertIn("-drive", recorded)
+            # Slot lease must be released on exit.
+            with pool.acquire(timeout_s=0.2) as lease:
+                self.assertEqual(lease.slot_id, 0)
+
+    def test_hard_powercut_sigkill_and_wait_for_clean_exit(self) -> None:
+        # 1. Real subprocess killed with SIGKILL + EOF drain succeeds when pre-kill serial is clean.
+        left, right = socket.socketpair()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stack = contextlib.ExitStack()
+        console = tier2.SerialConsole(left)
+        stack.callback(console.close)
+
+        class _NoopQmp:
+            def command(self, *_a: object, **_kw: object) -> dict[str, object]:
+                return {}
+
+            def close(self) -> None:
+                pass
+
+        vm = tier2.ForkedVm(
+            proc=proc,
+            serial=console,
+            qmp=_NoopQmp(),  # type: ignore[arg-type]
+            cmd=["python3"],
+            restore_ms=0.0,
+            slot_id=0,
+            stack=stack,
+        )
+        try:
+            with vm:
+                right.sendall(b"KEST_INIT_READY\r\nSTATE_OK rev=1\r\n")
+                # Close peer right after SIGKILL triggers wait, simulating QEMU exit closing socket.
+                def close_peer_soon() -> None:
+                    time.sleep(0.03)
+                    right.close()
+
+                t = threading.Thread(target=close_peer_soon)
+                t.start()
+                try:
+                    transcript = vm.hard_powercut_sigkill(timeout_s=2.0)
+                finally:
+                    t.join()
+                self.assertIn("STATE_OK rev=1", transcript)
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            right.close()
+
+        # 2. Pre-kill kernel WARNING must fail hard before SIGKILL is even sent!
+        left2, right2 = socket.socketpair()
+        proc2 = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stack2 = contextlib.ExitStack()
+        console2 = tier2.SerialConsole(left2)
+        stack2.callback(console2.close)
+        vm2 = tier2.ForkedVm(
+            proc=proc2,
+            serial=console2,
+            qmp=_NoopQmp(),  # type: ignore[arg-type]
+            cmd=["python3"],
+            restore_ms=0.0,
+            slot_id=0,
+            stack=stack2,
+        )
+        try:
+            with vm2:
+                right2.sendall(b"KEST_INIT_READY\r\nWARNING: bad block write\r\n")
+                time.sleep(0.02)
+                with self.assertRaises(tier2.KernelCrashError) as ctx:
+                    vm2.hard_powercut_sigkill(timeout_s=2.0)
+                self.assertIn("WARNING:", ctx.exception.matched_patterns)
+        finally:
+            right2.close()
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.wait(timeout=5.0)
+
+        # 3. wait_for_clean_exit rejects non-zero exit status cleanly.
+        left3, right3 = socket.socketpair()
+        proc3 = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.exit(2)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stack3 = contextlib.ExitStack()
+        console3 = tier2.SerialConsole(left3)
+        stack3.callback(console3.close)
+        vm3 = tier2.ForkedVm(
+            proc=proc3,
+            serial=console3,
+            qmp=_NoopQmp(),  # type: ignore[arg-type]
+            cmd=["python3"],
+            restore_ms=0.0,
+            slot_id=0,
+            stack=stack3,
+        )
+        try:
+            with vm3:
+                right3.sendall(b"POWEROFF_BEGIN\r\n")
+                right3.close()
+                with self.assertRaises(tier2.KernelCrashError) as ctx3:
+                    vm3.wait_for_clean_exit(timeout_s=2.0)
+                self.assertIn("non-zero status 2", str(ctx3.exception))
+        finally:
+            if proc3.poll() is None:
+                proc3.kill()
+                proc3.wait(timeout=5.0)
 
 
 if __name__ == "__main__":
