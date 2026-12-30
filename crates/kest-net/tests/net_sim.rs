@@ -43,7 +43,10 @@ fn types_validation_and_dns_rendering() {
     dns.add_server(Ipv4Addr::new(1, 1, 1, 1)).unwrap();
     dns.add_server(Ipv4Addr::new(8, 8, 8, 8)).unwrap();
     dns.add_search_domain("kest.local").unwrap();
-    assert_eq!(dns.add_server(Ipv4Addr::UNSPECIFIED), Err(Error::InvalidInput));
+    assert_eq!(
+        dns.add_server(Ipv4Addr::UNSPECIFIED),
+        Err(Error::InvalidInput)
+    );
     assert_eq!(
         dns.add_search_domain("bad domain\nnameserver 6.6.6.6"),
         Err(Error::InvalidInput)
@@ -78,8 +81,16 @@ fn netlink_codec_roundtrip_and_fuzz_rejection() {
     let mut stream = encode_newlink_frame(1, &link).unwrap();
     stream.extend_from_slice(&encode_newaddr_v4(2, 2, Ipv4Addr::new(10, 0, 2, 15), 24).unwrap());
     stream.extend_from_slice(
-        &encode_route_v4(3, false, Ipv4Addr::UNSPECIFIED, 0, Some(Ipv4Addr::new(10, 0, 2, 2)), 2, 100)
-            .unwrap(),
+        &encode_route_v4(
+            3,
+            false,
+            Ipv4Addr::UNSPECIFIED,
+            0,
+            Some(Ipv4Addr::new(10, 0, 2, 2)),
+            2,
+            100,
+        )
+        .unwrap(),
     );
 
     let decoded = decode_netlink_messages(&stream).unwrap();
@@ -113,7 +124,10 @@ fn netlink_codec_roundtrip_and_fuzz_rejection() {
         }
         let _ = decode_netlink_messages(&raw);
     }
-    assert_eq!(decode_netlink_messages(&stream[..10]), Err(Error::CorruptFrame));
+    assert_eq!(
+        decode_netlink_messages(&stream[..10]),
+        Err(Error::CorruptFrame)
+    );
 }
 
 #[test]
@@ -298,7 +312,10 @@ fn dhcp_client_ignores_wrong_xid_and_invalid_lease_options() {
         renewal_t1_secs: None,
         rebinding_t2_secs: None,
     };
-    assert_eq!(client.handle_packet(&wrong_xid_offer, 200), DhcpAction::None);
+    assert_eq!(
+        client.handle_packet(&wrong_xid_offer, 200),
+        DhcpAction::None
+    );
     assert_eq!(client.state(), DhcpState::Selecting);
 }
 
@@ -312,7 +329,8 @@ fn pal_net_backend_static_config_and_state_publish() {
         let mut backend = PalNetBackend::new(&mut pal);
         let cidr = Ipv4Cidr::parse("192.168.1.50/24").unwrap();
         let gw = Ipv4Addr::new(192, 168, 1, 1);
-        let dns = DnsConfig::new(vec![Ipv4Addr::new(9, 9, 9, 9)], vec![String::from("lan")]).unwrap();
+        let dns =
+            DnsConfig::new(vec![Ipv4Addr::new(9, 9, 9, 9)], vec![String::from("lan")]).unwrap();
         mgr.apply_static(&mut backend, "eth0", cidr, Some(gw), dns, 50)
             .unwrap();
         let links = backend.list_links().unwrap();

@@ -106,7 +106,12 @@ impl NetManager {
     }
 
     /// Bring an interface up or down via `backend`.
-    pub fn set_link_up<B: NetBackend>(&mut self, backend: &mut B, iface: &str, up: bool) -> Result<()> {
+    pub fn set_link_up<B: NetBackend>(
+        &mut self,
+        backend: &mut B,
+        iface: &str,
+        up: bool,
+    ) -> Result<()> {
         validate_iface_name(iface)?;
         backend.set_link_up(iface, up)?;
         if !up {
@@ -172,7 +177,11 @@ impl NetManager {
     }
 
     /// Advance DHCP timers, process incoming packets, reconcile links, and update snapshot.
-    pub fn tick<B: NetBackend, C: Clock>(&mut self, backend: &mut B, clock: &C) -> Result<&NetSnapshot> {
+    pub fn tick<B: NetBackend, C: Clock>(
+        &mut self,
+        backend: &mut B,
+        clock: &C,
+    ) -> Result<&NetSnapshot> {
         let now_ns = clock.now_monotonic_ns();
         let links = backend.list_links()?;
         let link_map: BTreeMap<String, LinkInfo> =

@@ -238,7 +238,12 @@ pub fn encode_getlink_dump(seq: u32) -> Vec<u8> {
 }
 
 /// Encode an `RTM_NEWADDR` request to assign an IPv4 address to interface `ifindex`.
-pub fn encode_newaddr_v4(seq: u32, ifindex: u32, addr: Ipv4Addr, prefix_len: u8) -> Result<Vec<u8>> {
+pub fn encode_newaddr_v4(
+    seq: u32,
+    ifindex: u32,
+    addr: Ipv4Addr,
+    prefix_len: u8,
+) -> Result<Vec<u8>> {
     if prefix_len > 32 || addr.is_unspecified() {
         return Err(Error::InvalidInput);
     }
