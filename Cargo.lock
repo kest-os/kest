@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "kest-apps"
+version = "0.1.0"
+dependencies = [
+ "kest-cap",
+ "kest-pal",
+ "kest-proto",
+ "kest-state",
+ "kest-store",
+]
+
+[[package]]
 name = "kest-audio"
 version = "0.1.0"
 dependencies = [
