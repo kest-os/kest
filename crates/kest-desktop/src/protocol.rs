@@ -16,6 +16,7 @@ use kest_net::{
 use kest_pal::{Clock, MountFlags, Net, Power, PowerAction, Storage};
 use kest_state::OwnedStateValue;
 use kest_term::{LinuxPty, PtyBackend};
+use kest_wayland::WaylandSocketServer;
 
 use crate::session::{DesktopSession, INSPECTOR_BANNER, theme_label};
 
@@ -465,6 +466,21 @@ fn handle_serial_command_inner<P: Storage + Clock + Net>(
         });
     }
 
+    if let Some(rest) = trimmed.strip_prefix("WAYLAND_CLIENT_TEST ") {
+        let client_bin = rest.trim();
+        if client_bin.is_empty() {
+            return Some(CommandOutcome::single(
+                "ERR wayland: usage WAYLAND_CLIENT_TEST <client_bin>",
+            ));
+        }
+        return Some(
+            match run_live_wayland_client_test(client_bin, session, renderer, pal) {
+                Ok(msg) => CommandOutcome::single(msg),
+                Err(e) => CommandOutcome::single(format!("ERR wayland: {e}")),
+            },
+        );
+    }
+
     Some(CommandOutcome::single(format!(
         "ERR unknown command: {trimmed}"
     )))
@@ -588,6 +604,67 @@ fn run_live_pty_exec(
         .unwrap_or("")
         .to_owned();
     Ok(format!("PTY_OK bytes={} first={first}", captured.len()))
+}
+
+fn run_live_wayland_client_test<P: Storage + Clock>(
+    client_bin: &str,
+    session: &mut DesktopSession,
+    renderer: &mut Renderer,
+    pal: &mut P,
+) -> kest_proto::Result<String> {
+    let sock_path = "/run/wayland-0";
+    let _ = std::fs::remove_file(sock_path);
+    let mut srv = WaylandSocketServer::bind(sock_path)?;
+    srv.server_mut().set_output_size(
+        renderer.framebuffer().width() as i32,
+        renderer.framebuffer().height() as i32,
+    );
+
+    let mut child = std::process::Command::new(client_bin)
+        .env("WAYLAND_SOCKET_PATH", sock_path)
+        .spawn()
+        .map_err(|_| kest_proto::Error::Io)?;
+
+    let before_windows = session.window_count();
+    let mut mapped_and_committed = false;
+    for _ in 0..120 {
+        srv.poll_io()?;
+        let rep = session
+            .compositor_mut()
+            .sync_wayland(srv.server_mut(), pal)?;
+        let _ = srv.flush_all();
+        if session.window_count() > before_windows && rep.textures_uploaded > 0 {
+            mapped_and_committed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut client_pixels = 0usize;
+    if mapped_and_committed {
+        let _ = session.render_to_renderer(renderer, pal)?;
+        let fb = renderer.framebuffer();
+        for y in 0..fb.height() {
+            for x in 0..fb.width() {
+                if let Some((r, g, b)) = fb.get_pixel_rgb(x, y)
+                    && r == 0x00
+                    && g == 0xC8
+                    && b == 0x96
+                {
+                    client_pixels += 1;
+                }
+            }
+        }
+    }
+
+    let _ = child.wait();
+    if !mapped_and_committed || client_pixels == 0 {
+        return Err(kest_proto::Error::TimedOut);
+    }
+    Ok(format!(
+        "WAYLAND_CLIENT_OK windows={} client_pixels={client_pixels}",
+        session.window_count()
+    ))
 }
 
 /// Synthesize an unsigned 8-bit mono PCM sine wave (`AFMT_U8`, center=128, peak=110).

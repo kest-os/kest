@@ -146,9 +146,9 @@ impl WaylandSocketServer {
         Ok(accepted)
     }
 
-    /// Accept clients, read wire messages + `SCM_RIGHTS` fds (within per-poll budget),
-    /// dispatch, flush replies, and disconnect errored/closed clients.
-    pub fn poll_once(&mut self) -> Result<Vec<ServerEvent>> {
+    /// Accept clients, read wire messages + `SCM_RIGHTS` fds, dispatch, and flush replies,
+    /// leaving queued [`ServerEvent`]s in [`Self::server_mut`] for compositor consumption.
+    pub fn poll_io(&mut self) -> Result<()> {
         let _ = self.accept_pending()?;
         let client_ids: Vec<ClientId> = self.clients.keys().copied().collect();
         let mut disconnected = Vec::new();
@@ -211,6 +211,13 @@ impl WaylandSocketServer {
             self.server.disconnect_client(cid);
         }
 
+        Ok(())
+    }
+
+    /// Accept clients, read wire messages + `SCM_RIGHTS` fds (within per-poll budget),
+    /// dispatch, flush replies, disconnect errored/closed clients, and drain [`ServerEvent`]s.
+    pub fn poll_once(&mut self) -> Result<Vec<ServerEvent>> {
+        self.poll_io()?;
         Ok(self.server.drain_events())
     }
 

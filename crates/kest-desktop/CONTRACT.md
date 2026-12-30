@@ -24,4 +24,4 @@ Integrates Kest's desktop stack (`kest-state`, `kest-store`, `kest-cap`, `kest-a
 - **Interactive terminal, pointer, and telemetry scope:** Embedded `kest-term` windows operate in keyboard-driven local VT100 loopback mode (no `/bin/sh` PTY child in the minimal Phase 2 initramfs; live PTY shell sessions and evdev pointer routing are deferred to Phase 3). Unmeasured hardware telemetry (battery/network/volume) is omitted in live interactive mode rather than fabricated.
 
 ## 5. LOC Budget
-LOC budget: 2400
+LOC budget: 2700

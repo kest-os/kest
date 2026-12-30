@@ -284,6 +284,11 @@ def build_kest_cli(root: Path) -> tuple[Path, float]:
     return build_musl_bin(root, "kest-cli", "kest")
 
 
+def build_kest_wl_client(root: Path) -> tuple[Path, float]:
+    """Build static `kest-wl-client` (musl) standalone Wayland client binary."""
+    return build_musl_bin(root, "kest-desktop", "kest-wl-client")
+
+
 # ---------------------------------------------------------------------------
 # Cgroup-aware `flock` host memory-slot arbitration
 # ---------------------------------------------------------------------------
@@ -1920,8 +1925,11 @@ def cmd_test(
 
             desktop_bin, _ = build_kest_desktop(root)
             cli_bin, _ = build_kest_cli(root)
+            wl_client_bin, _ = build_kest_wl_client(root)
             desktop_initrd_info = _look.pack_look_initrd(
-                desktop_bin, cache_dir / "initrds", extra_bins={"kest": cli_bin}
+                desktop_bin,
+                cache_dir / "initrds",
+                extra_bins={"kest": cli_bin, "kest-wl-client": wl_client_bin},
             )
             snapshot = SnapshotInfo(
                 key=snapshot.key,
