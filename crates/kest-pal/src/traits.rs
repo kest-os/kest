@@ -4,8 +4,8 @@ use kest_proto::{CapabilityKind, Result};
 
 use crate::types::{
     BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent, IoEvent,
-    IoInterest, IoSource, IoToken, MountFlags, NetInterface, Pid, PowerAction, ProcessSpec,
-    SandboxPolicy, Signal,
+    IoInterest, IoSource, IoToken, MountFlags, NamespaceIds, NetInterface, Pid, PowerAction,
+    ProcessSpec, SandboxPolicy, Signal,
 };
 
 /// Monotonic and wall-clock time source.
@@ -33,6 +33,7 @@ pub trait Sandbox {
     fn apply_sandbox(&mut self, policy: &SandboxPolicy) -> Result<()>;
     fn check_capability(&self, kind: CapabilityKind, scope: &str) -> Result<()>;
     fn active_policy(&self) -> Option<&SandboxPolicy>;
+    fn current_namespaces(&self) -> Result<NamespaceIds>;
 }
 
 /// Non-blocking I/O event multiplexing (epoll / `io_uring` / simulated queue).

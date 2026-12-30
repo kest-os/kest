@@ -57,6 +57,8 @@ pub struct ProcessSpec {
     pub cwd: Option<String>,
     pub sandbox: Option<SandboxPolicy>,
     pub ipc_channel: Option<ChannelId>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
 }
 
 impl ProcessSpec {
@@ -92,6 +94,20 @@ impl ProcessSpec {
         self.ipc_channel = Some(channel);
         self
     }
+
+    pub fn with_ids(mut self, uid: u32, gid: u32) -> Self {
+        self.uid = Some(uid);
+        self.gid = Some(gid);
+        self
+    }
+}
+
+/// Kernel namespace inode identifiers for the current process (`net`, `uts`, `ipc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NamespaceIds {
+    pub net: u64,
+    pub uts: u64,
+    pub ipc: u64,
 }
 
 /// Owned capability grant stored inside a [`SandboxPolicy`].
@@ -107,14 +123,14 @@ impl OwnedCapabilityGrant {
     pub fn new(kind: CapabilityKind, scope: impl Into<String>, read_only: bool) -> Result<Self> {
         let raw = scope.into();
         let _ = CapabilityGrant::new(kind, &raw, read_only)?;
-        let normalized = if is_path_capability(kind) {
+        let scope = if is_path_capability(kind) {
             normalize_path_scope(&raw)?
         } else {
             raw
         };
         Ok(Self {
             kind,
-            scope: normalized,
+            scope,
             read_only,
         })
     }
@@ -154,16 +170,8 @@ impl SandboxPolicy {
 
     /// Check whether this policy authorizes `(kind, scope)` with explicit read vs mutating access.
     pub fn allows_access(&self, kind: CapabilityKind, scope: &str, mutating: bool) -> bool {
-        let req = if is_path_capability(kind) {
-            let Ok(p) = normalize_path_scope(scope) else {
-                return false;
-            };
-            p
-        } else {
-            if scope.is_empty() || scope.as_bytes().contains(&0) {
-                return false;
-            }
-            scope.to_owned()
+        let Some(req) = norm_scope_for_match(kind, scope) else {
+            return false;
         };
         self.grants.iter().any(|g| {
             let kind_ok = g.kind == kind
@@ -171,15 +179,8 @@ impl SandboxPolicy {
             if !kind_ok || ((mutating || kind == CapabilityKind::WritePath) && g.read_only) {
                 return false;
             }
-            let grant = if is_path_capability(kind) {
-                let Ok(p) = normalize_path_scope(&g.scope) else {
-                    return false;
-                };
-                p
-            } else {
-                g.scope.clone()
-            };
-            scope_matches(kind, &grant, &req)
+            norm_scope_for_match(kind, &g.scope)
+                .is_some_and(|grant| scope_matches(kind, &grant, &req))
         })
     }
 
@@ -195,23 +196,27 @@ impl SandboxPolicy {
     }
 
     /// Return `true` iff every grant in `self` is already authorized by `parent`.
-    ///
-    /// Reflexive for every valid policy (including a `WritePath` grant with `read_only: true`,
-    /// which only confers `ReadPath` access).
     pub fn is_subset_of(&self, parent: &Self) -> bool {
         self.grants.iter().all(|g| {
-            if g.kind == CapabilityKind::WritePath && g.read_only {
-                parent.allows_access(CapabilityKind::ReadPath, &g.scope, false)
+            let (kind, mutating) = if g.kind == CapabilityKind::WritePath && g.read_only {
+                (CapabilityKind::ReadPath, false)
             } else {
-                let needs_mut = !g.read_only || g.kind == CapabilityKind::WritePath;
-                parent.allows_access(g.kind, &g.scope, needs_mut)
-            }
+                (g.kind, !g.read_only || g.kind == CapabilityKind::WritePath)
+            };
+            parent.allows_access(kind, &g.scope, mutating)
         })
     }
 
     /// Return `true` iff this policy holds at least one grant for `kind` (any scope).
     pub fn has_any_grant(&self, kind: CapabilityKind) -> bool {
         self.grants.iter().any(|g| g.kind == kind)
+    }
+
+    /// Return `true` iff this policy holds at least one writable `WritePath` grant.
+    pub fn has_writable_path(&self) -> bool {
+        self.grants
+            .iter()
+            .any(|g| g.kind == CapabilityKind::WritePath && !g.read_only)
     }
 }
 
@@ -222,35 +227,33 @@ fn is_path_capability(kind: CapabilityKind) -> bool {
     )
 }
 
+fn norm_scope_for_match(kind: CapabilityKind, scope: &str) -> Option<String> {
+    if is_path_capability(kind) {
+        normalize_path_scope(scope).ok()
+    } else {
+        (!scope.is_empty() && !scope.as_bytes().contains(&0)).then(|| scope.to_owned())
+    }
+}
+
 fn normalize_path_scope(raw: &str) -> Result<String> {
     if raw == "*" {
-        return Ok(String::from("*"));
+        Ok(String::from("*"))
+    } else if raw.starts_with('/') {
+        normalize_dir_path(raw)
+    } else {
+        Err(Error::InvalidInput)
     }
-    if !raw.starts_with('/') {
-        return Err(Error::InvalidInput);
-    }
-    normalize_dir_path(raw)
 }
 
 fn scope_matches(kind: CapabilityKind, grant_scope: &str, requested: &str) -> bool {
-    if grant_scope == "*" {
-        return true;
-    }
-    if requested == "*" {
-        return false;
-    }
-    if grant_scope == requested {
-        return true;
-    }
-    if is_path_capability(kind) {
-        if grant_scope == "/" {
-            return requested.starts_with('/');
-        }
-        if let Some(rest) = requested.strip_prefix(grant_scope) {
-            return rest.is_empty() || rest.starts_with('/');
-        }
-    }
-    false
+    grant_scope == "*"
+        || (requested != "*"
+            && (grant_scope == requested
+                || (is_path_capability(kind)
+                    && (grant_scope == "/" && requested.starts_with('/')
+                        || requested
+                            .strip_prefix(grant_scope)
+                            .is_some_and(|r| r.is_empty() || r.starts_with('/'))))))
 }
 
 /// Opaque token identifying a registered I/O handle in [`crate::AsyncIO`].
@@ -398,12 +401,8 @@ impl MountFlags {
     pub const REMOUNT: Self = Self(32);
     pub const BIND: Self = Self(4096);
 
-    const KNOWN_MASK: u64 = Self::READ_ONLY.0
-        | Self::NO_SUID.0
-        | Self::NO_DEV.0
-        | Self::NO_EXEC.0
-        | Self::REMOUNT.0
-        | Self::BIND.0;
+    // READ_ONLY | NO_SUID | NO_DEV | NO_EXEC | REMOUNT | BIND
+    const KNOWN_MASK: u64 = 0x102f;
 
     pub const fn bits(self) -> u64 {
         self.0
@@ -424,20 +423,18 @@ impl MountFlags {
 
 impl core::ops::BitOr for MountFlags {
     type Output = Self;
-    fn bitor(self, rhs: Self) -> Self::Output {
+    fn bitor(self, rhs: Self) -> Self {
         Self(self.0 | rhs.0)
     }
 }
-
 impl core::ops::BitOrAssign for MountFlags {
     fn bitor_assign(&mut self, rhs: Self) {
         self.0 |= rhs.0;
     }
 }
-
 impl core::ops::BitAnd for MountFlags {
     type Output = Self;
-    fn bitand(self, rhs: Self) -> Self::Output {
+    fn bitand(self, rhs: Self) -> Self {
         Self(self.0 & rhs.0)
     }
 }
@@ -476,20 +473,13 @@ pub(crate) fn normalize_dir_path(path: &str) -> Result<String> {
         return Err(Error::InvalidInput);
     }
     let mut parts = Vec::new();
-    for seg in path.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
+    for seg in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
         if seg == ".." {
             return Err(Error::InvalidInput);
         }
         parts.push(seg);
     }
-    if parts.is_empty() {
-        Ok(String::from("/"))
-    } else {
-        Ok(format!("/{}", parts.join("/")))
-    }
+    Ok(format!("/{}", parts.join("/")))
 }
 
 /// Returns `true` iff `name` is an internal atomic-write temporary file created by `kest-pal`.

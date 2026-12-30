@@ -6,11 +6,11 @@
 //! ABI >= 3 (+ ABI >= 6 scoping), and seccomp-BPF (`TSYNC`, x32, `io_uring`, `clone`, `fsopen`).
 
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::net::{TcpListener, UdpSocket};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +18,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use kest_pal::{
-    AsyncIO, ExitStatus, IoInterest, IoSource, IoToken, Ipc, LinuxPal, MountFlags,
+    AsyncIO, ExitStatus, IoInterest, IoSource, IoToken, Ipc, LinuxPal, MountFlags, NamespaceIds,
     OwnedCapabilityGrant, Pid, Power, PowerAction, Process, ProcessSpec, Sandbox, SandboxPolicy,
     Signal, Storage,
 };
@@ -77,11 +77,17 @@ fn wait_child_exit(pal: &mut LinuxPal, pid: Pid) -> ExitStatus {
     pal.try_wait(pid).unwrap().expect("child exited")
 }
 
-fn read_ns_id(kind: &str) -> String {
-    fs::read_link(format!("/proc/self/ns/{kind}"))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
+fn fmt_ns(ns: NamespaceIds) -> String {
+    format!("{}:{}:{}", ns.net, ns.uts, ns.ipc)
+}
+
+fn parse_ns(raw: &str) -> NamespaceIds {
+    let mut it = raw.split(':').map(|s| s.parse::<u64>().unwrap());
+    NamespaceIds {
+        net: it.next().unwrap(),
+        uts: it.next().unwrap(),
+        ipc: it.next().unwrap(),
+    }
 }
 
 fn test_apply_landlock_seccomp_namespaces_and_ipc() {
@@ -91,13 +97,14 @@ fn test_apply_landlock_seccomp_namespaces_and_ipc() {
     fs::create_dir_all(&allowed).unwrap();
     fs::create_dir_all(&secret).unwrap();
     fs::write(allowed.join("ok.txt"), b"hello-landlock").unwrap();
-    fs::write(secret.join("secret.txt"), b"top-secret").unwrap();
-
-    let parent_net = read_ns_id("net");
-    let parent_uts = read_ns_id("uts");
-    let parent_ipc = read_ns_id("ipc");
+    let secret_file = secret.join("secret.txt");
+    fs::write(&secret_file, b"top-secret").unwrap();
+    fs::set_permissions(&secret_file, Permissions::from_mode(0o600)).unwrap();
 
     let mut pal = LinuxPal::new(base.clone());
+    let parent_ns = pal.current_namespaces().unwrap();
+    assert!(parent_ns.net != 0 && parent_ns.uts != 0 && parent_ns.ipc != 0);
+
     let (parent_ch, child_ch) = pal.create_channel().unwrap();
     let pid = spawn_child(
         &mut pal,
@@ -105,9 +112,7 @@ fn test_apply_landlock_seccomp_namespaces_and_ipc() {
         &[
             ("KEST_ALLOWED_DIR", allowed.to_str().unwrap().to_owned()),
             ("KEST_SECRET_DIR", secret.to_str().unwrap().to_owned()),
-            ("KEST_PARENT_NET_NS", parent_net),
-            ("KEST_PARENT_UTS_NS", parent_uts),
-            ("KEST_PARENT_IPC_NS", parent_ipc),
+            ("KEST_PARENT_NS", fmt_ns(parent_ns)),
         ],
         None,
         child_ch,
@@ -120,6 +125,11 @@ fn test_apply_landlock_seccomp_namespaces_and_ipc() {
     pal.send(parent_ch, b"ACK").unwrap();
 
     assert_eq!(wait_child_exit(&mut pal, pid), ExitStatus::Exited(0));
+    // C1: parent confirms ungranted 0600 file mode was NOT altered by read-only sandboxed child!
+    assert_eq!(
+        fs::metadata(&secret_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     // I10: because parent closed child_ch on spawn, parent_ch immediately sees hangup after child exits!
     pal.register_io(IoToken(88), IoSource::Ipc(parent_ch), IoInterest::READABLE)
         .unwrap();
@@ -135,6 +145,7 @@ fn test_empty_policy_denies_all_fs_and_keeps_ipc() {
     let base = unique_tmp_dir("empty");
     let secret = base.join("secret.txt");
     fs::write(&secret, b"must-not-read").unwrap();
+    fs::set_permissions(&secret, Permissions::from_mode(0o600)).unwrap();
 
     let mut pal = LinuxPal::new(base.clone());
     let (parent_ch, child_ch) = pal.create_channel().unwrap();
@@ -148,6 +159,11 @@ fn test_empty_policy_denies_all_fs_and_keeps_ipc() {
     let msg = recv_with_timeout(&mut pal, parent_ch, 5_000_000_000);
     assert_eq!(msg, b"EMPTY_OK");
     assert_eq!(wait_child_exit(&mut pal, pid), ExitStatus::Exited(0));
+    // C1: zero-grant sandboxed child could not chmod 0600 -> 0777!
+    assert_eq!(
+        fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     pal.close_channel(parent_ch).unwrap();
     let _ = fs::remove_dir_all(&base);
 }
@@ -164,6 +180,7 @@ fn test_rw_and_network_grants() {
     fs::write(secret.join("s.txt"), b"secret-data").unwrap();
 
     let mut pal = LinuxPal::new(base.clone());
+    let parent_ns = pal.current_namespaces().unwrap();
     let (parent_ch, child_ch) = pal.create_channel().unwrap();
     let pid = spawn_child(
         &mut pal,
@@ -172,6 +189,7 @@ fn test_rw_and_network_grants() {
             ("KEST_RW_DIR", rw_dir.to_str().unwrap().to_owned()),
             ("KEST_RO_DIR", ro_dir.to_str().unwrap().to_owned()),
             ("KEST_SECRET_DIR", secret.to_str().unwrap().to_owned()),
+            ("KEST_PARENT_NS", fmt_ns(parent_ns)),
         ],
         None,
         child_ch,
@@ -180,6 +198,14 @@ fn test_rw_and_network_grants() {
     assert_eq!(msg, b"RW_NET_OK");
     assert_eq!(wait_child_exit(&mut pal, pid), ExitStatus::Exited(0));
     assert_eq!(fs::read(rw_dir.join("written.txt")).unwrap(), b"written-ok");
+    assert_eq!(
+        fs::metadata(rw_dir.join("written.txt"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
     pal.close_channel(parent_ch).unwrap();
     let _ = fs::remove_dir_all(&base);
 }
@@ -193,9 +219,8 @@ fn test_pre_exec_sandbox_x32_iouring_clone_fsopen_and_ipc() {
     fs::write(allowed.join("ok.txt"), b"pre-exec-allowed").unwrap();
     fs::write(secret.join("secret.txt"), b"pre-exec-secret").unwrap();
 
-    let parent_net = read_ns_id("net");
-    let parent_uts = read_ns_id("uts");
-    let parent_ipc = read_ns_id("ipc");
+    let mut pal = LinuxPal::new(base.clone());
+    let parent_ns = pal.current_namespaces().unwrap();
 
     // Canonical non-symlink system paths only (C9 rejects symlink grants via RESOLVE_NO_SYMLINKS).
     let exe = fs::canonicalize(env::current_exe().unwrap()).unwrap();
@@ -216,7 +241,6 @@ fn test_pre_exec_sandbox_x32_iouring_clone_fsopen_and_ipc() {
         }
     }
 
-    let mut pal = LinuxPal::new(base.clone());
     let (parent_ch, child_ch) = pal.create_channel().unwrap();
     pal.send(parent_ch, b"from-parent").unwrap();
     let pid = spawn_child(
@@ -225,9 +249,7 @@ fn test_pre_exec_sandbox_x32_iouring_clone_fsopen_and_ipc() {
         &[
             ("KEST_ALLOWED_DIR", allowed.to_str().unwrap().to_owned()),
             ("KEST_SECRET_DIR", secret.to_str().unwrap().to_owned()),
-            ("KEST_PARENT_NET_NS", parent_net),
-            ("KEST_PARENT_UTS_NS", parent_uts),
-            ("KEST_PARENT_IPC_NS", parent_ipc),
+            ("KEST_PARENT_NS", fmt_ns(parent_ns)),
         ],
         Some(policy),
         child_ch,
@@ -358,7 +380,96 @@ fn test_orphan_reaping_opt_in_and_echild_recovery() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+fn test_root_sandbox_spawn_requires_nonzero_ids() {
+    assert!(
+        Path::new("/usr/bin/unshare").exists(),
+        "/usr/bin/unshare required for root sandbox uid/gid refusal test"
+    );
+    let exe = env::current_exe().unwrap();
+    let out = Command::new("/usr/bin/unshare")
+        .args(["--user", "--map-root-user"])
+        .arg(&exe)
+        .env("KEST_SANDBOX_CHILD", "root_drop_ids_refusal")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "root_drop_ids_refusal failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Non-root caller: mismatched uid/gid fails PermissionDenied; matching (euid, egid) succeeds.
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let parse_eff = |prefix: &str| -> u32 {
+        status
+            .lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap()
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (euid, egid) = (parse_eff("Uid:"), parse_eff("Gid:"));
+    if euid != 0 {
+        let tmp = unique_tmp_dir("nonroot-ids");
+        let mut pal = LinuxPal::new(tmp.clone());
+        assert_eq!(
+            pal.spawn(&ProcessSpec::new("/usr/bin/true").with_ids(euid + 1, egid)),
+            Err(Error::PermissionDenied)
+        );
+        assert_eq!(
+            pal.spawn(&ProcessSpec::new("/usr/bin/true").with_ids(euid, egid + 1)),
+            Err(Error::PermissionDenied)
+        );
+        let pid = pal
+            .spawn(&ProcessSpec::new("/usr/bin/true").with_ids(euid, egid))
+            .unwrap();
+        assert_eq!(wait_child_exit(&mut pal, pid), ExitStatus::Exited(0));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
 fn run_child(mode: &str) {
+    if mode == "root_drop_ids_refusal" {
+        // C3: As euid==0 (inside userns), spawning sandboxed without non-zero uid/gid MUST fail before fork()!
+        let mut pal = LinuxPal::new(PathBuf::from("/"));
+        let sb = SandboxPolicy::new();
+        assert_eq!(
+            pal.spawn(&ProcessSpec::new("/usr/bin/true").with_sandbox(sb.clone())),
+            Err(Error::PermissionDenied)
+        );
+        assert_eq!(
+            pal.spawn(
+                &ProcessSpec::new("/usr/bin/true")
+                    .with_sandbox(sb.clone())
+                    .with_ids(0, 65534)
+            ),
+            Err(Error::PermissionDenied)
+        );
+        assert_eq!(
+            pal.spawn(
+                &ProcessSpec::new("/usr/bin/true")
+                    .with_sandbox(sb.clone())
+                    .with_ids(65534, 0)
+            ),
+            Err(Error::PermissionDenied)
+        );
+        // With non-zero (65534, 65534), pre-fork validation passes and kernel rejects unmapped uid in single-uid userns (fail-closed, never spawns as root).
+        let res = pal.spawn(
+            &ProcessSpec::new("/usr/bin/true")
+                .with_sandbox(sb)
+                .with_ids(65534, 65534),
+        );
+        assert!(
+            res.is_err(),
+            "single-uid userns must fail closed on drop_ids"
+        );
+        return;
+    }
+
     if mode == "bind_mount_ro" {
         // C5 + C6: Real two-step RO/nosuid/nodev/noexec bind mount & symlink mount rejection!
         let base = unique_tmp_dir("c5-bind");
@@ -410,9 +521,7 @@ fn run_child(mode: &str) {
         "apply_ro_nonet" => {
             let allowed = PathBuf::from(env::var("KEST_ALLOWED_DIR").unwrap());
             let secret = PathBuf::from(env::var("KEST_SECRET_DIR").unwrap());
-            let parent_net = env::var("KEST_PARENT_NET_NS").unwrap();
-            let parent_uts = env::var("KEST_PARENT_UTS_NS").unwrap();
-            let parent_ipc = env::var("KEST_PARENT_IPC_NS").unwrap();
+            let parent_ns = parse_ns(&env::var("KEST_PARENT_NS").unwrap());
 
             // C8: adopting a regular file OwnedFd must fail cleanly with InvalidInput.
             let reg = File::open(allowed.join("ok.txt")).unwrap();
@@ -437,10 +546,12 @@ fn run_child(mode: &str) {
             pal.apply_sandbox(&policy).unwrap();
             assert_eq!(pal.active_policy(), Some(&policy));
 
-            // C2: Verify real namespace isolation (net, uts, ipc differ from parent!).
-            assert_ne!(read_ns_id("net"), parent_net, "child must have new net ns");
-            assert_ne!(read_ns_id("uts"), parent_uts, "child must have new uts ns");
-            assert_ne!(read_ns_id("ipc"), parent_ipc, "child must have new ipc ns");
+            // C2 + I1: Verify real namespace isolation via PAL `current_namespaces()`!
+            let child_ns = pal.current_namespaces().unwrap();
+            assert!(child_ns.net != 0 && child_ns.uts != 0 && child_ns.ipc != 0);
+            assert_ne!(child_ns.net, parent_ns.net, "child must have new net ns");
+            assert_ne!(child_ns.uts, parent_ns.uts, "child must have new uts ns");
+            assert_ne!(child_ns.ipc, parent_ns.ipc, "child must have new ipc ns");
 
             // C2 monotonic tightening: re-applying narrower policy succeeds cleanly (no unshare EPERM)!
             let narrower = SandboxPolicy::new().with_grant(
@@ -452,6 +563,8 @@ fn run_child(mode: &str) {
                 .unwrap(),
             );
             pal.apply_sandbox(&narrower).unwrap();
+            // I1: `current_namespaces()` stays consistent (same non-zero inodes) after monotonic narrowing.
+            assert_eq!(pal.current_namespaces().unwrap(), child_ns);
 
             // Widening attempt must be rejected!
             let wider = SandboxPolicy::new().with_grant(
@@ -467,6 +580,13 @@ fn run_child(mode: &str) {
             assert_eq!(err.raw_os_error(), Some(13));
             let werr = fs::write(allowed.join("blocked.txt"), b"nope").unwrap_err();
             assert_eq!(werr.raw_os_error(), Some(13));
+
+            // C1: read-only sandbox (no writable WritePath) blocks chmod/fchmodat with EPERM (1)!
+            let cherr =
+                fs::set_permissions(secret.join("secret.txt"), Permissions::from_mode(0o777))
+                    .unwrap_err();
+            assert_eq!(cherr.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(cherr.raw_os_error(), Some(1));
 
             // Seccomp: AF_INET fails EPERM, AF_UNIX works, mount & reboot fail PermissionDenied.
             assert_eq!(
@@ -501,6 +621,10 @@ fn run_child(mode: &str) {
             let secret = PathBuf::from(env::var("KEST_SECRET_FILE").unwrap());
             pal.apply_sandbox(&SandboxPolicy::new()).unwrap();
             assert_eq!(fs::read(&secret).unwrap_err().raw_os_error(), Some(13));
+            // C1: zero-grant sandbox blocks chmod with EPERM (1)!
+            let cherr = fs::set_permissions(&secret, Permissions::from_mode(0o777)).unwrap_err();
+            assert_eq!(cherr.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(cherr.raw_os_error(), Some(1));
             assert_eq!(
                 UdpSocket::bind("127.0.0.1:0").unwrap_err().raw_os_error(),
                 Some(1)
@@ -511,6 +635,8 @@ fn run_child(mode: &str) {
             let rw = PathBuf::from(env::var("KEST_RW_DIR").unwrap());
             let ro = PathBuf::from(env::var("KEST_RO_DIR").unwrap());
             let secret = PathBuf::from(env::var("KEST_SECRET_DIR").unwrap());
+            let parent_ns = parse_ns(&env::var("KEST_PARENT_NS").unwrap());
+            let proc_ns = format!("/proc/{}/ns", std::process::id());
             let policy = SandboxPolicy::new()
                 .with_grant(
                     OwnedCapabilityGrant::new(
@@ -525,11 +651,22 @@ fn run_child(mode: &str) {
                         .unwrap(),
                 )
                 .with_grant(
+                    OwnedCapabilityGrant::new(CapabilityKind::ReadPath, &proc_ns, true).unwrap(),
+                )
+                .with_grant(
                     OwnedCapabilityGrant::new(CapabilityKind::NetClient, "*", false).unwrap(),
                 );
             pal.apply_sandbox(&policy).unwrap();
 
+            // I1: With NetClient grant, uts/ipc change while net stays equal to parent!
+            let child_ns = pal.current_namespaces().unwrap();
+            assert_eq!(child_ns.net, parent_ns.net);
+            assert_ne!(child_ns.uts, parent_ns.uts);
+            assert_ne!(child_ns.ipc, parent_ns.ipc);
+
             fs::write(rw.join("written.txt"), b"written-ok").unwrap();
+            // C1: writable sandbox still permits chmod on its writable path!
+            fs::set_permissions(rw.join("written.txt"), Permissions::from_mode(0o640)).unwrap();
             assert_eq!(fs::read(rw.join("written.txt")).unwrap(), b"written-ok");
             assert_eq!(fs::read(ro.join("r.txt")).unwrap(), b"readonly-data");
             assert_eq!(
@@ -552,17 +689,16 @@ fn run_child(mode: &str) {
         "verify_pre_exec" => {
             let allowed = PathBuf::from(env::var("KEST_ALLOWED_DIR").unwrap());
             let secret = PathBuf::from(env::var("KEST_SECRET_DIR").unwrap());
-            let parent_net = env::var("KEST_PARENT_NET_NS").unwrap();
-            let parent_uts = env::var("KEST_PARENT_UTS_NS").unwrap();
-            let parent_ipc = env::var("KEST_PARENT_IPC_NS").unwrap();
+            let parent_ns = parse_ns(&env::var("KEST_PARENT_NS").unwrap());
 
             let incoming = recv_with_timeout(&mut pal, ch, 5_000_000_000);
             assert_eq!(incoming, b"from-parent");
 
-            // C2: pre_exec isolated net/uts/ipc namespaces!
-            assert_ne!(read_ns_id("net"), parent_net);
-            assert_ne!(read_ns_id("uts"), parent_uts);
-            assert_ne!(read_ns_id("ipc"), parent_ipc);
+            // C2 + I1: pre_exec isolated net/uts/ipc namespaces verified via PAL `current_namespaces()`!
+            let child_ns = pal.current_namespaces().unwrap();
+            assert_ne!(child_ns.net, parent_ns.net);
+            assert_ne!(child_ns.uts, parent_ns.uts);
+            assert_ne!(child_ns.ipc, parent_ns.ipc);
 
             // Landlock + AF_INET + mount checks.
             assert_eq!(
@@ -621,6 +757,10 @@ chk("io_uring_setup", 1, ctypes.c_long(425), ctypes.c_uint(1), ctypes.c_void_p(0
 chk("fsopen", 1, ctypes.c_long(430), ctypes.c_char_p(b"tmpfs"), ctypes.c_uint(0))
 chk("clone_newns", 1, ctypes.c_long(56), ctypes.c_ulong(0x50000011), ctypes.c_void_p(0))
 chk("clone3", 38, ctypes.c_long(435), ctypes.c_void_p(0), ctypes.c_size_t(0))
+for nr in (90, 91, 92, 93, 94, 132, 188, 189, 190, 197, 198, 199, 235, 260, 261, 268, 280, 452, 463, 466, 469):
+    chk(f"meta_{nr}", 1, ctypes.c_long(nr), ctypes.c_void_p(0), ctypes.c_void_p(0))
+for cmd in (0x40086602, 0x401c5820, 0x40046602):
+    chk(f"ioctl_{cmd:#x}", 1, ctypes.c_long(16), ctypes.c_int(0), ctypes.c_ulong(cmd), ctypes.c_void_p(0))
 "#;
             let probe_pid = pal
                 .spawn(&ProcessSpec::new("/usr/bin/python3").arg("-c").arg(probe))
@@ -628,6 +768,24 @@ chk("clone3", 38, ctypes.c_long(435), ctypes.c_void_p(0), ctypes.c_size_t(0))
             assert_eq!(wait_child_exit(&mut pal, probe_pid), ExitStatus::Exited(0));
 
             pal.send(ch, b"PRE_EXEC_VERIFIED").unwrap();
+        }
+        "self_sandbox_then_spawn" => {
+            // Regression: non-root process that called apply_sandbox (mapped to uid 0 in own userns)
+            // can STILL spawn a sandboxed child with a subset policy without false root refusal!
+            let true_bin = fs::canonicalize("/usr/bin/true").unwrap();
+            let policy = SandboxPolicy::new()
+                .with_grant(
+                    OwnedCapabilityGrant::new(CapabilityKind::ProcessSpawn, "/usr", false).unwrap(),
+                )
+                .with_grant(
+                    OwnedCapabilityGrant::new(CapabilityKind::ReadPath, "/etc", true).unwrap(),
+                );
+            pal.apply_sandbox(&policy).unwrap();
+            let sub_pid = pal
+                .spawn(&ProcessSpec::new(true_bin.to_str().unwrap()).with_sandbox(policy))
+                .unwrap();
+            assert_eq!(wait_child_exit(&mut pal, sub_pid), ExitStatus::Exited(0));
+            pal.send(ch, b"SELF_SANDBOX_SPAWN_OK").unwrap();
         }
         "mt_refuse" => {
             // C4: Spawn a second thread and prove apply_sandbox refuses BEFORE mutating kernel state!
@@ -686,6 +844,20 @@ chk("clone3", 38, ctypes.c_long(435), ctypes.c_void_p(0), ctypes.c_size_t(0))
     }
 }
 
+fn test_nonroot_self_sandbox_then_spawn_sandboxed() {
+    let base = unique_tmp_dir("self-sb-spawn");
+    let mut pal = LinuxPal::new(base.clone());
+    let (parent_ch, child_ch) = pal.create_channel().unwrap();
+    let pid = spawn_child(&mut pal, "self_sandbox_then_spawn", &[], None, child_ch);
+    assert_eq!(
+        recv_with_timeout(&mut pal, parent_ch, 5_000_000_000),
+        b"SELF_SANDBOX_SPAWN_OK"
+    );
+    assert_eq!(wait_child_exit(&mut pal, pid), ExitStatus::Exited(0));
+    pal.close_channel(parent_ch).unwrap();
+    let _ = fs::remove_dir_all(&base);
+}
+
 fn main() {
     if let Ok(mode) = env::var("KEST_SANDBOX_CHILD") {
         run_child(&mode);
@@ -727,6 +899,14 @@ fn main() {
         (
             "process_orphan_reaping_opt_in_and_echild_recovery",
             test_orphan_reaping_opt_in_and_echild_recovery,
+        ),
+        (
+            "sandbox_root_spawn_requires_nonzero_ids",
+            test_root_sandbox_spawn_requires_nonzero_ids,
+        ),
+        (
+            "sandbox_nonroot_self_sandbox_then_spawn_sandboxed",
+            test_nonroot_self_sandbox_then_spawn_sandboxed,
         ),
     ];
 
