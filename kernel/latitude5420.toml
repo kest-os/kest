@@ -1,0 +1,91 @@
+# Dell Latitude 5420 (Tier-1 Reference Laptop) Hardware & Firmware Manifest
+#
+# Audited against `kernel/Kconfig.kest` by `tools/kest/test_latitude5420_kernel.py`
+# and consumed by `./kest image` when packaging bare-metal UEFI USB / NVMe images.
+
+[hardware]
+name = "Dell Latitude 5420"
+arch = "x86_64"
+cpu = "Intel Core 11th Gen Tiger Lake"
+gpu = "Intel Iris Xe (i915 DRM/KMS)"
+wifi = "Intel Wi-Fi 6 AX201 / AX210"
+audio = "Intel Smart Sound (SOF) + Realtek HDA"
+touchpad = "I2C HID Precision Touchpad (Tiger Lake LPSS)"
+storage = "NVMe SSD + USB-C (xHCI / UCSI)"
+sleep = "ACPI S0ix (s2idle)"
+
+[kconfig]
+# Every symbol below MUST be enabled (=y or =m) in kernel/Kconfig.kest.
+required_builtin = [
+  "64BIT",
+  "EFI",
+  "EFI_STUB",
+  "EFIVAR_FS",
+  "EFI_PARTITION",
+  "EROFS_FS",
+  "EXT4_FS",
+  "VFAT_FS",
+  "DM_VERITY",
+  "PM",
+  "SUSPEND",
+  "PM_SLEEP",
+  "INTEL_IDLE",
+  "X86_INTEL_PSTATE",
+  "ACPI_BUTTON",
+  "BACKLIGHT_CLASS_DEVICE",
+  "INPUT_EVDEV",
+  "KEYBOARD_ATKBD",
+]
+
+required_enabled = [
+  # Graphics (Intel Iris Xe)
+  "DRM_I915",
+  "DRM_FBDEV_EMULATION",
+  # Wi-Fi 6 & Bluetooth (AX201 / AX210)
+  "CFG80211",
+  "MAC80211",
+  "IWLWIFI",
+  "IWLMVM",
+  "BT",
+  "BT_HCIBTUSB",
+  "BT_INTEL",
+  # Audio (Intel SOF + Realtek HDA)
+  "SND_SOC_SOF_TOPLEVEL",
+  "SND_SOC_SOF_PCI",
+  "SND_SOC_SOF_TIGERLAKE",
+  "SND_HDA_INTEL",
+  "SND_HDA_CODEC_REALTEK",
+  "SND_HDA_CODEC_HDMI",
+  # Input (I2C HID Precision Touchpad + Tiger Lake LPSS/pinctrl)
+  "HID_MULTITOUCH",
+  "PINCTRL_TIGERLAKE",
+  "MFD_INTEL_LPSS_PCI",
+  "I2C_DESIGNWARE_PLATFORM",
+  "I2C_HID_ACPI",
+  # Storage & USB-C (NVMe + xHCI + UCSI)
+  "NVME_CORE",
+  "BLK_DEV_NVME",
+  "USB_XHCI_HCD",
+  "USB_XHCI_PCI",
+  "TYPEC_UCSI",
+  "UCSI_ACPI",
+  "USB_STORAGE",
+  # Power & Thermal
+  "ACPI_BATTERY",
+  "ACPI_AC",
+  "ACPI_THERMAL",
+  "INT340X_THERMAL",
+  "INTEL_PMC_CORE",
+]
+
+[firmware]
+# Firmware blobs packaged into the bare-metal /system/lib/firmware slice.
+required_globs = [
+  "i915/tgl_dmc_ver2_*.bin*",
+  "iwlwifi-QuZ-a0-hr-b0-*.ucode*",
+  "iwlwifi-ty-a0-gf-a0-*.ucode*",
+  "intel/ibt-19-0-*.sfi*",
+  "intel/ibt-19-0-*.ddc*",
+  "intel/sof/sof-tgl.ri*",
+  "intel/sof-tplg/sof-hda-generic-*.tplg*",
+]
