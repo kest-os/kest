@@ -16,3 +16,11 @@ dependencies = [
 [[package]]
 name = "kest-proto"
 version = "0.1.0"
+
+[[package]]
+name = "kest-state"
+version = "0.1.0"
+dependencies = [
+ "kest-pal",
+ "kest-proto",
+]
