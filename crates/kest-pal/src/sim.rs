@@ -15,9 +15,9 @@ static NEXT_SIM_INSTANCE: AtomicU64 = AtomicU64::new(1);
 use crate::traits::{AsyncIO, Clock, Display, Input, Ipc, Net, Power, Process, Sandbox, Storage};
 use crate::types::{
     BatteryState, BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent,
-    IoEvent, IoInterest, IoSource, IoToken, MountEntry, MountFlags, NamespaceIds, NetInterface,
-    Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name, normalize_dir_path,
-    normalize_storage_path,
+    IoEvent, IoInterest, IoSource, IoToken, MemoryStats, MountEntry, MountFlags, NamespaceIds,
+    NetInterface, Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name,
+    normalize_dir_path, normalize_storage_path,
 };
 
 /// Maximum queued inbound frames per simulated IPC channel endpoint.
@@ -1329,6 +1329,19 @@ impl Power for SimPal {
         self.enforce_sandbox(CapabilityKind::Power, "*", false)?;
         self.record("power.battery", format!("pct={}", self.battery.percent));
         Ok(self.battery)
+    }
+
+    fn memory_stats(&self) -> Result<MemoryStats> {
+        self.enforce_sandbox(CapabilityKind::Power, "*", false)?;
+        let stats = MemoryStats {
+            total_kb: 524_288,
+            available_kb: 500_000,
+        };
+        self.record(
+            "power.memory",
+            format!("total={} avail={}", stats.total_kb, stats.available_kb),
+        );
+        Ok(stats)
     }
 
     fn request_power(&mut self, action: PowerAction) -> Result<()> {

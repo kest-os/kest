@@ -647,6 +647,34 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         p_args = parser.parse_args(["profile", "boot", "--runs", "2", "--json"])
         self.assertEqual((p_args.command, p_args.target, p_args.runs, p_args.as_json), ("profile", "boot", 2, True))
 
+        sample_report["kest"]["guest_mem_used_mb"] = bench.compute_stats([21.5, 21.9, 22.1])
+        sample_report["desktop"] = {
+            "desktop_boot_ms": 145.0,
+            "host_rss_mb": 150.9,
+            "frames": 60,
+            "p50_us": 15868,
+            "p95_us": 16639,
+            "p99_us": 16769,
+            "max_us": 16843,
+            "theme_switch_us": 16083,
+        }
+        tbl2 = bench.format_bench_table(sample_report)
+        self.assertIn("21.9 MB", tbl2)
+        self.assertIn("6.8x smaller", tbl2)
+        self.assertIn("Desktop & Compositor (Kest KVM, virtio-gpu-pci):", tbl2)
+        self.assertIn("p50=15868 us", tbl2)
+        self.assertIn("live_theme_switch_us:   16083 us", tbl2)
+
+        m_mem = bench._KEST_MEMINFO_RE.match("KEST_MEMINFO mem_total_kb=500000 mem_avail_kb=478000 mem_used_kb=22000")
+        self.assertIsNotNone(m_mem)
+        assert m_mem is not None
+        self.assertEqual((int(m_mem.group(1)), int(m_mem.group(2)), int(m_mem.group(3))), (500000, 478000, 22000))
+
+        m_fr = bench._BENCH_FRAMES_RE.match(
+            "BENCH_FRAMES_OK frames=60 p50_us=15800 p95_us=16600 p99_us=16700 max_us=16800 theme_switch_us=16000"
+        )
+        self.assertIsNotNone(m_fr)
+
 
 if __name__ == "__main__":
     unittest.main()

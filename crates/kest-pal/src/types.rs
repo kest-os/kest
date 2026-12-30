@@ -352,6 +352,19 @@ pub struct BatteryStatus {
     pub power_mw: u32,
 }
 
+/// Snapshot of system memory statistics in KiB (`MemTotal` / `MemAvailable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryStats {
+    pub total_kb: u64,
+    pub available_kb: u64,
+}
+
+impl MemoryStats {
+    pub const fn used_kb(self) -> u64 {
+        self.total_kb.saturating_sub(self.available_kb)
+    }
+}
+
 /// System power transition request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PowerAction {

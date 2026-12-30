@@ -24,8 +24,8 @@ use crate::syscall::{self as sys, EpollEvent, PreparedSandbox};
 use crate::traits::{AsyncIO, Clock, Display, Input, Ipc, Net, Power, Process, Sandbox, Storage};
 use crate::types::{
     BatteryState, BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent,
-    IoEvent, IoInterest, IoSource, IoToken, MountFlags, NamespaceIds, NetInterface, Pid,
-    PowerAction, ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name, normalize_dir_path,
+    IoEvent, IoInterest, IoSource, IoToken, MemoryStats, MountFlags, NamespaceIds, NetInterface,
+    Pid, PowerAction, ProcessSpec, SandboxPolicy, Signal, is_internal_tmp_name, normalize_dir_path,
     normalize_storage_path,
 };
 
@@ -1244,6 +1244,24 @@ impl Power for LinuxPal {
             });
         }
         Err(Error::Unavailable)
+    }
+
+    fn memory_stats(&self) -> Result<MemoryStats> {
+        self.check_sandbox_access(CapabilityKind::Power, "*", false)?;
+        let raw = fs::read_to_string("/proc/meminfo").map_err(|_| Error::Unavailable)?;
+        let (mut total, mut avail) = (None, None);
+        for line in raw.lines() {
+            let mut it = line.split_whitespace();
+            match (it.next(), it.next().and_then(|v| v.parse::<u64>().ok())) {
+                (Some("MemTotal:"), Some(v)) => total = Some(v),
+                (Some("MemAvailable:"), Some(v)) => avail = Some(v),
+                _ => {}
+            }
+        }
+        Ok(MemoryStats {
+            total_kb: total.ok_or(Error::Unavailable)?,
+            available_kb: avail.ok_or(Error::Unavailable)?,
+        })
     }
 
     fn request_power(&mut self, action: PowerAction) -> Result<()> {
