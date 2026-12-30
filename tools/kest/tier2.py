@@ -950,7 +950,13 @@ class SerialConsole:
             self.poll_once(min(0.05, rem))
 
     def wait_for_line(
-        self, predicate: Callable[[str], bool], *, start_index: int = 0, timeout_s: float = 3.0, proc: subprocess.Popen[bytes] | None = None
+        self,
+        predicate: Callable[[str], bool],
+        *,
+        start_index: int = 0,
+        timeout_s: float = 3.0,
+        proc: subprocess.Popen[bytes] | None = None,
+        allow_eof: bool = False,
     ) -> tuple[int, str]:
         deadline = time.perf_counter() + timeout_s
         idx = start_index
@@ -960,7 +966,7 @@ class SerialConsole:
                 if predicate(line):
                     self.drain_buffered()
                     self._raise_if_kernel_failed()
-                    if self.eof_seen or (proc is not None and proc.poll() is not None):
+                    if not allow_eof and (self.eof_seen or (proc is not None and proc.poll() is not None)):
                         raise KernelCrashError("unexpected serial EOF / premature VM exit", matched_patterns=[], serial_text=self.transcript())
                     return idx, line
                 idx += 1
@@ -968,6 +974,12 @@ class SerialConsole:
             if self.eof_seen or (proc is not None and proc.poll() is not None):
                 self.drain_to_eof(timeout_s=0.5, raise_on_timeout=False)
                 self._raise_if_kernel_failed()
+                if allow_eof:
+                    while idx < len(self._lines):
+                        line = self._lines[idx]
+                        if predicate(line):
+                            return idx, line
+                        idx += 1
                 raise KernelCrashError("unexpected serial EOF / premature VM exit", matched_patterns=[], serial_text=self.transcript())
             rem = deadline - time.perf_counter()
             if rem <= 0:
@@ -1258,12 +1270,25 @@ class ForkedVm:
     def stderr_text(self) -> str:
         return self._stderr_text
 
-    def send_and_expect(self, command: str, predicate: Callable[[str], bool], *, timeout_s: float = 3.0) -> str:
+    def send_and_expect(
+        self,
+        command: str,
+        predicate: Callable[[str], bool],
+        *,
+        timeout_s: float = 3.0,
+        allow_eof: bool = False,
+    ) -> str:
         if len(command.encode("utf-8")) > MAX_CMD_BYTES:
             raise ValueError(f"command exceeds MAX_CMD_BYTES ({MAX_CMD_BYTES})")
         start = self.serial.line_count()
         self.serial.send_line(command)
-        _, line = self.serial.wait_for_line(predicate, start_index=start, timeout_s=timeout_s, proc=self.proc)
+        _, line = self.serial.wait_for_line(
+            predicate,
+            start_index=start,
+            timeout_s=timeout_s,
+            proc=self.proc,
+            allow_eof=allow_eof,
+        )
         return line
 
     def send_and_collect_until(self, command: str, end_line: str, *, timeout_s: float = 3.0) -> list[str]:

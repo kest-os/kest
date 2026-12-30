@@ -1227,6 +1227,34 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
                 proc3.kill()
                 proc3.wait(timeout=5.0)
 
+    def test_wait_for_line_allow_eof_for_fast_poweroff(self) -> None:
+        # When a guest prints POWEROFF_BEGIN and immediately closes serial before Python reads,
+        # allow_eof=True returns the matched line (while allow_eof=False still fails hard).
+        left, right = socket.socketpair()
+        console = tier2.SerialConsole(left)
+        try:
+            right.sendall(b"POWEROFF_BEGIN\r\n")
+            right.close()
+            _, line = console.wait_for_line(
+                lambda ln: ln == "POWEROFF_BEGIN",
+                timeout_s=1.0,
+                allow_eof=True,
+            )
+            self.assertEqual(line, "POWEROFF_BEGIN")
+        finally:
+            console.close()
+
+        # allow_eof=False MUST still reject immediate EOF after the matched line.
+        left2, right2 = socket.socketpair()
+        console2 = tier2.SerialConsole(left2)
+        try:
+            right2.sendall(b"PONG\r\n")
+            right2.close()
+            with self.assertRaises(tier2.KernelCrashError):
+                console2.wait_for_line(lambda ln: ln == "PONG", timeout_s=1.0, allow_eof=False)
+        finally:
+            console2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

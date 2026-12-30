@@ -193,6 +193,7 @@ def _poweroff_and_wait(vm: tier2.ForkedVm, *, timeout_s: float = 5.0) -> None:
         "poweroff",
         lambda ln: ln == "POWEROFF_BEGIN" or ln.startswith("ERR "),
         timeout_s=timeout_s,
+        allow_eof=True,
     )
     if reply != "POWEROFF_BEGIN":
         raise AssertionError(f"expected POWEROFF_BEGIN, got {reply!r}")

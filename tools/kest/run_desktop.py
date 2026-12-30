@@ -409,6 +409,7 @@ def run_desktop_smoke_test(
                     "POWEROFF",
                     lambda ln: ln == "POWEROFF_BEGIN" or ln.startswith("ERR "),
                     timeout_s=5.0,
+                    allow_eof=True,
                 )
                 if po_reply != "POWEROFF_BEGIN":
                     raise RuntimeError(f"POWEROFF failed: {po_reply!r}")
