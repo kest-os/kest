@@ -805,7 +805,7 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
                 tier2_phase1.create_erofs_image(td_path / "bad.erofs", {"../escape": b"nope"})
 
             # Zero silent skips: e2fsprogs & erofs-utils tools MUST be present in host/CI PATH.
-            for req_tool in ("mkfs.ext4", "mkfs.erofs", "dumpe2fs", "debugfs", "dump.erofs"):
+            for req_tool in ("mkfs.ext4", "mkfs.erofs", "dumpe2fs", "debugfs", "fsck.erofs"):
                 self.assertIsNotNone(
                     tier2_phase1.shutil.which(req_tool),
                     f"required host tool {req_tool!r} missing from PATH (zero silent skips)",

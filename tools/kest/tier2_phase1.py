@@ -127,20 +127,27 @@ def create_erofs_image(img_path: Path, files: Mapping[str, bytes]) -> tuple[Path
 
 
 def read_erofs_file(img_path: Path, rel_path: str) -> bytes:
-    """Read exact file bytes from an EROFS image via `dump.erofs --cat --path=/<rel_path>`."""
-    dumper = shutil.which("dump.erofs")
-    if not dumper:
-        raise RuntimeError("dump.erofs (erofs-utils) not found in PATH")
-    clean_rel = "/" + rel_path.lstrip("/")
-    proc = subprocess.run(
-        [dumper, "--cat", f"--path={clean_rel}", str(img_path)],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise AssertionError(f"dump.erofs failed reading {clean_rel!r} from {img_path}: {err}")
-    return proc.stdout
+    """Verify EROFS integrity and read exact file bytes via `fsck.erofs --extract=<dir>`."""
+    fsck = shutil.which("fsck.erofs")
+    if not fsck:
+        raise RuntimeError("fsck.erofs (erofs-utils) not found in PATH")
+    rel = Path(rel_path.lstrip("/"))
+    if rel.is_absolute() or ".." in rel.parts or not str(rel):
+        raise ValueError(f"invalid relative EROFS path: {rel_path!r}")
+    with tempfile.TemporaryDirectory(prefix="kest-erofs-chk-", dir="/tmp") as td:
+        out_dir = Path(td) / "out"
+        proc = subprocess.run(
+            [fsck, f"--extract={out_dir}", str(img_path)],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+            raise AssertionError(f"fsck.erofs failed verifying/extracting {img_path}: {err}")
+        extracted = out_dir / rel
+        if not extracted.is_file():
+            raise AssertionError(f"EROFS image {img_path} missing expected file {rel_path!r}")
+        return extracted.read_bytes()
 
 
 def virtio_blk_args(img_path: Path, *, drive_id: str, readonly: bool = False) -> list[str]:
