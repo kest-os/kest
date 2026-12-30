@@ -71,6 +71,33 @@ class UefiImageBuilderTests(unittest.TestCase):
         self.assertEqual(len(parsed["partitions"]), 4)
         self.assertTrue((REPO_ROOT / "docs" / "HARDWARE_LATITUDE_5420.md").is_file())
 
+    def test_collect_firmware_and_build_system_erofs_with_modules(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kest-fw-test-", dir="/tmp") as td:
+            td_path = Path(td)
+            fake_fw = td_path / "fw"
+            (fake_fw / "i915").mkdir(parents=True)
+            (fake_fw / "i915" / "tgl_dmc_ver2_12.bin.zst").write_bytes(b"DMC-FW")
+            matched = image.collect_firmware_files(
+                REPO_ROOT / "kernel" / "latitude5420.toml",
+                fw_roots=(fake_fw,),
+            )
+            self.assertEqual([rel for rel, _ in matched], ["i915/tgl_dmc_ver2_12.bin.zst"])
+
+            fake_mod = td_path / "mods"
+            ko_dir = fake_mod / "lib" / "modules" / "6.18.71" / "kernel"
+            ko_dir.mkdir(parents=True)
+            (ko_dir / "i915.ko").write_bytes(b"FAKE-KO-BYTES")
+            erofs_out = td_path / "sys.erofs"
+            meta = image.build_system_erofs_image(
+                erofs_out,
+                profile="kvm",
+                modules_dir=fake_mod,
+                manifest_path=None,
+            )
+            self.assertTrue(erofs_out.is_file())
+            self.assertEqual(meta["module_count"], 1)
+            self.assertEqual(meta["firmware_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
