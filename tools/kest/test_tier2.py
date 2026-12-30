@@ -761,6 +761,7 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
                 "sandbox_escape_negative",
                 "desktop_cold_boot_under_1s",
                 "desktop_live_theme_switch_zero_restart",
+                "phase3_apps_audio_and_data_preservation",
             ],
         )
         self.assertEqual([n for n, _ in tier2.select_tests("sigkill")], ["sigkill_powercut_durability"])

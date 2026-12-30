@@ -1735,6 +1735,7 @@ def _test_initrd_fs_check(snapshot: SnapshotInfo, slot_pool: MemorySlotPool) -> 
 
 import tier2_phase1  # noqa: E402
 import tier2_phase2  # noqa: E402
+import tier2_phase3  # noqa: E402
 
 KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResult]]] = [
     ("boot_ping", _test_boot_ping),
@@ -1743,6 +1744,7 @@ KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResul
     ("initrd_fs_check", _test_initrd_fs_check),
     *tier2_phase1.PHASE1_KVM_TESTS,
     *tier2_phase2.PHASE2_KVM_TESTS,
+    *tier2_phase3.PHASE3_KVM_TESTS,
 ]
 
 
@@ -1905,8 +1907,10 @@ def cmd_test(
         slot_pool = MemorySlotPool()
         snapshot = ensure_snapshot(root, kernel_info=kernel_info, initrd_info=initrd_info, slot_pool=slot_pool, sym_map=sym_map)
 
-        phase2_names = {n for n, _ in tier2_phase2.PHASE2_KVM_TESTS}
-        if not plant_panic and any(n in phase2_names for n, _ in selected):
+        desktop_test_names = {n for n, _ in tier2_phase2.PHASE2_KVM_TESTS} | {
+            n for n, _ in tier2_phase3.PHASE3_KVM_TESTS
+        }
+        if not plant_panic and any(n in desktop_test_names for n, _ in selected):
             import look as _look
 
             desktop_bin, _ = build_kest_desktop(root)
