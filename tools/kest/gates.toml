@@ -1,9 +1,9 @@
-# Executable Phase 1 completion gates & periodic audit cadence.
+# Executable Phase 2 completion gates & periodic audit cadence.
 # Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
 
 [phase]
-number = 1
-title = "Phase 1 — Core OS & Boot"
+number = 2
+title = "Phase 2 — GPU Compositor, Shell & Terminal"
 
 [audit]
 interval_landings = 10
@@ -168,3 +168,43 @@ tier = "ci"
 metric = "ci.verify_workflow_present"
 op = "eq"
 target = true
+
+[[gates]]
+id = "phase2_wcag_enforcement_pass"
+description = "Phase 2 automated WCAG 2.1 AA contrast validation passes in Tier 1 sim"
+tier = "tier1"
+metric = "sim.wcag_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "phase2_desktop_boot_pass"
+description = "Phase 2 live KVM DRM/KMS desktop cold boot test passes"
+tier = "tier2"
+metric = "test.desktop_boot_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "phase2_desktop_boot_under_1s"
+description = "Phase 2 live KVM DRM/KMS desktop cold boot completes in under 1000 ms"
+tier = "tier2"
+metric = "test.desktop_boot_ms"
+op = "lt"
+target = 1000.0
+
+[[gates]]
+id = "phase2_desktop_theme_switch_pass"
+description = "Phase 2 live KVM Dark-to-Light StateStore theme switch (0 restarts) and reboot persistence passes"
+tier = "tier2"
+metric = "test.desktop_theme_switch_passed"
+op = "eq"
+target = true
+
+[[gates]]
+id = "phase2_look_desktop_scenes_pass"
+description = "Phase 2 visual regression suite verifies at least 3 desktop scenes under KVM"
+tier = "tier2"
+metric = "look.desktop_scenes_passed"
+op = "gte"
+target = 3

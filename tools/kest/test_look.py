@@ -780,6 +780,87 @@ class TestEvaluationUpdateScreendumpAndErrorHandling(unittest.TestCase):
             self.assertIn("Failure #1: look:demo/b_kernel_panic", crash_text)
             self.assertIn("Failure #2: look:demo/a_pixel_fail", crash_text)
 
+    def test_desktop_scene_binary_expected_serial_and_dri_initrd(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scene_toml = root / "crates" / "kest-desktop" / "scenes" / "desk.toml"
+            scene_toml.parent.mkdir(parents=True, exist_ok=True)
+            scene_toml.write_text(
+                '[scene]\nname = "desk"\nbinary = "kest-desktop"\nwidth = 8\nheight = 6\n'
+                'golden = "desk.png"\nexpected_serial = "KEST_THEME_SWITCHED mode=light restarts=0"\n',
+                encoding="utf-8",
+            )
+            spec = look.load_scene_spec(scene_toml)
+            self.assertEqual(spec.binary, "kest-desktop")
+            self.assertEqual(spec.expected_serial, "KEST_THEME_SWITCHED mode=light restarts=0")
+
+            # Missing expected_serial fails evaluation AND refuses --update golden write!
+            img = _make_pattern_image(8, 6)
+            res_missing = look._evaluate_captured_scene(
+                root,
+                spec,
+                img,
+                None,
+                update=True,
+                elapsed_ms=5.0,
+                boot_ms=2.0,
+                serial_text="KEST_INIT_READY\n",
+                stderr_text="",
+                qemu_cmd=["qemu"],
+            )
+            self.assertFalse(res_missing.passed)
+            self.assertFalse(res_missing.updated)
+            self.assertIn("expected serial marker", res_missing.error or "")
+            assert spec.golden_path is not None
+            self.assertFalse(spec.golden_path.exists())
+
+            # Present expected_serial allows --update to write golden PNG
+            res_ok = look._evaluate_captured_scene(
+                root,
+                spec,
+                img,
+                None,
+                update=True,
+                elapsed_ms=5.0,
+                boot_ms=2.0,
+                serial_text="KEST_THEME_SWITCHED mode=light restarts=0\n",
+                stderr_text="",
+                qemu_cmd=["qemu"],
+            )
+            self.assertTrue(res_ok.passed)
+            self.assertTrue(res_ok.updated)
+            self.assertTrue(spec.golden_path.is_file())
+
+            # Reject unknown binary names and empty expected_serial
+            bad_bin = root / "bad_bin.toml"
+            bad_bin.write_text('[scene]\nname = "x"\nbinary = "unknown-bin"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "binary"):
+                look.load_scene_spec(bad_bin)
+
+            bad_es = root / "bad_es.toml"
+            bad_es.write_text('[scene]\nname = "x"\nexpected_serial = "   "\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "expected_serial"):
+                look.load_scene_spec(bad_es)
+
+            # pack_look_initrd includes /dev/dri/card0 for virtio-gpu DRM/KMS scanout
+            fake_bin = root / "kest-desktop"
+            fake_bin.write_bytes(b"\x7fELFdesktop")
+            initrd = look.pack_look_initrd(fake_bin, root / "initrds")
+            raw_cpio = Path(initrd["path"]).read_bytes()
+            self.assertIn(b"dev/dri/card0\x00", raw_cpio)
+
+            # desktop_scenes_passed only counts the required Phase 2 scenes, not arbitrary scenes
+            self.assertEqual(
+                look.REQUIRED_DESKTOP_SCENES,
+                frozenset(
+                    {
+                        "desktop_dark_shell",
+                        "desktop_live_theme_switch",
+                        "desktop_launcher_and_tiling",
+                    }
+                ),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

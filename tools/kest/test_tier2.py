@@ -746,7 +746,7 @@ class TestFlockMemorySlots(unittest.TestCase):
 
 
 class TestPhase1Tier2Helpers(unittest.TestCase):
-    def test_kvm_tests_includes_all_8_phase0_and_phase1_tests(self) -> None:
+    def test_kvm_tests_includes_all_10_phase0_phase1_and_phase2_tests(self) -> None:
         names = [n for n, _ in tier2.KVM_TESTS]
         self.assertEqual(
             names,
@@ -759,11 +759,18 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
                 "sigkill_powercut_durability",
                 "ab_erofs_rollback",
                 "sandbox_escape_negative",
+                "desktop_cold_boot_under_1s",
+                "desktop_live_theme_switch_zero_restart",
             ],
         )
         self.assertEqual([n for n, _ in tier2.select_tests("sigkill")], ["sigkill_powercut_durability"])
         self.assertEqual([n for n, _ in tier2.select_tests("*rollback")], ["ab_erofs_rollback"])
         self.assertEqual([n for n, _ in tier2.select_tests("sandbox")], ["sandbox_escape_negative"])
+        self.assertEqual([n for n, _ in tier2.select_tests("desktop_cold*")], ["desktop_cold_boot_under_1s"])
+        self.assertEqual(
+            [n for n, _ in tier2.select_tests("desktop_live*")],
+            ["desktop_live_theme_switch_zero_restart"],
+        )
 
     def test_build_fresh_qemu_cmd_appends_without_mutating_base(self) -> None:
         base = ["qemu-system-x86_64", "-append", "console=ttyS0 rdinit=/init", "-m", "128M"]
@@ -1219,6 +1226,34 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
             if proc3.poll() is None:
                 proc3.kill()
                 proc3.wait(timeout=5.0)
+
+    def test_wait_for_line_allow_eof_for_fast_poweroff(self) -> None:
+        # When a guest prints POWEROFF_BEGIN and immediately closes serial before Python reads,
+        # allow_eof=True returns the matched line (while allow_eof=False still fails hard).
+        left, right = socket.socketpair()
+        console = tier2.SerialConsole(left)
+        try:
+            right.sendall(b"POWEROFF_BEGIN\r\n")
+            right.close()
+            _, line = console.wait_for_line(
+                lambda ln: ln == "POWEROFF_BEGIN",
+                timeout_s=1.0,
+                allow_eof=True,
+            )
+            self.assertEqual(line, "POWEROFF_BEGIN")
+        finally:
+            console.close()
+
+        # allow_eof=False MUST still reject immediate EOF after the matched line.
+        left2, right2 = socket.socketpair()
+        console2 = tier2.SerialConsole(left2)
+        try:
+            right2.sendall(b"PONG\r\n")
+            right2.close()
+            with self.assertRaises(tier2.KernelCrashError):
+                console2.wait_for_line(lambda ln: ln == "PONG", timeout_s=1.0, allow_eof=False)
+        finally:
+            console2.close()
 
 
 if __name__ == "__main__":

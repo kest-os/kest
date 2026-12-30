@@ -1,0 +1,474 @@
+//! Serial command protocol, PAL-pure mount/shutdown helpers, evdev input polling, and DSP tones.
+
+use std::f64::consts::TAU;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
+use std::sync::mpsc;
+use std::thread;
+
+use kest_compositor::KeyMods;
+use kest_gfx::{BackendKind, Renderer};
+use kest_pal::{Clock, MountFlags, Power, PowerAction, Storage};
+
+use crate::session::{DesktopSession, INSPECTOR_BANNER, theme_label};
+
+/// Readiness marker emitted before [`INIT_READY_BANNER`] reporting active desktop state.
+pub const DESKTOP_READY_PREFIX: &str = "KEST_DESKTOP_READY";
+
+/// Readiness marker synchronized with `./kest look` and Tier 2 QEMU harnesses.
+pub const INIT_READY_BANNER: &str = "KEST_INIT_READY";
+
+/// Maximum accepted serial command line length in bytes.
+pub const MAX_LINE_BYTES: usize = 1024;
+
+/// Linux `struct input_event` size on `x86_64` (`timeval` 16B + `type` 2B + `code` 2B + `value` 4B).
+pub const INPUT_EVENT_BYTES: usize = 24;
+
+/// Linux evdev key event type (`EV_KEY`).
+pub const EV_KEY: u16 = 1;
+
+/// Linux evdev `KEY_POWER` code for ACPI/virtio power button shutdown.
+pub const KEY_POWER: u16 = 116;
+
+/// Default `/dev/dsp` sample rate (8 kHz, unsigned 8-bit mono PCM).
+pub const DSP_SAMPLE_RATE: u32 = 8_000;
+const MIN_TONE_HZ: u32 = 20;
+const MAX_TONE_HZ: u32 = 3_800;
+const MIN_TONE_MS: u32 = 50;
+const MAX_TONE_MS: u32 = 5_000;
+
+/// Resolved filesystem mount state from [`setup_mounts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopMounts {
+    pub state_path: String,
+    pub data_root: String,
+    pub mounted_data_blk: bool,
+}
+
+/// Canonical string label for [`BackendKind`].
+pub const fn backend_kind_str(kind: BackendKind) -> &'static str {
+    match kind {
+        BackendKind::GbmGles => "gbm-gles",
+        BackendKind::Vulkan => "vulkan",
+        BackendKind::DrmDumb => "drm-dumb",
+        BackendKind::Fbdev => "fbdev",
+        BackendKind::Headless => "headless",
+    }
+}
+
+/// Prepare minimal virtual/tmpfs/data mounts strictly through `kest_pal::Storage`.
+///
+/// When `explicit_data_dev` is `Some(dev)` (non-empty), mounting `dev` as persistent `ext4` on
+/// `/data` is mandatory and fails closed instead of silently degrading to volatile `/tmp`.
+pub fn setup_mounts<P: Storage>(
+    pal: &mut P,
+    explicit_data_dev: Option<&str>,
+) -> kest_proto::Result<DesktopMounts> {
+    let _ = pal.mount_kernel_fs();
+    for dir in ["/tmp", "/run", "/data"] {
+        let _ = pal.create_dir(dir);
+    }
+    let tmp_flags = MountFlags::NO_SUID | MountFlags::NO_DEV;
+    for tgt in ["/tmp", "/run"] {
+        let _ = pal.mount("tmpfs", tgt, "tmpfs", tmp_flags, "");
+    }
+
+    if let Some(dev) = explicit_data_dev.map(str::trim).filter(|s| !s.is_empty()) {
+        if !pal.exists(dev)? {
+            return Err(kest_proto::Error::NotFound);
+        }
+        pal.mount(dev, "/data", "ext4", tmp_flags, "")?;
+        let _ = pal.create_dir("/data/state");
+        return Ok(DesktopMounts {
+            state_path: String::from("/data/state/kest"),
+            data_root: String::from("/data"),
+            mounted_data_blk: true,
+        });
+    }
+
+    for dev in ["/dev/vda", "/dev/vdb"] {
+        if matches!(pal.exists(dev), Ok(true))
+            && pal.mount(dev, "/data", "ext4", tmp_flags, "").is_ok()
+        {
+            let _ = pal.create_dir("/data/state");
+            return Ok(DesktopMounts {
+                state_path: String::from("/data/state/kest"),
+                data_root: String::from("/data"),
+                mounted_data_blk: true,
+            });
+        }
+    }
+
+    let _ = pal.create_dir("/tmp/kest-state");
+    Ok(DesktopMounts {
+        state_path: String::from("/tmp/kest-state/kest"),
+        data_root: String::from("/tmp/kest-state"),
+        mounted_data_blk: false,
+    })
+}
+
+/// Reconcile state durability, sync filesystem, unmount `/data` if mounted, and invoke
+/// `pal.request_power(PowerAction::PowerOff)`.
+pub fn clean_shutdown<P: Storage + Clock + Power>(
+    pal: &mut P,
+    session: &mut DesktopSession,
+    mounts: &mut DesktopMounts,
+) -> kest_proto::Result<()> {
+    if !session.store().durability_confirmed() {
+        session.store_mut().reconcile_durable(pal)?;
+    }
+    pal.sync_fs(&mounts.data_root)?;
+    if mounts.mounted_data_blk {
+        pal.umount(&mounts.data_root)?;
+        mounts.mounted_data_blk = false;
+    }
+    pal.request_power(PowerAction::PowerOff)
+}
+
+/// Parsed Linux evdev key event (`code` + `value`: 0=release, 1=press, 2=repeat).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvdevEvent {
+    pub code: u16,
+    pub value: i32,
+}
+
+/// Parse a raw 24-byte x86_64 Linux `struct input_event` into `(ev_type, code, value)`.
+pub fn parse_input_event(raw: &[u8; INPUT_EVENT_BYTES]) -> (u16, u16, i32) {
+    let ev_type = u16::from_le_bytes([raw[16], raw[17]]);
+    let code = u16::from_le_bytes([raw[18], raw[19]]);
+    let value = i32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
+    (ev_type, code, value)
+}
+
+/// Non-unsafe `/dev/input/event0..8` background keyboard reader.
+#[derive(Default)]
+pub struct EvdevReader {
+    rx: Option<mpsc::Receiver<EvdevEvent>>,
+    device_count: usize,
+}
+
+impl EvdevReader {
+    /// Open all available `/dev/input/event0..8` devices and spawn reader threads (idempotent).
+    pub fn arm(&mut self) -> io::Result<usize> {
+        if self.rx.is_some() {
+            return Ok(self.device_count);
+        }
+        let files: Vec<File> = (0..8)
+            .filter_map(|i| File::open(format!("/dev/input/event{i}")).ok())
+            .collect();
+        if files.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no /dev/input/event* devices available",
+            ));
+        }
+        let count = files.len();
+        let (tx, rx) = mpsc::channel::<EvdevEvent>();
+        for mut file in files {
+            let tx_c = tx.clone();
+            thread::spawn(move || {
+                let mut raw = [0u8; INPUT_EVENT_BYTES];
+                while file.read_exact(&mut raw).is_ok() {
+                    let (ev_type, code, value) = parse_input_event(&raw);
+                    if ev_type == EV_KEY && tx_c.send(EvdevEvent { code, value }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        self.rx = Some(rx);
+        self.device_count = count;
+        Ok(count)
+    }
+
+    /// Block until the next `EV_KEY` key press (`value == 1`) arrives.
+    pub fn wait_key_press(&mut self) -> io::Result<u16> {
+        let _ = self.arm()?;
+        let rx = self
+            .rx
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "input not armed"))?;
+        loop {
+            let ev = rx
+                .recv()
+                .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "evdev closed"))?;
+            if ev.value == 1 {
+                return Ok(ev.code);
+            }
+        }
+    }
+
+    /// Drain any pending evdev key events without blocking.
+    pub fn try_recv(&self) -> Option<EvdevEvent> {
+        self.rx.as_ref()?.try_recv().ok()
+    }
+}
+
+/// Outcome returned by [`handle_serial_command`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandOutcome {
+    pub lines: Vec<String>,
+    pub poweroff: bool,
+}
+
+impl CommandOutcome {
+    fn single(line: impl Into<String>) -> Self {
+        Self {
+            lines: vec![line.into()],
+            poweroff: false,
+        }
+    }
+}
+
+/// Process a single serial protocol line against `session` and `renderer` (allowing blocking
+/// `WAIT_KEY` for deterministic scene/test mode).
+pub fn handle_serial_command<P: Storage + Clock>(
+    raw_line: &str,
+    session: &mut DesktopSession,
+    renderer: &mut Renderer,
+    input: &mut EvdevReader,
+    pal: &mut P,
+) -> Option<CommandOutcome> {
+    handle_serial_command_inner(raw_line, session, renderer, input, pal, true)
+}
+
+/// Process a single serial protocol line in interactive desktop mode (rejects blocking `WAIT_KEY`
+/// so serial commands cannot freeze the interactive event loop).
+pub fn handle_serial_command_interactive<P: Storage + Clock>(
+    raw_line: &str,
+    session: &mut DesktopSession,
+    renderer: &mut Renderer,
+    input: &mut EvdevReader,
+    pal: &mut P,
+) -> Option<CommandOutcome> {
+    handle_serial_command_inner(raw_line, session, renderer, input, pal, false)
+}
+
+fn handle_serial_command_inner<P: Storage + Clock>(
+    raw_line: &str,
+    session: &mut DesktopSession,
+    renderer: &mut Renderer,
+    input: &mut EvdevReader,
+    pal: &mut P,
+    allow_blocking_wait: bool,
+) -> Option<CommandOutcome> {
+    let trimmed = raw_line.trim_end_matches(['\r', '\n']).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    match trimmed {
+        "PING" => return Some(CommandOutcome::single("PONG")),
+        "ARM_INPUT" => {
+            return Some(match input.arm() {
+                Ok(_) => CommandOutcome::single("INPUT_OK armed"),
+                Err(e) => CommandOutcome::single(format!("ERR input: {e}")),
+            });
+        }
+        "WAIT_KEY" => {
+            if !allow_blocking_wait {
+                return Some(CommandOutcome::single(
+                    "ERR WAIT_KEY unsupported in interactive mode",
+                ));
+            }
+            return Some(match input.wait_key_press() {
+                Ok(code) => {
+                    let mut lines = Vec::with_capacity(2);
+                    match session.handle_evdev_key(code, KeyMods::NONE, pal) {
+                        Ok(Some(marker)) => lines.push(marker),
+                        Ok(None) => {}
+                        Err(e) => return Some(CommandOutcome::single(format!("ERR key: {e}"))),
+                    }
+                    if let Err(e) = session.render_to_renderer(renderer, pal) {
+                        return Some(CommandOutcome::single(format!("ERR render: {e}")));
+                    }
+                    lines.push(format!("KEY_OK {code}"));
+                    CommandOutcome {
+                        lines,
+                        poweroff: false,
+                    }
+                }
+                Err(e) => CommandOutcome::single(format!("ERR key: {e}")),
+            });
+        }
+        "DESKTOP_STATUS" => {
+            let line = format!(
+                "DESKTOP_STATUS session_id={} theme={} windows={} frames={} restarts={} backend={}",
+                session.session_id(),
+                theme_label(session.theme_mode()),
+                session.window_count(),
+                session.frame_count(),
+                session.restarts(),
+                backend_kind_str(renderer.backend_kind()),
+            );
+            return Some(CommandOutcome::single(line));
+        }
+        "TERM_TEXT" => {
+            return Some(CommandOutcome::single(format!(
+                "TERM_TEXT {}",
+                session.focused_terminal_text_line()
+            )));
+        }
+        "TOGGLE_THEME" => {
+            return Some(match session.toggle_theme_live(pal) {
+                Ok(mode) => match session.render_to_renderer(renderer, pal) {
+                    Ok(_) => CommandOutcome::single(format!(
+                        "KEST_THEME_SWITCHED mode={} restarts={} session_id={}",
+                        theme_label(mode),
+                        session.restarts(),
+                        session.session_id(),
+                    )),
+                    Err(e) => CommandOutcome::single(format!("ERR render: {e}")),
+                },
+                Err(e) => CommandOutcome::single(format!("ERR theme: {e}")),
+            });
+        }
+        "POWEROFF" => {
+            return Some(CommandOutcome {
+                lines: vec![String::from("POWEROFF_BEGIN")],
+                poweroff: true,
+            });
+        }
+        _ => {}
+    }
+
+    if let Some(title_arg) = trimmed.strip_prefix("OPEN_WINDOW ") {
+        let title = title_arg.trim();
+        if title.is_empty() {
+            return Some(CommandOutcome::single("ERR open_window: empty title"));
+        }
+        return Some(
+            match session.open_terminal_window(title, "kest.terminal", INSPECTOR_BANNER, pal) {
+                Ok(wid) => match session.render_to_renderer(renderer, pal) {
+                    Ok(_) => CommandOutcome::single(format!(
+                        "WINDOW_OK id={} windows={}",
+                        wid.0,
+                        session.window_count()
+                    )),
+                    Err(e) => CommandOutcome::single(format!("ERR render: {e}")),
+                },
+                Err(e) => CommandOutcome::single(format!("ERR open_window: {e}")),
+            },
+        );
+    }
+
+    if let Some(mode_arg) = trimmed.strip_prefix("SCENE_RENDER ") {
+        let mode = mode_arg.trim();
+        return Some(match session.setup_scene(mode, pal) {
+            Ok(()) => match session.render_to_renderer(renderer, pal) {
+                Ok(_) => CommandOutcome::single(format!("SCENE_OK {mode}")),
+                Err(e) => CommandOutcome::single(format!("ERR scene: {e}")),
+            },
+            Err(e) => CommandOutcome::single(format!("ERR scene: {e}")),
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("PLAY_TONE ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Some(CommandOutcome::single(
+                "ERR tone: usage PLAY_TONE <hz> <ms>",
+            ));
+        }
+        let Some(hz) = parts[0]
+            .parse::<u32>()
+            .ok()
+            .filter(|v| (MIN_TONE_HZ..=MAX_TONE_HZ).contains(v))
+        else {
+            return Some(CommandOutcome::single(format!(
+                "ERR tone: hz must be in {MIN_TONE_HZ}..={MAX_TONE_HZ}"
+            )));
+        };
+        let Some(ms) = parts[1]
+            .parse::<u32>()
+            .ok()
+            .filter(|v| (MIN_TONE_MS..=MAX_TONE_MS).contains(v))
+        else {
+            return Some(CommandOutcome::single(format!(
+                "ERR tone: ms must be in {MIN_TONE_MS}..={MAX_TONE_MS}"
+            )));
+        };
+        let pcm = synthesize_sine_u8(hz, ms, DSP_SAMPLE_RATE);
+        return Some(match write_dsp_tone(&pcm) {
+            Ok(()) => CommandOutcome::single(format!("TONE_OK {hz} {ms}")),
+            Err(e) => CommandOutcome::single(format!("ERR tone: {e}")),
+        });
+    }
+
+    Some(CommandOutcome::single(format!(
+        "ERR unknown command: {trimmed}"
+    )))
+}
+
+/// Synthesize an unsigned 8-bit mono PCM sine wave (`AFMT_U8`, center=128, peak=110).
+pub fn synthesize_sine_u8(hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<u8> {
+    let total_samples = ((u64::from(sample_rate) * u64::from(duration_ms)) / 1000) as usize;
+    let mut out = Vec::with_capacity(total_samples);
+    let freq = f64::from(hz);
+    let sr = f64::from(sample_rate);
+    for i in 0..total_samples {
+        let phase = TAU * freq * (i as f64) / sr;
+        let sample = (128.0 + 110.0 * phase.sin()).round().clamp(0.0, 255.0) as u8;
+        out.push(sample);
+    }
+    out
+}
+
+/// Write synthesized PCM bytes to `/dev/dsp`.
+pub fn write_dsp_tone(pcm_u8: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open("/dev/dsp")?;
+    f.write_all(pcm_u8)?;
+    f.flush()
+}
+
+/// Result of reading a length-bounded line from a serial stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFrame {
+    Eof,
+    TooLong,
+    Line,
+}
+
+fn discard_until_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = buf.len();
+        reader.consume(len);
+    }
+}
+
+/// Read a single `\n`-delimited line bounded to `max_bytes` (stripping trailing `\r\n`).
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<ReadFrame> {
+    buf.clear();
+    let limit = (max_bytes + 1) as u64;
+    let n = reader.take(limit).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(ReadFrame::Eof);
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+        if buf.len() > max_bytes {
+            return Ok(ReadFrame::TooLong);
+        }
+        return Ok(ReadFrame::Line);
+    }
+    if buf.len() > max_bytes {
+        discard_until_newline(reader)?;
+        return Ok(ReadFrame::TooLong);
+    }
+    Ok(ReadFrame::Line)
+}

@@ -236,19 +236,19 @@ def pack_erofs_slice(init_bin: Path, out_dir: Path, *, release_tag: str) -> dict
     return {"path": str(out_path), "bytes": len(data), "sha256": sha, "pack_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
 
-def build_kest_init(root: Path) -> tuple[Path, float]:
-    """Build static `kest-init` (musl) and resolve executable path from Cargo JSON output."""
+def build_musl_bin(root: Path, package: str, bin_name: str) -> tuple[Path, float]:
+    """Build a static x86_64-unknown-linux-musl binary and resolve executable path from Cargo JSON."""
     t0 = time.perf_counter()
     cmd = [
         "cargo", "build", "--release", "--target", "x86_64-unknown-linux-musl",
-        "-p", "kest-init", "--message-format=json",
+        "-p", package, "--bin", bin_name, "--message-format=json",
     ]
     if (root / "Cargo.lock").is_file():
         cmd.append("--locked")
     proc = common.run(cmd, cwd=root, env=common.toolchain_env())
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if proc.returncode != 0:
-        raise RuntimeError(f"cargo build kest-init (musl) failed:\n{(proc.stderr or proc.stdout).strip()}")
+        raise RuntimeError(f"cargo build {package}/{bin_name} (musl) failed:\n{(proc.stderr or proc.stdout).strip()}")
 
     exe_path: Path | None = None
     for line in proc.stdout.splitlines():
@@ -259,14 +259,24 @@ def build_kest_init(root: Path) -> tuple[Path, float]:
         if (
             msg.get("reason") == "compiler-artifact"
             and isinstance(msg.get("target"), dict)
-            and msg["target"].get("name") == "kest-init"
+            and msg["target"].get("name") == bin_name
             and isinstance(msg.get("executable"), str)
             and msg["executable"]
         ):
             exe_path = Path(msg["executable"])
     if exe_path is None or not exe_path.is_file():
-        raise FileNotFoundError("cargo build did not report a kest-init executable artifact")
+        raise FileNotFoundError(f"cargo build did not report a {bin_name} executable artifact")
     return exe_path, elapsed_ms
+
+
+def build_kest_init(root: Path) -> tuple[Path, float]:
+    """Build static `kest-init` (musl) and resolve executable path from Cargo JSON output."""
+    return build_musl_bin(root, "kest-init", "kest-init")
+
+
+def build_kest_desktop(root: Path) -> tuple[Path, float]:
+    """Build static `kest-desktop` (musl) and resolve executable path from Cargo JSON output."""
+    return build_musl_bin(root, "kest-desktop", "kest-desktop")
 
 
 # ---------------------------------------------------------------------------
@@ -909,6 +919,13 @@ class SerialConsole:
         text = self.transcript()
         found = detect_kernel_failures(text)
         if found:
+            # Drain briefly so partial lines (e.g. `KEST_INIT_ERROR mount: ...`) arrive intact.
+            deadline = time.perf_counter() + 0.05
+            while not self.eof_seen and time.perf_counter() < deadline:
+                if not self.poll_once(0.01):
+                    break
+            text = self.transcript()
+            found = detect_kernel_failures(text)
             raise KernelCrashError(f"kernel failure detected: {', '.join(found)}", matched_patterns=found, serial_text=text)
 
     def wait_for_marker(self, marker: bytes, *, timeout_s: float, proc: subprocess.Popen[bytes] | None = None) -> None:
@@ -933,7 +950,13 @@ class SerialConsole:
             self.poll_once(min(0.05, rem))
 
     def wait_for_line(
-        self, predicate: Callable[[str], bool], *, start_index: int = 0, timeout_s: float = 3.0, proc: subprocess.Popen[bytes] | None = None
+        self,
+        predicate: Callable[[str], bool],
+        *,
+        start_index: int = 0,
+        timeout_s: float = 3.0,
+        proc: subprocess.Popen[bytes] | None = None,
+        allow_eof: bool = False,
     ) -> tuple[int, str]:
         deadline = time.perf_counter() + timeout_s
         idx = start_index
@@ -943,7 +966,7 @@ class SerialConsole:
                 if predicate(line):
                     self.drain_buffered()
                     self._raise_if_kernel_failed()
-                    if self.eof_seen or (proc is not None and proc.poll() is not None):
+                    if not allow_eof and (self.eof_seen or (proc is not None and proc.poll() is not None)):
                         raise KernelCrashError("unexpected serial EOF / premature VM exit", matched_patterns=[], serial_text=self.transcript())
                     return idx, line
                 idx += 1
@@ -951,6 +974,12 @@ class SerialConsole:
             if self.eof_seen or (proc is not None and proc.poll() is not None):
                 self.drain_to_eof(timeout_s=0.5, raise_on_timeout=False)
                 self._raise_if_kernel_failed()
+                if allow_eof:
+                    while idx < len(self._lines):
+                        line = self._lines[idx]
+                        if predicate(line):
+                            return idx, line
+                        idx += 1
                 raise KernelCrashError("unexpected serial EOF / premature VM exit", matched_patterns=[], serial_text=self.transcript())
             rem = deadline - time.perf_counter()
             if rem <= 0:
@@ -1028,6 +1057,7 @@ class SnapshotInfo:
     size_bytes: int
     base_qemu_cmd: list[str]
     release: str
+    desktop_initrd_path: Path | None = None
 
 
 def query_kernel_info(root: Path) -> dict[str, Any]:
@@ -1240,12 +1270,25 @@ class ForkedVm:
     def stderr_text(self) -> str:
         return self._stderr_text
 
-    def send_and_expect(self, command: str, predicate: Callable[[str], bool], *, timeout_s: float = 3.0) -> str:
+    def send_and_expect(
+        self,
+        command: str,
+        predicate: Callable[[str], bool],
+        *,
+        timeout_s: float = 3.0,
+        allow_eof: bool = False,
+    ) -> str:
         if len(command.encode("utf-8")) > MAX_CMD_BYTES:
             raise ValueError(f"command exceeds MAX_CMD_BYTES ({MAX_CMD_BYTES})")
         start = self.serial.line_count()
         self.serial.send_line(command)
-        _, line = self.serial.wait_for_line(predicate, start_index=start, timeout_s=timeout_s, proc=self.proc)
+        _, line = self.serial.wait_for_line(
+            predicate,
+            start_index=start,
+            timeout_s=timeout_s,
+            proc=self.proc,
+            allow_eof=allow_eof,
+        )
         return line
 
     def send_and_collect_until(self, command: str, end_line: str, *, timeout_s: float = 3.0) -> list[str]:
@@ -1691,6 +1734,7 @@ def _test_initrd_fs_check(snapshot: SnapshotInfo, slot_pool: MemorySlotPool) -> 
 
 
 import tier2_phase1  # noqa: E402
+import tier2_phase2  # noqa: E402
 
 KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResult]]] = [
     ("boot_ping", _test_boot_ping),
@@ -1698,6 +1742,7 @@ KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResul
     ("entropy_freshness", _test_entropy_freshness),
     ("initrd_fs_check", _test_initrd_fs_check),
     *tier2_phase1.PHASE1_KVM_TESTS,
+    *tier2_phase2.PHASE2_KVM_TESTS,
 ]
 
 
@@ -1860,6 +1905,24 @@ def cmd_test(
         slot_pool = MemorySlotPool()
         snapshot = ensure_snapshot(root, kernel_info=kernel_info, initrd_info=initrd_info, slot_pool=slot_pool, sym_map=sym_map)
 
+        phase2_names = {n for n, _ in tier2_phase2.PHASE2_KVM_TESTS}
+        if not plant_panic and any(n in phase2_names for n, _ in selected):
+            import look as _look
+
+            desktop_bin, _ = build_kest_desktop(root)
+            desktop_initrd_info = _look.pack_look_initrd(desktop_bin, cache_dir / "initrds")
+            snapshot = SnapshotInfo(
+                key=snapshot.key,
+                path=snapshot.path,
+                cache_hit=snapshot.cache_hit,
+                cold_boot_ms=snapshot.cold_boot_ms,
+                save_ms=snapshot.save_ms,
+                size_bytes=snapshot.size_bytes,
+                base_qemu_cmd=snapshot.base_qemu_cmd,
+                release=snapshot.release,
+                desktop_initrd_path=Path(desktop_initrd_info["path"]),
+            )
+
         if plant_panic:
             try:
                 res, crash_path, verified, resolved_frames = run_planted_panic(root, snapshot, slot_pool, sym_map)
@@ -1886,9 +1949,10 @@ def cmd_test(
         t_suite = time.perf_counter()
         results_by_name: dict[str, KvmTestResult] = {}
 
-        # Run latency-sensitive cold-boot test first in isolation (zero parallel CPU contention).
-        isolated_first = [(n, fn) for n, fn in selected if n == "shell_boot_and_acpi_poweroff"]
-        parallel_rest = [(n, fn) for n, fn in selected if n != "shell_boot_and_acpi_poweroff"]
+        # Run latency-sensitive cold-boot tests first in isolation (zero parallel CPU contention).
+        isolated_names = frozenset({"shell_boot_and_acpi_poweroff", "desktop_cold_boot_under_1s"})
+        isolated_first = [(n, fn) for n, fn in selected if n in isolated_names]
+        parallel_rest = [(n, fn) for n, fn in selected if n not in isolated_names]
         for name, fn in isolated_first:
             try:
                 results_by_name[name] = fn(snapshot, slot_pool)
