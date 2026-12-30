@@ -57,6 +57,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kest-term"
+version = "0.1.0"
+dependencies = [
+ "kest-gfx",
+ "kest-pal",
+ "kest-proto",
+]
+
+[[package]]
 name = "kest-wayland"
 version = "0.1.0"
 dependencies = [
