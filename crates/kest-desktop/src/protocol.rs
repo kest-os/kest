@@ -681,6 +681,17 @@ fn run_bench_frames<P: Storage + Clock>(
     renderer: &mut Renderer,
     pal: &mut P,
 ) -> kest_proto::Result<String> {
+    let w = renderer.framebuffer().width();
+    let h = renderer.framebuffer().height();
+    let mut scratch_fb = kest_gfx::Framebuffer::new(w, h)?;
+    let mut raster_us = Vec::with_capacity(count);
+    for _ in 0..count {
+        let t0 = pal.now_monotonic_ns();
+        let _ = session.render_to_framebuffer(&mut scratch_fb, pal)?;
+        raster_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
+    }
+    raster_us.sort_unstable();
+
     let mut times_us = Vec::with_capacity(count);
     for _ in 0..count {
         let t0 = pal.now_monotonic_ns();
@@ -688,9 +699,8 @@ fn run_bench_frames<P: Storage + Clock>(
         times_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
     }
     times_us.sort_unstable();
-    let pct = |p: usize| {
-        times_us
-            .get((times_us.len().saturating_sub(1) * p) / 100)
+    let pct_of = |v: &[u64], p: usize| {
+        v.get((v.len().saturating_sub(1) * p) / 100)
             .copied()
             .unwrap_or(0)
     };
@@ -701,11 +711,13 @@ fn run_bench_frames<P: Storage + Clock>(
     let _ = session.toggle_theme_live(pal);
     let _ = render_res?;
     Ok(format!(
-        "BENCH_FRAMES_OK frames={count} p50_us={} p95_us={} p99_us={} max_us={} theme_switch_us={theme_switch_us}",
-        pct(50),
-        pct(95),
-        pct(99),
+        "BENCH_FRAMES_OK frames={count} p50_us={} p95_us={} p99_us={} max_us={} theme_switch_us={theme_switch_us} raster_p50_us={} raster_p99_us={}",
+        pct_of(&times_us, 50),
+        pct_of(&times_us, 95),
+        pct_of(&times_us, 99),
         times_us.last().copied().unwrap_or(0),
+        pct_of(&raster_us, 50),
+        pct_of(&raster_us, 99),
     ))
 }
 
