@@ -1,0 +1,13 @@
+[package]
+name = "kest-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kest-proto = { path = "../kest-proto" }
+kest-pal = { path = "../kest-pal" }
+
+[lints]
+workspace = true
