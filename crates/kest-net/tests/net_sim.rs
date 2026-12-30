@@ -352,3 +352,64 @@ fn pal_net_backend_static_config_and_state_publish() {
         Some(&OwnedStateValue::text("192.168.1.1").unwrap())
     );
 }
+
+#[test]
+fn wifi6_scan_auto_select_connect_disconnect_and_state_publish() {
+    use kest_net::{WifiManager, WifiProfile, WifiScanResult, WifiSecurity, WifiState};
+
+    let mut pal = SimPal::new(404);
+    let mut store = StateStore::open(&pal, "/data/state/system.kst").unwrap();
+    let mut wifi = WifiManager::new();
+    wifi.add_profile(WifiProfile::new("KestLab-6G", WifiSecurity::Wpa3Sae, true).unwrap())
+        .unwrap();
+    wifi.add_profile(WifiProfile::new("CoffeeShop", WifiSecurity::Open, true).unwrap())
+        .unwrap();
+
+    let best = wifi.ingest_scan(vec![
+        WifiScanResult {
+            ssid: String::from("CoffeeShop"),
+            bssid: MacAddr::new([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x01]),
+            signal_dbm: -78,
+            freq_mhz: 2437,
+            security: WifiSecurity::Open,
+        },
+        WifiScanResult {
+            ssid: String::from("KestLab-6G"),
+            bssid: MacAddr::new([0xaa, 0xbb, 0xcc, 0x00, 0x00, 0x02]),
+            signal_dbm: -45,
+            freq_mhz: 5180,
+            security: WifiSecurity::Wpa3Sae,
+        },
+    ]);
+    assert_eq!(best.as_deref(), Some("KestLab-6G"));
+
+    wifi.connect("KestLab-6G").unwrap();
+    assert_eq!(
+        wifi.state(),
+        &WifiState::Connected {
+            ssid: String::from("KestLab-6G"),
+            signal_dbm: -45,
+        }
+    );
+    wifi.publish_state(&mut pal, &mut store).unwrap();
+    assert_eq!(
+        store.get("net.wifi.state"),
+        Some(&OwnedStateValue::text("connected").unwrap())
+    );
+    assert_eq!(
+        store.get("net.wifi.ssid"),
+        Some(&OwnedStateValue::text("KestLab-6G").unwrap())
+    );
+    assert_eq!(
+        store.get("net.wifi.signal_dbm"),
+        Some(&OwnedStateValue::Int(-45))
+    );
+
+    wifi.disconnect();
+    wifi.publish_state(&mut pal, &mut store).unwrap();
+    assert_eq!(
+        store.get("net.wifi.state"),
+        Some(&OwnedStateValue::text("disconnected").unwrap())
+    );
+    assert_eq!(store.get("net.wifi.ssid"), None);
+}

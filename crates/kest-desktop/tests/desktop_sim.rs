@@ -652,3 +652,45 @@ fn phase3_pointer_routing_live_cli_execution_and_pty_pump() {
     let text = session.focused_terminal().expect("term").visible_text();
     assert!(text.contains("PTY_HELLO_KEST"));
 }
+
+#[test]
+fn phase4_laptop_media_keys_battery_and_s0ix_suspend() {
+    use kest_desktop::{
+        KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_MUTE, KEY_SLEEP, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
+    };
+
+    let mut pal = SimPal::new(0x5420_0001);
+    let mut session = DesktopSession::boot(&mut pal, STATE_PATH, SIM_W, SIM_H).expect("boot");
+    session.set_deterministic_mode(false);
+    session.update_battery_status(&pal);
+
+    // Volume up/down/mute
+    let m1 = session
+        .handle_evdev_key(KEY_VOLUMEUP, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(m1.as_deref(), Some("KEST_AUDIO_VOLUME volume=80"));
+    let m2 = session
+        .handle_evdev_key(KEY_VOLUMEDOWN, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(m2.as_deref(), Some("KEST_AUDIO_VOLUME volume=75"));
+    let m3 = session
+        .handle_evdev_key(KEY_MUTE, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(m3.as_deref(), Some("KEST_AUDIO_MUTE muted=true"));
+
+    // Brightness up/down
+    let b1 = session
+        .handle_evdev_key(KEY_BRIGHTNESSUP, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(b1.as_deref(), Some("KEST_BRIGHTNESS brightness=90"));
+    let b2 = session
+        .handle_evdev_key(KEY_BRIGHTNESSDOWN, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(b2.as_deref(), Some("KEST_BRIGHTNESS brightness=80"));
+
+    // S0ix sleep key emits suspend request cleanly
+    let s1 = session
+        .handle_evdev_key(KEY_SLEEP, KeyMods::NONE, &mut pal)
+        .unwrap();
+    assert_eq!(s1.as_deref(), Some("KEST_SUSPEND_REQUESTED"));
+}

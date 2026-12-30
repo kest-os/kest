@@ -16,7 +16,7 @@ use kest_desktop::{
     read_bounded_line, setup_mounts, theme_label,
 };
 use kest_gfx::Renderer;
-use kest_pal::{Clock, LinuxPal};
+use kest_pal::{Clock, LinuxPal, Power, PowerAction};
 
 const FALLBACK_WIDTH: u32 = 640;
 const FALLBACK_HEIGHT: u32 = 480;
@@ -198,6 +198,12 @@ fn run_interactive_loop(
                         return;
                     }
                     match session.handle_evdev_key_event(code, mods.mods(), is_repeat, pal) {
+                        Ok(Some(marker)) if marker == "KEST_SUSPEND_REQUESTED" => {
+                            emit_line(&marker);
+                            if let Err(err) = pal.request_power(PowerAction::Suspend) {
+                                emit_line(&format!("ERR suspend: {err}"));
+                            }
+                        }
                         Ok(Some(marker)) => emit_line(&marker),
                         Ok(None) => {}
                         Err(err) => emit_line(&format!("ERR key: {err}")),
@@ -226,6 +232,7 @@ fn run_interactive_loop(
         let now_ns = pal.now_monotonic_ns();
         if now_ns.saturating_sub(last_tick_ns) >= IDLE_TICK_INTERVAL_NS {
             last_tick_ns = now_ns;
+            session.update_battery_status(pal);
             if session.tick_idle(pal) {
                 dirty = true;
             }
