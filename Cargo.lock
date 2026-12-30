@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "kest-cap"
+version = "0.1.0"
+dependencies = [
+ "kest-pal",
+ "kest-proto",
+]
+
+[[package]]
 name = "kest-init"
 version = "0.1.0"
 
