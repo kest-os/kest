@@ -52,6 +52,18 @@ name = "kest-proto"
 version = "0.1.0"
 
 [[package]]
+name = "kest-shell"
+version = "0.1.0"
+dependencies = [
+ "kest-cap",
+ "kest-compositor",
+ "kest-gfx",
+ "kest-pal",
+ "kest-proto",
+ "kest-state",
+]
+
+[[package]]
 name = "kest-state"
 version = "0.1.0"
 dependencies = [

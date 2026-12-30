@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -526,7 +526,11 @@ allowlist = []
 
 
 class WorkStatusAndCliTests(unittest.TestCase):
-    def _fixture_issues(self) -> list[dict]:
+    def _fixture_issues(self, now: datetime | None = None) -> list[dict]:
+        ref = now or datetime.now(timezone.utc)
+        fresh1 = (ref - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fresh2 = (ref - timedelta(hours=2) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale = (ref - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return [
             {
                 "number": 1,
@@ -539,18 +543,18 @@ class WorkStatusAndCliTests(unittest.TestCase):
                     {
                         "body": (
                             '<!-- kest-claim: {"branch": "issue-1-first", '
-                            '"claimed_at": "2026-12-29T16:00:00Z", "agent": "a1", "nonce": "aaa"} -->'
+                            f'"claimed_at": "{fresh1}", "agent": "a1", "nonce": "aaa"}} -->'
                         )
                     },
                     {
                         # Concurrent second claim must NOT overwrite the first non-stale owner!
                         "body": (
                             '<!-- kest-claim: {"branch": "issue-1-second", '
-                            '"claimed_at": "2026-12-29T16:00:05Z", "agent": "a2", "nonce": "bbb"} -->'
+                            f'"claimed_at": "{fresh2}", "agent": "a2", "nonce": "bbb"}} -->'
                         )
                     },
                 ],
-                "updatedAt": "2026-12-29T16:00:05Z",
+                "updatedAt": fresh2,
                 "url": "https://github.com/kest-os/kest/issues/1",
             },
             {
@@ -561,7 +565,7 @@ class WorkStatusAndCliTests(unittest.TestCase):
                 "milestone": {"number": 1, "title": "Phase 0 — Build & Verification"},
                 "body": "* Crate: `kernel/`\n* Depends on:\n  - #99\n",
                 "comments": [],
-                "updatedAt": "2026-12-27T10:00:00Z",
+                "updatedAt": stale,
                 "url": "https://github.com/kest-os/kest/issues/2",
             },
             {
@@ -628,7 +632,7 @@ class WorkStatusAndCliTests(unittest.TestCase):
 
     def test_work_queue_first_writer_wins_orphan_ttl_and_multiline_parsing(self) -> None:
         now = datetime(2026, 12, 29, 18, 0, 0, tzinfo=timezone.utc)
-        q = work.classify_queue(self._fixture_issues(), now=now)
+        q = work.classify_queue(self._fixture_issues(now=now), now=now)
 
         # First non-stale claim wins on #1 (`issue-1-first`, nonce `aaa`).
         active_1 = q["in_progress"][0]
