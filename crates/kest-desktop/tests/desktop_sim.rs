@@ -594,3 +594,61 @@ fn clean_shutdown_fault_injection_blocks_poweroff_on_errors() {
     assert!(reopened.store().durability_confirmed());
     assert_eq!(pal.power_requests, vec![PowerAction::PowerOff]);
 }
+
+#[test]
+fn phase3_pointer_routing_live_cli_execution_and_pty_pump() {
+    let mut pal = SimPal::new(0xDE5C_0009);
+    let mut session = DesktopSession::boot(&mut pal, STATE_PATH, SIM_W, SIM_H).expect("boot");
+    session.set_deterministic_mode(false);
+
+    // 1. Pointer motion clamps cleanly to output bounds and routes button events without panic.
+    let _ = session
+        .handle_pointer_motion(-10_000, -10_000, &mut pal)
+        .expect("clamp min");
+    assert_eq!(session.cursor_pos(), (0, 0));
+    let _ = session
+        .handle_pointer_motion(10_000, 10_000, &mut pal)
+        .expect("clamp max");
+    assert_eq!(
+        session.cursor_pos(),
+        ((SIM_W - 1) as i32, (SIM_H - 1) as i32)
+    );
+    let _ = session
+        .handle_pointer_button(kest_compositor::PointerButton::Left, true, &mut pal)
+        .expect("btn down");
+    let _ = session
+        .handle_pointer_button(kest_compositor::PointerButton::Left, false, &mut pal)
+        .expect("btn up");
+
+    // 2. Interactive terminal command execution via kest-cli updates live state with 0 restarts.
+    session
+        .exec_terminal_line("kest set theme.mode light", &mut pal)
+        .expect("exec theme");
+    assert_eq!(session.theme_mode(), ThemeMode::Light);
+    assert_eq!(session.restarts(), 0);
+
+    session
+        .exec_terminal_line("kest audio volume 55", &mut pal)
+        .expect("exec audio");
+    session
+        .exec_terminal_line("kest set net.default_iface eth0", &mut pal)
+        .expect("exec net");
+    session
+        .exec_terminal_line("kest diag", &mut pal)
+        .expect("exec diag");
+
+    // Render interactive frame to verify live telemetry + light theme compose cleanly.
+    let mut fb = Framebuffer::new(SIM_W, SIM_H).expect("fb");
+    session
+        .render_to_framebuffer(&mut fb, &pal)
+        .expect("render interactive");
+
+    // 3. PTY output pump drains SimPty bytes straight into the focused terminal.
+    let mut pty = kest_term::SimPty::new(80, 24);
+    pty.push_child_output(b"PTY_HELLO_KEST\r\n");
+    let wid = session.compositor().focused_window().expect("focused wid");
+    let n = session.pump_pty_output(wid, &mut pty).expect("pump pty");
+    assert_eq!(n, b"PTY_HELLO_KEST\r\n".len());
+    let text = session.focused_terminal().expect("term").visible_text();
+    assert!(text.contains("PTY_HELLO_KEST"));
+}
