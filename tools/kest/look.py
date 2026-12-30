@@ -1357,8 +1357,13 @@ class SceneRunResult:
     qemu_cmd: list[str] = field(default_factory=list)
 
 
-def pack_look_initrd(init_bin: Path, out_dir: Path) -> dict[str, Any]:
-    """Pack a content-addressed initrd for `./kest look` with fb0, dsp, and evdev nodes."""
+def pack_look_initrd(
+    init_bin: Path,
+    out_dir: Path,
+    *,
+    extra_bins: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    """Pack a content-addressed initrd for `./kest look` with fb0, dsp, ptmx, and evdev nodes."""
     if not init_bin.is_file():
         raise FileNotFoundError(f"kest-init binary not found: {init_bin}")
     t0 = time.perf_counter()
@@ -1367,10 +1372,13 @@ def pack_look_initrd(init_bin: Path, out_dir: Path) -> dict[str, Any]:
         raise ValueError(f"kest-init binary is empty: {init_bin}")
     bin_hash = hashlib.sha256(init_bytes).hexdigest()[:12]
     release = f"kest-0.1.0-{bin_hash}"
-    entries = (
+    entry_list: list[tier2.CpioEntry] = [
         tier2.CpioEntry("init", init_bytes, 0o100755),
+        tier2.CpioEntry("bin", b"", 0o040755),
         tier2.CpioEntry("dev", b"", 0o040755),
         tier2.CpioEntry("dev/console", b"", 0o020600, rdevmajor=5, rdevminor=1),
+        tier2.CpioEntry("dev/ptmx", b"", 0o020666, rdevmajor=5, rdevminor=2),
+        tier2.CpioEntry("dev/pts", b"", 0o040755),
         tier2.CpioEntry("dev/null", b"", 0o020666, rdevmajor=1, rdevminor=3),
         tier2.CpioEntry("dev/urandom", b"", 0o020666, rdevmajor=1, rdevminor=9),
         tier2.CpioEntry("dev/hwrng", b"", 0o020666, rdevmajor=10, rdevminor=183),
@@ -1385,7 +1393,11 @@ def pack_look_initrd(init_bin: Path, out_dir: Path) -> dict[str, Any]:
         tier2.CpioEntry("dev/input/event3", b"", 0o020666, rdevmajor=13, rdevminor=67),
         tier2.CpioEntry("etc", b"", 0o040755),
         tier2.CpioEntry("etc/kest-release", (release + "\n").encode("utf-8"), 0o100644),
-    )
+    ]
+    for name, path in sorted((extra_bins or {}).items()):
+        if path.is_file():
+            entry_list.append(tier2.CpioEntry(f"bin/{name}", path.read_bytes(), 0o100755))
+    entries = tuple(entry_list)
     payload = tier2.build_newc_bytes(entries)
     initrd_sha = hashlib.sha256(payload).hexdigest()
     out_path = out_dir / f"look-initrd-{initrd_sha[:16]}.cpio"

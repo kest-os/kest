@@ -62,6 +62,7 @@ dependencies = [
  "kest-cli",
  "kest-compositor",
  "kest-gfx",
+ "kest-net",
  "kest-pal",
  "kest-proto",
  "kest-shell",

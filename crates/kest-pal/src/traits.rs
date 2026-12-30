@@ -107,6 +107,9 @@ pub trait Power {
 pub trait Net {
     fn list_interfaces(&self) -> Result<Vec<NetInterface>>;
     fn set_interface_up(&mut self, name: &str, up: bool) -> Result<()>;
+    fn rtnetlink_exchange(&mut self, _req: &[u8]) -> Result<Vec<u8>> {
+        Err(kest_proto::Error::Unavailable)
+    }
 }
 
 /// Composite supertrait combining all 10 Kest PAL traits.

@@ -13,7 +13,7 @@ Integrates Kest's desktop stack (`kest-state`, `kest-store`, `kest-cap`, `kest-a
 - Invariant 3 (Deterministic verification scenes): All scene modes (`desktop_dark_shell`, `desktop_live_theme_switch`, `desktop_launcher_and_tiling`) render bit-for-bit deterministically across runs, and planted pixel-bug variants (`desktop_bug_dark`, `desktop_bug_theme`, `desktop_bug_launcher`) guarantee detectable visual diffs.
 
 ## 3. Allowed Dependencies & PAL Traits Used
-- Internal crates: `kest-proto`, `kest-pal`, `kest-state`, `kest-store`, `kest-cap`, `kest-apps`, `kest-cli`, `kest-gfx`, `kest-wayland`, `kest-compositor`, `kest-shell`, `kest-term`
+- Internal crates: `kest-proto`, `kest-pal`, `kest-state`, `kest-store`, `kest-cap`, `kest-net`, `kest-apps`, `kest-cli`, `kest-gfx`, `kest-wayland`, `kest-compositor`, `kest-shell`, `kest-term`
 - Third-party crates: none (`0` direct, `0` transitive)
 - PAL traits: `Clock`, `Storage`, `Power` (plus `LinuxPal` / `SimPal`)
 
@@ -24,4 +24,4 @@ Integrates Kest's desktop stack (`kest-state`, `kest-store`, `kest-cap`, `kest-a
 - **Interactive terminal, pointer, and telemetry scope:** Embedded `kest-term` windows operate in keyboard-driven local VT100 loopback mode (no `/bin/sh` PTY child in the minimal Phase 2 initramfs; live PTY shell sessions and evdev pointer routing are deferred to Phase 3). Unmeasured hardware telemetry (battery/network/volume) is omitted in live interactive mode rather than fabricated.
 
 ## 5. LOC Budget
-LOC budget: 2200
+LOC budget: 2400

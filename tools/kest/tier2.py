@@ -279,6 +279,11 @@ def build_kest_desktop(root: Path) -> tuple[Path, float]:
     return build_musl_bin(root, "kest-desktop", "kest-desktop")
 
 
+def build_kest_cli(root: Path) -> tuple[Path, float]:
+    """Build static `kest` CLI (musl) and resolve executable path from Cargo JSON output."""
+    return build_musl_bin(root, "kest-cli", "kest")
+
+
 # ---------------------------------------------------------------------------
 # Cgroup-aware `flock` host memory-slot arbitration
 # ---------------------------------------------------------------------------
@@ -1914,7 +1919,10 @@ def cmd_test(
             import look as _look
 
             desktop_bin, _ = build_kest_desktop(root)
-            desktop_initrd_info = _look.pack_look_initrd(desktop_bin, cache_dir / "initrds")
+            cli_bin, _ = build_kest_cli(root)
+            desktop_initrd_info = _look.pack_look_initrd(
+                desktop_bin, cache_dir / "initrds", extra_bins={"kest": cli_bin}
+            )
             snapshot = SnapshotInfo(
                 key=snapshot.key,
                 path=snapshot.path,
