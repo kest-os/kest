@@ -24,9 +24,12 @@ codebase with strict architectural boundaries and reproducible verification.
 
 ## Status
 
-Kest is in **Phase 1 — Core OS & Boot**: implementing `kest-pal`, `kest-proto`,
-`kest-state`, `kest-store`, `kest-cap`, and `kest-init` (PID 1 supervisor, interactive
-shell, A/B EROFS rollback, capability sandboxing, and Tier 1/Tier 2 KVM durability gates).
+Phases 0–3 are complete (16 zero-dependency Rust crates covering core OS, PID 1, A/B
+EROFS storage, capability sandboxing, custom Wayland compositor/shell/terminal,
+networking, audio, sandboxed apps, and `kest` CLI). Active focus is **Phase 4 —
+Reference Laptop Enablement (Dell Latitude 5420)**: bootable UEFI USB image, NVMe A/B
+installer, Wi-Fi 6/Bluetooth, Intel Iris Xe, Intel SOF audio, I2C touchpad, and S0ix
+sleep/resume.
 
 ## Documentation
 

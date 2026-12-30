@@ -32,12 +32,12 @@ def _write_text(path: Path, content: str) -> None:
 
 def _all_passing_metrics() -> dict:
     return {
-        "check": {"passed": True, "elapsed_s": 0.45},
+        "check": {"passed": True, "elapsed_s": 0.45, "crates": 16},
         "self_tests": {"passed": True, "elapsed_s": 0.25},
         "sim": {
             "passed": True,
             "elapsed_s": 0.65,
-            "passed_tests": 240,
+            "passed_tests": 261,
             "total_power_cuts": 21000,
             "total_crashes": 10000,
             "wcag_passed": True,
@@ -55,6 +55,7 @@ def _all_passing_metrics() -> dict:
             "desktop_boot_passed": True,
             "desktop_boot_ms": 120.0,
             "desktop_theme_switch_passed": True,
+            "apps_ab_preservation_passed": True,
         },
         "look": {"passed": True, "scenes": 4, "desktop_scenes_passed": 3, "total_ms": 1800.0},
         "profile": {"passed": True, "total_boot_ms": 420.0},
@@ -70,11 +71,11 @@ def _cp(cmd: list[str], rc: int = 0, stdout: str = "", stderr: str = "") -> subp
 class GatesConfigAndEvalTests(unittest.TestCase):
     def test_real_gates_toml_loads_and_uses_live_bench_cold_boot(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
-        self.assertEqual(cfg["phase"]["number"], 2)
-        self.assertEqual(cfg["phase"]["title"], "Phase 2 — GPU Compositor, Shell & Terminal")
+        self.assertEqual(cfg["phase"]["number"], 3)
+        self.assertEqual(cfg["phase"]["title"], "Phase 3 — Applications, Networking & Audio")
         self.assertEqual(cfg["audit"]["interval_landings"], 10)
         self.assertEqual(cfg["audit"]["audit_commit_prefix"], "[audit]")
-        self.assertEqual(len(cfg["gates"]), 25)
+        self.assertEqual(len(cfg["gates"]), 28)
 
         by_id = {g["id"]: g for g in cfg["gates"]}
         # I8: cold boot gate uses fresh live bench.kest_boot_ms (<500ms for Phase 1).
@@ -105,9 +106,9 @@ class GatesConfigAndEvalTests(unittest.TestCase):
 
         rep = gates.evaluate_gates(cfg, _all_passing_metrics())
         self.assertTrue(rep["all_green"])
-        self.assertEqual(rep["passed_count"], 25)
-        self.assertEqual(rep["total_count"], 25)
-        self.assertEqual(rep["verdict"], "Phase 2: ALL GATES GREEN")
+        self.assertEqual(rep["passed_count"], 28)
+        self.assertEqual(rep["total_count"], 28)
+        self.assertEqual(rep["verdict"], "Phase 3: ALL GATES GREEN")
 
     def test_gates_toml_rejects_invalid_operator_missing_key_and_bad_target(self) -> None:
         cases = [
@@ -198,8 +199,8 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         slow["bench"]["kest_boot_ms"] = 650.0
         rep_slow = gates.evaluate_gates(cfg, slow)
         self.assertFalse(rep_slow["all_green"])
-        self.assertEqual(rep_slow["verdict"], "Phase 2: NOT READY")
-        self.assertEqual(rep_slow["passed_count"], 24)
+        self.assertEqual(rep_slow["verdict"], "Phase 3: NOT READY")
+        self.assertEqual(rep_slow["passed_count"], 27)
         by_id = {g["id"]: g for g in rep_slow["gates"]}
         self.assertFalse(by_id["tier2_cold_boot_under_500ms"]["passed"])
         self.assertEqual(by_id["tier2_cold_boot_under_500ms"]["status"], "FAIL")
@@ -238,8 +239,8 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         # Dirty working tree prevents ALL GATES GREEN even when all 25 metrics pass
         rep_dirty = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=False)
         self.assertFalse(rep_dirty["all_green"])
-        self.assertEqual(rep_dirty["passed_count"], 25)
-        self.assertEqual(rep_dirty["verdict"], "Phase 2: NOT READY")
+        self.assertEqual(rep_dirty["passed_count"], 28)
+        self.assertEqual(rep_dirty["verdict"], "Phase 3: NOT READY")
 
     def test_extract_phase1_test_metrics_strict_and_missing_test_fails_gates(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
@@ -428,7 +429,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                             {
                                 "ok": True,
                                 "elapsed_s": 2.9,
-                                "passed": 240,
+                                "passed": 261,
                                 "total_power_cuts": 21005,
                                 "total_crashes": 10000,
                                 "wcag_passed": True,
@@ -460,6 +461,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                                         "metrics": {"desktop_boot_ms": 107.1},
                                     },
                                     {"name": "desktop_live_theme_switch_zero_restart", "passed": True},
+                                    {"name": "phase3_apps_audio_and_data_preservation", "passed": True},
                                 ],
                             }
                         ),
@@ -495,15 +497,17 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                 return _cp(cmd, 0, "")
 
             passing_checks = [gates.checks.CheckResult("cargo", True, "ok", [], 50.0)]
+            fake_crates = [root / "crates" / f"c{i}" for i in range(16)]
             with (
                 mock.patch.object(gates.checks, "run_all_checks", return_value=passing_checks),
+                mock.patch.object(common, "iter_crate_dirs", return_value=fake_crates),
                 mock.patch.object(common, "run", side_effect=fake_run),
             ):
                 report = gates.collect_and_save_evidence(root)
 
             self.assertTrue(report["all_green"])
-            self.assertEqual(report["passed_count"], 25)
-            self.assertEqual(report["total_count"], 25)
+            self.assertEqual(report["passed_count"], 28)
+            self.assertEqual(report["total_count"], 28)
             self.assertEqual(report["metrics"]["sim"]["total_power_cuts"], 21005)
             self.assertEqual(report["metrics"]["sim"]["total_crashes"], 10000)
             self.assertTrue(report["metrics"]["sim"]["wcag_passed"])

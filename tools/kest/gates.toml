@@ -1,9 +1,9 @@
-# Executable Phase 2 completion gates & periodic audit cadence.
+# Executable Phase 3 completion gates & periodic audit cadence.
 # Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
 
 [phase]
-number = 2
-title = "Phase 2 — GPU Compositor, Shell & Terminal"
+number = 3
+title = "Phase 3 — Applications, Networking & Audio"
 
 [audit]
 interval_landings = 10
@@ -208,3 +208,27 @@ tier = "tier2"
 metric = "look.desktop_scenes_passed"
 op = "gte"
 target = 3
+
+[[gates]]
+id = "phase3_workspace_crates_min"
+description = "Phase 3 workspace includes all 16 core, desktop, networking, audio, app, and CLI crates"
+tier = "tier0"
+metric = "check.crates"
+op = "gte"
+target = 16
+
+[[gates]]
+id = "phase3_sim_tests_min"
+description = "Phase 3 deterministic simulation executes at least 250 tests across all crates"
+tier = "tier1"
+metric = "sim.passed_tests"
+op = "gte"
+target = 250
+
+[[gates]]
+id = "phase3_apps_audio_data_preservation_pass"
+description = "Phase 3 live KVM audio tone and persistent /data survival across clean reboot passes"
+tier = "tier2"
+metric = "test.apps_ab_preservation_passed"
+op = "eq"
+target = true

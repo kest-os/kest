@@ -503,6 +503,31 @@ def extract_phase2_test_metrics(test_data: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def extract_phase3_test_metrics(test_data: Mapping[str, Any]) -> dict[str, Any]:
+    """Strictly extract Phase 3 KVM integration test booleans from `test_data['tests']`."""
+    raw_tests = test_data.get("tests")
+    by_name: dict[str, Mapping[str, Any]] = {}
+    duplicate_names: set[str] = set()
+    if isinstance(raw_tests, list):
+        for entry in raw_tests:
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+                name = entry["name"]
+                if name in by_name:
+                    duplicate_names.add(name)
+                else:
+                    by_name[name] = entry
+
+    def _test_passed(name: str) -> bool:
+        if name in duplicate_names:
+            return False
+        entry = by_name.get(name)
+        return isinstance(entry, Mapping) and entry.get("passed") is True
+
+    return {
+        "apps_ab_preservation_passed": _test_passed("phase3_apps_audio_and_data_preservation"),
+    }
+
+
 def collect_and_save_evidence(
     root: Path,
     *,
@@ -529,6 +554,7 @@ def collect_and_save_evidence(
             "passed": check_passed,
             "elapsed_s": check_elapsed,
             "checks": len(check_results),
+            "crates": len(list(common.iter_crate_dirs(root))),
             "failed_checks": [r.name for r in check_results if not r.passed],
         }
     except Exception as exc:
@@ -585,6 +611,7 @@ def collect_and_save_evidence(
     snap_data = test_data.get("snapshot") if isinstance(test_data.get("snapshot"), dict) else {}
     phase1_test_metrics = extract_phase1_test_metrics(test_data)
     phase2_test_metrics = extract_phase2_test_metrics(test_data)
+    phase3_test_metrics = extract_phase3_test_metrics(test_data)
     metrics["test"] = {
         "passed": test_proc.returncode == 0 and test_data.get("passed") is True,
         "cold_boot_ms": (
@@ -604,6 +631,7 @@ def collect_and_save_evidence(
         ),
         **phase1_test_metrics,
         **phase2_test_metrics,
+        **phase3_test_metrics,
     }
 
     # 5. Tier 2 visual & audio scene tests
