@@ -24,12 +24,11 @@ codebase with strict architectural boundaries and reproducible verification.
 
 ## Status
 
-Phases 0–3 are complete (16 zero-dependency Rust crates covering core OS, PID 1, A/B
-EROFS storage, capability sandboxing, custom Wayland compositor/shell/terminal,
-networking, audio, sandboxed apps, and `kest` CLI). Active focus is **Phase 4 —
-Reference Laptop Enablement (Dell Latitude 5420)**: bootable UEFI USB image, NVMe A/B
-installer, Wi-Fi 6/Bluetooth, Intel Iris Xe, Intel SOF audio, I2C touchpad, and S0ix
-sleep/resume.
+Phases 0–4 software & tooling are complete (**17 zero-dependency Rust crates**,
+`./kest image` bootable UEFI USB builder, `kest-install` NVMe A/B installer,
+Dell Latitude 5420 hardware/firmware manifest & [HIL checklist](docs/HARDWARE_LATITUDE_5420.md)).
+Ready for bare-metal flashing on the **Dell Latitude 5420** and **Phase 5 — Performance
+& Benchmarking**!
 
 ## Documentation
 
