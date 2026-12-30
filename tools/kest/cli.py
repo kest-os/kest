@@ -9,6 +9,7 @@ import sys
 import bench
 import checks
 import common
+import image
 import land
 import look
 import run_desktop
@@ -90,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ./kest run
     run_desktop.add_subparser(sub)
+
+    # ./kest image
+    image.add_subparser(sub)
 
     # ./kest bench & ./kest profile
     bench.add_bench_subparser(sub)
@@ -187,6 +191,15 @@ def main(argv: list[str] | None = None) -> int:
             smoke_test=args.smoke_test,
             dry_run=args.dry_run,
             as_json=args.as_json,
+        )
+
+    if args.command == "image":
+        return image.cmd_image(
+            args.root.resolve(),
+            profile=args.profile,
+            out_path=args.out,
+            dry_run=args.dry_run,
+            as_json=args.json,
         )
 
     if args.command == "bench":

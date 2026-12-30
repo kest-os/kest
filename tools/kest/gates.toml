@@ -1,9 +1,9 @@
-# Executable Phase 3 completion gates & periodic audit cadence.
+# Executable Phase 4 completion gates & periodic audit cadence.
 # Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
 
 [phase]
-number = 3
-title = "Phase 3 — Applications, Networking & Audio"
+number = 4
+title = "Phase 4 — Reference Laptop Enablement (Dell Latitude 5420)"
 
 [audit]
 interval_landings = 10
@@ -232,3 +232,11 @@ tier = "tier2"
 metric = "test.apps_ab_preservation_passed"
 op = "eq"
 target = true
+
+[[gates]]
+id = "phase4_workspace_crates_min"
+description = "Phase 4 workspace includes kest-installer (17 zero-dependency Rust crates)"
+tier = "tier0"
+metric = "check.crates"
+op = "gte"
+target = 17
