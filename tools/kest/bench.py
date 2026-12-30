@@ -53,7 +53,10 @@ MAX_RUNS = 100
 ISO_SECTOR_SIZE = 2048
 ISO_MIN_SECTORS = 32  # 64 KiB minimum for ISO 9660 / libarchive interoperability
 
-KEST_BENCH_APPEND = "console=ttyS0 loglevel=5 panic_on_warn=1 panic=-1 rdinit=/init"
+KEST_BENCH_APPEND = (
+    "console=ttyS0 quiet loglevel=3 no_timer_check random.trust_cpu=on "
+    "8250.nr_uarts=1 panic_on_warn=1 panic=-1 rdinit=/init"
+)
 KEST_PROFILE_APPEND = "console=ttyS0 printk.time=1 loglevel=7 panic_on_warn=1 panic=-1 rdinit=/init"
 
 KEST_BOOT_PATH_DESC = "direct -kernel + initrd + virtio-blk EROFS -> PID 1 ready (KEST_INIT_READY)"
@@ -68,11 +71,12 @@ _PRINTK_RE = re.compile(r"\[\s*(\d+)\.(\d+)\]\s*(.*)$")
 _ANSI_ESC_RE = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z]|c)")
 _KEST_READY_RE = re.compile(r"^KEST_INIT_READY(?:\s|$)")
 _KEST_MEMINFO_RE = re.compile(
-    r"^KEST_MEMINFO\s+"
+    r"(?:^|[^A-Za-z0-9_])KEST_MEMINFO\s+"
     r"mem_total_kb=(\d+)\s+"
     r"mem_avail_kb=(\d+)\s+"
     r"mem_used_kb=(\d+)(?:\s|$)"
 )
+_KEST_DESKTOP_READY_RE = re.compile(r"(?:^|[^A-Za-z0-9_])KEST_DESKTOP_READY\s+")
 _BENCH_FRAMES_RE = re.compile(
     r"^BENCH_FRAMES_OK\s+"
     r"frames=(\d+)\s+"
@@ -1004,7 +1008,7 @@ def run_kest_cold_boot(
         guest_total_mb: float | None = None
         guest_used_mb: float | None = None
         for _ts, ln in lines:
-            m = _KEST_MEMINFO_RE.match(ln.strip())
+            m = _KEST_MEMINFO_RE.search(_ANSI_ESC_RE.sub("", ln).strip())
             if m is not None:
                 guest_total_mb = round(int(m.group(1)) / 1024.0, 2)
                 guest_used_mb = round(int(m.group(3)) / 1024.0, 2)
@@ -1031,7 +1035,7 @@ def run_kest_desktop_bench(
     """Boot Kest desktop in KVM (virtio-gpu-pci) and measure cold boot + p50/p95/p99 frame latency."""
     desktop_bin, _ = tier2.build_kest_desktop(root)
     cache_dir = tier2.workspace_cache_root(root)
-    desktop_initrd = tier2.pack_initrd(desktop_bin, cache_dir / "initrds")
+    desktop_initrd = tier2.pack_initrd(desktop_bin, cache_dir / "initrds", compress="zstd")
     with contextlib.ExitStack() as stack:
         stack.enter_context(slot_pool.acquire())
         extra = [
@@ -1042,7 +1046,7 @@ def run_kest_desktop_bench(
         ]
         proc, serial, qmp, cmd, _t0 = _launch_bench_vm(stack, extra, prefix="kest-desktop-bench-")
         ready_wall_ms, _ = serial.wait_for_line(
-            lambda ln: ln.strip().startswith("KEST_DESKTOP_READY"),
+            lambda ln: _KEST_DESKTOP_READY_RE.search(_ANSI_ESC_RE.sub("", ln).strip()) is not None,
             timeout_s=timeout_s,
             proc=proc,
         )
@@ -1647,7 +1651,7 @@ def cmd_bench(
         kernel_info = tier2.query_kernel_info(root)
         init_bin, init_build_ms = tier2.build_kest_init(root)
         cache_dir = tier2.workspace_cache_root(root)
-        initrd_info = tier2.pack_initrd(init_bin, cache_dir / "initrds")
+        initrd_info = tier2.pack_initrd(init_bin, cache_dir / "initrds", compress="zstd")
         erofs_info = tier2.pack_erofs_slice(init_bin, cache_dir / "erofs", release_tag=initrd_info["release"])
         kest_disk, kest_disk_kind = _select_kest_virtio_disk(erofs_info, initrd_info)
 

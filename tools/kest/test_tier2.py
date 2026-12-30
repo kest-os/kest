@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -93,6 +94,36 @@ class TestNewcPacker(unittest.TestCase):
             self.assertEqual(by_name["dev/urandom"]["rdevminor"], 9)
             self.assertEqual(by_name["dev/hwrng"]["rdevmajor"], 10)
             self.assertEqual(by_name["dev/hwrng"]["rdevminor"], 183)
+            self.assertEqual(info_a["compression"], "none")
+            if shutil.which("zstd"):
+                info_z1 = tier2.pack_initrd(
+                    fake_init, out_dir, release_tag="kest-0.1.0-unit", compress="zstd"
+                )
+                info_z2 = tier2.pack_initrd(
+                    fake_init, out_dir, release_tag="kest-0.1.0-unit", compress="zstd"
+                )
+                self.assertEqual(info_z1["sha256"], info_z2["sha256"])
+                self.assertEqual(info_z1["compression"], "zstd")
+                self.assertTrue(Path(info_z1["path"]).name.endswith(".cpio.zst"))
+                self.assertEqual(info_z1["uncompressed_bytes"], info_a["bytes"])
+                zbytes = Path(info_z1["path"]).read_bytes()
+                self.assertTrue(zbytes.startswith(b"\x28\xb5\x2f\xfd"))
+                self.assertLess(info_z1["bytes"], info_a["bytes"])
+                self.assertLess(info_z1["pack_ms"], tier2.PACK_BUDGET_MS)
+                decomp = subprocess.run(
+                    ["zstd", "-dc"], input=zbytes, capture_output=True, check=True
+                ).stdout
+                self.assertEqual(decomp, out_path.read_bytes())
+
+            with mock.patch.object(tier2.shutil, "which", return_value=None):
+                info_fb = tier2.pack_initrd(
+                    fake_init, out_dir, release_tag="kest-0.1.0-unit", compress="zstd"
+                )
+                self.assertEqual(info_fb["compression"], "none")
+                self.assertTrue(Path(info_fb["path"]).name.endswith(".cpio"))
+
+            with self.assertRaises(ValueError):
+                tier2.pack_initrd(fake_init, out_dir, compress="gzip")
             self.assertEqual(by_name["etc/kest-release"]["data"], b"kest-0.1.0-unit\n")
 
     def test_newc_rejects_embedded_nul_and_oversized_fields(self) -> None:

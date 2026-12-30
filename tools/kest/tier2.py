@@ -174,8 +174,33 @@ def build_newc_bytes(entries: Sequence[CpioEntry]) -> bytes:
     return b"".join(chunks)
 
 
-def pack_initrd(init_bin: Path, out_dir: Path, *, release_tag: str | None = None) -> dict[str, Any]:
-    """Pack a content-addressed initramfs (`initrd-<sha>.cpio`) in <200ms."""
+def compress_zstd_bytes(data: bytes, *, level: int = 3) -> bytes | None:
+    """Deterministically compress bytes with `zstd` (single-threaded) if installed."""
+    zstd = shutil.which("zstd")
+    if not zstd:
+        return None
+    try:
+        proc = subprocess.run(
+            [zstd, f"-{level}", "-T1", "--no-progress", "-c"],
+            input=data,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    return proc.stdout
+
+
+def pack_initrd(
+    init_bin: Path,
+    out_dir: Path,
+    *,
+    release_tag: str | None = None,
+    compress: str | None = None,
+) -> dict[str, Any]:
+    """Pack a content-addressed initramfs (`initrd-<sha>.cpio[.zst]`) in <200ms."""
     if not init_bin.is_file():
         raise FileNotFoundError(f"kest-init binary not found: {init_bin}")
     t0 = time.perf_counter()
@@ -195,14 +220,28 @@ def pack_initrd(init_bin: Path, out_dir: Path, *, release_tag: str | None = None
         CpioEntry("etc", b"", 0o040755),
         CpioEntry("etc/kest-release", (release + "\n").encode("utf-8"), 0o100644),
     )
-    payload = build_newc_bytes(entries)
+    raw_payload = build_newc_bytes(entries)
+    compression = "none"
+    suffix = ".cpio"
+    payload = raw_payload
+    if compress == "zstd":
+        compressed = compress_zstd_bytes(raw_payload, level=3)
+        if compressed is not None:
+            payload = compressed
+            compression = "zstd"
+            suffix = ".cpio.zst"
+    elif compress is not None:
+        raise ValueError(f"unsupported initrd compression: {compress!r}")
+
     initrd_sha = hashlib.sha256(payload).hexdigest()
-    out_path = out_dir / f"initrd-{initrd_sha[:16]}.cpio"
+    out_path = out_dir / f"initrd-{initrd_sha[:16]}{suffix}"
     if not (out_path.is_file() and out_path.stat().st_size == len(payload)):
         atomic_write_bytes(out_path, payload)
     return {
         "path": str(out_path),
         "bytes": len(payload),
+        "uncompressed_bytes": len(raw_payload),
+        "compression": compression,
         "sha256": initrd_sha,
         "pack_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "release": release,

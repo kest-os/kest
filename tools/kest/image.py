@@ -518,7 +518,10 @@ def assemble_uefi_disk_image(
             entries_crc=entries_crc,
         )
 
-        cmdline = "console=ttyS0,115200 rdinit=/init quiet loglevel=3"
+        cmdline = (
+            "console=ttyS0,115200 rdinit=/init quiet loglevel=3 "
+            "no_timer_check random.trust_cpu=on 8250.nr_uarts=1"
+        )
         if plan.profile == "latitude5420":
             cmdline += " mem_sleep_default=s2idle"
 
@@ -530,13 +533,26 @@ def assemble_uefi_disk_image(
             initrd_bytes: bytes | None = None
 
             if vmlinuz and vmlinuz.is_file() and initrd and initrd.is_file():
+                raw_initrd = initrd.read_bytes()
+                effective_initrd = initrd
+                if not raw_initrd.startswith(b"\x28\xb5\x2f\xfd"):
+                    zst = tier2.compress_zstd_bytes(raw_initrd, level=3)
+                    if zst is not None and len(zst) < len(raw_initrd):
+                        zst_path = td_path / "initrd.cpio.zst"
+                        zst_path.write_bytes(zst)
+                        effective_initrd = zst_path
                 uki_path = td_path / "BOOTX64.EFI"
-                if build_uki_efi(vmlinuz=vmlinuz, initrd=initrd, cmdline=cmdline, out_efi=uki_path):
+                if build_uki_efi(
+                    vmlinuz=vmlinuz,
+                    initrd=effective_initrd,
+                    cmdline=cmdline,
+                    out_efi=uki_path,
+                ):
                     boot_efi_bytes = uki_path.read_bytes()
                     uki_used = True
                 else:
                     boot_efi_bytes = vmlinuz.read_bytes()
-                    initrd_bytes = initrd.read_bytes()
+                    initrd_bytes = effective_initrd.read_bytes()
             elif vmlinuz and vmlinuz.is_file():
                 boot_efi_bytes = vmlinuz.read_bytes()
 
