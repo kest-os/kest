@@ -4,8 +4,8 @@ use kest_proto::{CapabilityKind, Result};
 
 use crate::types::{
     BatteryStatus, ChannelId, DisplayMode, DisplayOutput, ExitStatus, InputEvent, IoEvent,
-    IoInterest, IoSource, IoToken, NetInterface, Pid, PowerAction, ProcessSpec, SandboxPolicy,
-    Signal,
+    IoInterest, IoSource, IoToken, MountFlags, NetInterface, Pid, PowerAction, ProcessSpec,
+    SandboxPolicy, Signal,
 };
 
 /// Monotonic and wall-clock time source.
@@ -62,15 +62,29 @@ pub trait Input {
     fn poll_input(&mut self, out: &mut Vec<InputEvent>) -> Result<usize>;
 }
 
-/// Persistent file storage with explicit durability (`sync_file`, `write_atomic`).
+/// Persistent file storage with explicit durability (`sync_file`, `sync_fs`, `write_atomic`)
+/// and mount administration (`mount`, `umount`).
 pub trait Storage {
     fn read_file(&self, path: &str) -> Result<Vec<u8>>;
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()>;
     fn sync_file(&mut self, path: &str) -> Result<()>;
+    fn sync_fs(&mut self, path: &str) -> Result<()>;
     fn write_atomic(&mut self, path: &str, data: &[u8]) -> Result<()>;
     fn remove_file(&mut self, path: &str) -> Result<()>;
     fn exists(&self, path: &str) -> Result<bool>;
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>>;
+    fn canonical_location(&self, path: &str) -> Result<String> {
+        crate::types::normalize_storage_path(path)
+    }
+    fn mount(
+        &mut self,
+        source: &str,
+        target: &str,
+        fstype: &str,
+        flags: MountFlags,
+        data: &str,
+    ) -> Result<()>;
+    fn umount(&mut self, target: &str) -> Result<()>;
 }
 
 /// System battery inspection and power transitions.

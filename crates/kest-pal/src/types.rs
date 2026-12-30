@@ -48,7 +48,7 @@ impl Signal {
 }
 
 /// Specification used to spawn a child process.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -64,40 +64,30 @@ impl ProcessSpec {
     pub fn new(program: impl Into<String>) -> Self {
         Self {
             program: program.into(),
-            args: Vec::new(),
-            env: Vec::new(),
-            clear_env: false,
-            cwd: None,
-            sandbox: None,
-            ipc_channel: None,
+            ..Self::default()
         }
     }
 
-    /// Append a command-line argument.
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
         self.args.push(arg.into());
         self
     }
 
-    /// Set an environment variable for the child process.
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env.push((key.into(), value.into()));
         self
     }
 
-    /// Clear inherited environment variables before applying [`Self::env`].
     pub fn clear_env(mut self, clear: bool) -> Self {
         self.clear_env = clear;
         self
     }
 
-    /// Attach a capability sandbox policy to enforce in the spawned child.
     pub fn with_sandbox(mut self, policy: SandboxPolicy) -> Self {
         self.sandbox = Some(policy);
         self
     }
 
-    /// Pass an IPC channel endpoint to the spawned child.
     pub fn with_ipc_channel(mut self, channel: ChannelId) -> Self {
         self.ipc_channel = Some(channel);
         self
@@ -164,36 +154,32 @@ impl SandboxPolicy {
 
     /// Check whether this policy authorizes `(kind, scope)` with explicit read vs mutating access.
     pub fn allows_access(&self, kind: CapabilityKind, scope: &str, mutating: bool) -> bool {
-        let normalized_req = if is_path_capability(kind) {
-            match normalize_path_scope(scope) {
-                Ok(p) => p,
-                Err(_) => return false,
-            }
+        let req = if is_path_capability(kind) {
+            let Ok(p) = normalize_path_scope(scope) else {
+                return false;
+            };
+            p
         } else {
             if scope.is_empty() || scope.as_bytes().contains(&0) {
                 return false;
             }
             scope.to_owned()
         };
-
         self.grants.iter().any(|g| {
             let kind_ok = g.kind == kind
                 || (kind == CapabilityKind::ReadPath && g.kind == CapabilityKind::WritePath);
-            if !kind_ok {
+            if !kind_ok || ((mutating || kind == CapabilityKind::WritePath) && g.read_only) {
                 return false;
             }
-            if (mutating || kind == CapabilityKind::WritePath) && g.read_only {
-                return false;
-            }
-            let normalized_grant = if is_path_capability(kind) {
-                match normalize_path_scope(&g.scope) {
-                    Ok(p) => p,
-                    Err(_) => return false,
-                }
+            let grant = if is_path_capability(kind) {
+                let Ok(p) = normalize_path_scope(&g.scope) else {
+                    return false;
+                };
+                p
             } else {
                 g.scope.clone()
             };
-            scope_matches(kind, &normalized_grant, &normalized_req)
+            scope_matches(kind, &grant, &req)
         })
     }
 
@@ -240,24 +226,10 @@ fn normalize_path_scope(raw: &str) -> Result<String> {
     if raw == "*" {
         return Ok(String::from("*"));
     }
-    if raw.is_empty() || !raw.starts_with('/') || raw.as_bytes().contains(&0) {
+    if !raw.starts_with('/') {
         return Err(Error::InvalidInput);
     }
-    let mut parts = Vec::new();
-    for seg in raw.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            return Err(Error::InvalidInput);
-        }
-        parts.push(seg);
-    }
-    if parts.is_empty() {
-        Ok(String::from("/"))
-    } else {
-        Ok(format!("/{}", parts.join("/")))
-    }
+    normalize_dir_path(raw)
 }
 
 fn scope_matches(kind: CapabilityKind, grant_scope: &str, requested: &str) -> bool {
@@ -323,6 +295,23 @@ pub struct IoEvent {
     pub readable: bool,
     pub writable: bool,
     pub hangup: bool,
+}
+
+impl IoEvent {
+    #[inline]
+    pub const fn new(token: IoToken, readable: bool, writable: bool, hangup: bool) -> Self {
+        Self {
+            token,
+            readable,
+            writable,
+            hangup,
+        }
+    }
+
+    #[inline]
+    pub const fn hangup(token: IoToken, readable: bool) -> Self {
+        Self::new(token, readable, false, true)
+    }
 }
 
 /// Identifier of one endpoint of an IPC channel pair.
@@ -394,6 +383,73 @@ pub enum PowerAction {
     Suspend,
     Reboot,
     PowerOff,
+}
+
+/// Filesystem mount flags for [`crate::Storage::mount`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MountFlags(u64);
+
+impl MountFlags {
+    pub const NONE: Self = Self(0);
+    pub const READ_ONLY: Self = Self(1);
+    pub const NO_SUID: Self = Self(2);
+    pub const NO_DEV: Self = Self(4);
+    pub const NO_EXEC: Self = Self(8);
+    pub const REMOUNT: Self = Self(32);
+    pub const BIND: Self = Self(4096);
+
+    const KNOWN_MASK: u64 = Self::READ_ONLY.0
+        | Self::NO_SUID.0
+        | Self::NO_DEV.0
+        | Self::NO_EXEC.0
+        | Self::REMOUNT.0
+        | Self::BIND.0;
+
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+    pub const fn from_bits_truncate(bits: u64) -> Self {
+        Self(bits & Self::KNOWN_MASK)
+    }
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl core::ops::BitOr for MountFlags {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl core::ops::BitOrAssign for MountFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl core::ops::BitAnd for MountFlags {
+    type Output = Self;
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+/// Active filesystem mount entry recorded by [`crate::Storage::mount`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MountEntry {
+    pub source: String,
+    pub target: String,
+    pub fstype: String,
+    pub flags: MountFlags,
+    pub data: String,
 }
 
 /// Network interface summary.
