@@ -101,6 +101,17 @@ def test_phase3_apps_audio_and_data_preservation(
                 if not pty_reply.startswith("PTY_OK ") or "Usage: kest" not in pty_reply:
                     raise AssertionError(f"PTY_EXEC /bin/kest help failed: {pty_reply!r}")
 
+                wl_reply = vm.send_and_expect(
+                    "WAYLAND_CLIENT_TEST /bin/kest-wl-client",
+                    lambda ln: ln.startswith("WAYLAND_CLIENT_OK") or ln.startswith("ERR "),
+                    timeout_s=8.0,
+                )
+                if not wl_reply.startswith("WAYLAND_CLIENT_OK "):
+                    raise AssertionError(f"WAYLAND_CLIENT_TEST failed: {wl_reply!r}")
+                wl_kv = tier2_phase2._parse_kv_fields(wl_reply)
+                if int(wl_kv.get("client_pixels", "0")) < 1000:
+                    raise AssertionError(f"Expected >= 1000 composited Wayland client pixels, got {wl_reply!r}")
+
                 tier2_phase2._poweroff_desktop_and_wait(vm, timeout_s=5.0)
                 prior_serials.append(vm.serial.transcript())
             vm = None
@@ -132,7 +143,7 @@ def test_phase3_apps_audio_and_data_preservation(
                 True,
                 round((time.perf_counter() - t0) * 1000.0, 2),
                 0.0,
-                f"real virtio-net DHCP (10.0.2.15/24) + real LinuxPty (/bin/kest) + 440Hz tone + /data ext4 reboot ({b1_ms:.0f}/{b2_ms:.0f}ms)",
+                f"real Wayland client ({wl_kv.get('client_pixels')} px) + virtio-net DHCP (10.0.2.15/24) + LinuxPty (/bin/kest) + 440Hz tone + /data ext4 ({b1_ms:.0f}/{b2_ms:.0f}ms)",
                 serial_text="\n---\n".join(prior_serials),
                 qemu_cmd=vm_cmd,
             )
