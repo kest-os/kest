@@ -26,7 +26,7 @@ pub const MAX_CHANNEL_QUEUE: usize = 64;
 const MAX_IPC_FRAME_LEN: usize = FRAME_HEADER_LEN + MAX_PAYLOAD_LEN;
 
 /// Deterministic 64-bit `SplitMix64` PRNG (zero external dependencies).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SimRng {
     state: u64,
 }
@@ -123,6 +123,7 @@ const F_CRASH: usize = 3;
 const F_IPC: usize = 4;
 
 /// Deterministic, fault-injecting in-process simulator implementing all 10 PAL traits.
+#[derive(Default)]
 pub struct SimPal {
     instance_id: u64,
     seed: u64,
@@ -165,33 +166,21 @@ impl SimPal {
             instance_id: NEXT_SIM_INSTANCE.fetch_add(1, Ordering::Relaxed),
             seed,
             rng: SimRng::new(seed),
-            fault_config: FaultConfig::default(),
-            sched: [0; 5],
-            fault_count: 0,
             boot_generation: 1,
             monotonic_ns: 1_000_000_000,
             wall_ns: 1_700_000_000_000_000_000,
-            sandbox: None,
             namespaces: INIT_NS,
-            durable_files: BTreeMap::new(),
             durable_dirs: BTreeSet::from([String::from("/")]),
-            dirty_files: BTreeMap::new(),
-            mounts: BTreeMap::new(),
             next_pid: 100,
-            processes: BTreeMap::new(),
-            io_registry: BTreeMap::new(),
             next_channel_id: 1,
-            channels: BTreeMap::new(),
             outputs: Self::default_outputs(),
-            input_queue: VecDeque::new(),
             battery: BatteryStatus {
                 percent: 85,
                 state: BatteryState::Discharging,
                 power_mw: 12_000,
             },
-            last_power_action: None,
             net_interfaces: Self::default_net_interfaces(),
-            trace: RefCell::new(Vec::new()),
+            ..Self::default()
         }
     }
 
@@ -201,14 +190,14 @@ impl SimPal {
             height: 1080,
             refresh_mhz: 60_000,
         };
-        let out = DisplayOutput {
+        let o = DisplayOutput {
             id: 1,
             name: String::from("eDP-1"),
             connected: true,
             current_mode: mode,
             scale_percent: 100,
         };
-        BTreeMap::from([(1, out)])
+        BTreeMap::from([(1, o)])
     }
 
     fn new_net_iface(name: &str, up: bool, link_detected: bool) -> NetInterface {
@@ -243,15 +232,17 @@ impl SimPal {
 
     pub fn set_fault_config(&mut self, c: FaultConfig) {
         self.fault_config = c;
-        let d = format!(
-            "power_cut={} io_err={} fsync_err={} proc_crash={} ipc_drop={}",
+        let (p, i, f, r, d) = (
             c.power_cut_before_sync_bps,
             c.io_error_on_write_bps,
             c.fsync_error_bps,
             c.process_crash_bps,
-            c.ipc_drop_bps
+            c.ipc_drop_bps,
         );
-        self.record("fault.config", d);
+        self.record(
+            "fault.config",
+            format!("power_cut={p} io_err={i} fsync_err={f} proc_crash={r} ipc_drop={d}"),
+        );
     }
 
     /// Create an IPC channel pair bound to a named logical endpoint for scoped capability checks.
@@ -384,21 +375,20 @@ impl SimPal {
         if !volatile.is_empty() {
             self.durable_files
                 .retain(|p, _| !volatile.iter().any(|t| path_under_prefix(p, t)));
+            self.durable_dirs.retain(|d| {
+                d == "/" || !volatile.iter().any(|t| d != t && path_under_prefix(d, t))
+            });
         }
-        self.monotonic_ns = 0;
+        (self.monotonic_ns, self.sandbox, self.namespaces) = (0, None, INIT_NS);
+        (self.next_channel_id, self.next_pid, self.sched) = (1, 100, [0; 5]);
         self.wall_ns = self.wall_ns.saturating_add(1_000_000);
-        self.sandbox = None;
-        self.namespaces = INIT_NS;
         self.mounts.clear();
         self.io_registry.clear();
         self.channels.clear();
-        self.next_channel_id = 1;
         self.processes.clear();
-        self.next_pid = 100;
         self.input_queue.clear();
         self.outputs = Self::default_outputs();
         self.net_interfaces = Self::default_net_interfaces();
-        self.sched = [0; 5];
         self.boot_generation += 1;
         let d = format!(
             "boot={} outcomes=[{}]",
@@ -506,10 +496,17 @@ impl SimPal {
     }
 
     fn rec_crc(&self, tag: &'static str, head: &str, data: &[u8]) {
-        self.record(
-            tag,
-            format!("{head} len={} crc={:08x}", data.len(), crc32(data)),
-        );
+        let d = format!("{head} len={} crc={:08x}", data.len(), crc32(data));
+        self.record(tag, d);
+    }
+
+    fn prep_write_file(&mut self, path: &str, err_tag: &'static str) -> Result<String> {
+        let norm = self.norm_path(path, false, err_tag)?;
+        self.check_writable(&norm, err_tag)?;
+        if let Err(e) = self.ensure_ancestors_dirs(&norm) {
+            return self.fail_code(err_tag, &norm, e);
+        }
+        Ok(norm)
     }
 
     fn prep_path(
@@ -627,11 +624,8 @@ impl SimPal {
             .max_by_key(|(t, _)| t.len())
             .is_some_and(|(_, e)| e.flags.contains(MountFlags::READ_ONLY));
         if ro {
-            return self.fail(
-                err_tag,
-                format!("{norm} err=ReadOnlyMount"),
-                Error::PermissionDenied,
-            );
+            let d = format!("{norm} err=ReadOnlyMount");
+            return self.fail(err_tag, d, Error::PermissionDenied);
         }
         if self.durable_dirs.contains(norm) {
             return self.fail_code(err_tag, norm, Error::InvalidInput);
@@ -750,23 +744,20 @@ impl Clock for SimPal {
 
 impl Process for SimPal {
     fn spawn(&mut self, spec: &ProcessSpec) -> Result<Pid> {
+        const T: &str = "proc.spawn.err";
         if spec.program.is_empty() {
-            return self.fail_code("proc.spawn.err", "", Error::InvalidInput);
+            return self.fail_code(T, "", Error::InvalidInput);
         }
         if spec.uid == Some(u32::MAX) || spec.gid == Some(u32::MAX) {
-            return self.fail_code("proc.spawn.err", "invalid_id", Error::InvalidInput);
+            return self.fail_code(T, "invalid_id", Error::InvalidInput);
         }
         self.enforce_sandbox(CapabilityKind::ProcessSpawn, &spec.program, true)?;
         if let Some(child_policy) = &spec.sandbox {
             if let Err(err) = child_policy.validate() {
-                return self.fail_code("proc.spawn.err", "sandbox_invalid", err);
+                return self.fail_code(T, "sandbox_invalid", err);
             }
             if spec.uid == Some(0) || spec.gid == Some(0) {
-                return self.fail_code(
-                    "proc.spawn.err",
-                    "sandbox_root_id",
-                    Error::PermissionDenied,
-                );
+                return self.fail_code(T, "sandbox_root_id", Error::PermissionDenied);
             }
             if self
                 .sandbox
@@ -774,14 +765,17 @@ impl Process for SimPal {
                 .is_some_and(|a| !child_policy.is_subset_of(a))
             {
                 let d = format!("prog={} err=SandboxWidenDenied", spec.program);
-                return self.fail("proc.spawn.err", d, Error::PermissionDenied);
+                return self.fail(T, d, Error::PermissionDenied);
             }
         }
         if let Some(ch) = spec.ipc_channel
             && self.active_channel(ch).is_none()
         {
-            let subj = format!("prog={} ch={}", spec.program, ch.0);
-            return self.fail_code("proc.spawn.err", &subj, Error::NotFound);
+            return self.fail_code(
+                T,
+                &format!("prog={} ch={}", spec.program, ch.0),
+                Error::NotFound,
+            );
         }
         let pid = Pid(self.next_pid);
         self.next_pid += 1;
@@ -793,21 +787,18 @@ impl Process for SimPal {
                 ep.handed_to_child = true;
             }
         }
-        self.processes.insert(
-            pid,
-            SimProcess {
-                program: spec.program.clone(),
-                exit_status: crashed.then_some(ExitStatus::Signaled(11)),
-                ipc_channel: (!crashed).then_some(spec.ipc_channel).flatten(),
-            },
-        );
-        let d = format!("pid={} spec={spec:?}", pid.0);
+        let proc = SimProcess {
+            program: spec.program.clone(),
+            exit_status: crashed.then_some(ExitStatus::Signaled(11)),
+            ipc_channel: (!crashed).then_some(spec.ipc_channel).flatten(),
+        };
+        self.processes.insert(pid, proc);
         let tag = if crashed {
             "fault.proc_crash"
         } else {
             "proc.spawn"
         };
-        self.record(tag, d);
+        self.record(tag, format!("pid={} spec={spec:?}", pid.0));
         Ok(pid)
     }
 
@@ -858,23 +849,20 @@ impl Sandbox for SimPal {
         if let Err(err) = policy.validate() {
             return self.fail_code("sandbox.apply.err", "", err);
         }
-        if let Some(current) = &self.sandbox
-            && !policy.is_subset_of(current)
+        if self
+            .sandbox
+            .as_ref()
+            .is_some_and(|cur| !policy.is_subset_of(cur))
         {
-            return self.fail(
-                "sandbox.widen_denied",
-                format!("policy={policy:?}"),
-                Error::PermissionDenied,
-            );
+            let d = format!("policy={policy:?}");
+            return self.fail("sandbox.widen_denied", d, Error::PermissionDenied);
         }
         if self.sandbox.is_none() {
             let allow_net = policy.has_any_grant(CapabilityKind::NetClient)
                 || policy.has_any_grant(CapabilityKind::NetBind);
             self.namespaces.uts += 1;
             self.namespaces.ipc += 1;
-            if !allow_net {
-                self.namespaces.net += 1;
-            }
+            self.namespaces.net += u64::from(!allow_net);
         }
         self.sandbox = Some(policy.clone());
         self.record("sandbox.apply", format!("policy={policy:?}"));
@@ -909,17 +897,14 @@ impl AsyncIO for SimPal {
         interest: IoInterest,
     ) -> Result<()> {
         let tok = format!("token={}", token.0);
-        if self.io_registry.contains_key(&token)
-            || (matches!(source, IoSource::Ipc(_))
-                && self.io_registry.values().any(|&(s, _)| s == source))
-        {
+        let dup_ipc = matches!(source, IoSource::Ipc(_))
+            && self.io_registry.values().any(|&(s, _)| s == source);
+        if self.io_registry.contains_key(&token) || dup_ipc {
             return self.fail_code("io.register.err", &tok, Error::AlreadyExists);
         }
         self.io_registry.insert(token, (source, interest));
-        self.record(
-            "io.register",
-            format!("{tok} src={source:?} int={interest:?}"),
-        );
+        let d = format!("{tok} src={source:?} int={interest:?}");
+        self.record("io.register", d);
         Ok(())
     }
 
@@ -1026,31 +1011,24 @@ impl Ipc for SimPal {
 
 impl Display for SimPal {
     fn list_outputs(&self) -> Result<Vec<DisplayOutput>> {
-        let out = self.filter_sandbox_list(
-            CapabilityKind::Display,
-            "Display list_outputs",
-            self.outputs.values().map(|o| (o.name.clone(), o.clone())),
-        )?;
+        let it = self.outputs.values().map(|o| (o.name.clone(), o.clone()));
+        let out = self.filter_sandbox_list(CapabilityKind::Display, "Display list_outputs", it)?;
         self.record("display.list", format!("count={}", out.len()));
         Ok(out)
     }
 
-    fn set_mode(&mut self, output_id: u32, mode: DisplayMode) -> Result<()> {
-        let Some(o) = self.outputs.get_mut(&output_id) else {
-            return self.fail_code(
-                "display.mode.err",
-                &format!("id={output_id}"),
-                Error::NotFound,
-            );
+    fn set_mode(&mut self, id: u32, mode: DisplayMode) -> Result<()> {
+        let Some(o) = self.outputs.get(&id) else {
+            return self.fail_code("display.mode.err", &format!("id={id}"), Error::NotFound);
         };
         let name = o.name.clone();
         self.enforce_sandbox(CapabilityKind::Display, &name, true)?;
         self.outputs
-            .get_mut(&output_id)
+            .get_mut(&id)
             .ok_or(Error::NotFound)?
             .current_mode = mode;
         let d = format!(
-            "id={output_id} name={name} {}x{}@{}",
+            "id={id} name={name} {}x{}@{}",
             mode.width, mode.height, mode.refresh_mhz
         );
         self.record("display.mode", d);
@@ -1086,11 +1064,7 @@ impl Storage for SimPal {
     }
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        let norm = self.norm_path(path, false, "fs.write.err")?;
-        self.check_writable(&norm, "fs.write.err")?;
-        if let Err(e) = self.ensure_ancestors_dirs(&norm) {
-            return self.fail_code("fs.write.err", &norm, e);
-        }
+        let norm = self.prep_write_file(path, "fs.write.err")?;
         let in_place = self.durable_files.contains_key(&norm);
         if self.hit(F_IO) {
             let (outcome, partial) = match self.rng.range_u64(3) {
@@ -1101,11 +1075,8 @@ impl Storage for SimPal {
             if let Some(bytes) = partial {
                 self.dirty_files.insert(norm.clone(), (bytes, in_place));
             }
-            return self.fail(
-                "fault.io_write",
-                format!("{norm} outcome={outcome}"),
-                Error::Io,
-            );
+            let d = format!("{norm} outcome={outcome}");
+            return self.fail("fault.io_write", d, Error::Io);
         }
         self.dirty_files
             .insert(norm.clone(), (data.to_vec(), in_place));
@@ -1127,11 +1098,8 @@ impl Storage for SimPal {
                 Some((d, false)) => self.apply_partial_disk_outcome(&norm, d, "lost"),
                 None => "clean",
             };
-            return self.fail(
-                "fault.fsync_err",
-                format!("{norm} outcome={outcome}"),
-                Error::Io,
-            );
+            let d = format!("{norm} outcome={outcome}");
+            return self.fail("fault.fsync_err", d, Error::Io);
         }
         self.maybe_power_cut("fault.power_cut_before_sync", &norm)?;
         if let Some((d, _)) = self.dirty_files.remove(&norm) {
@@ -1178,11 +1146,7 @@ impl Storage for SimPal {
     }
 
     fn write_atomic(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        let norm = self.norm_path(path, false, "fs.write_atomic.err")?;
-        self.check_writable(&norm, "fs.write_atomic.err")?;
-        if let Err(e) = self.ensure_ancestors_dirs(&norm) {
-            return self.fail_code("fs.write_atomic.err", &norm, e);
-        }
+        let norm = self.prep_write_file(path, "fs.write_atomic.err")?;
         if self.hit(F_IO) {
             return self.fail("fault.io_write_atomic", norm, Error::Io);
         }
@@ -1254,47 +1218,55 @@ impl Storage for SimPal {
         Ok(out)
     }
 
+    fn create_dir(&mut self, path: &str) -> Result<()> {
+        let norm = self.prep_path(path, true, CapabilityKind::WritePath, true, "fs.mkdir.err")?;
+        if !self.durable_dirs.contains(&norm) {
+            self.check_writable(&norm, "fs.mkdir.err")?;
+            if self.file_exists_now(&norm) {
+                return self.fail_code("fs.mkdir.err", &norm, Error::InvalidInput);
+            }
+            self.ensure_ancestors_dirs(&norm)
+                .inspect_err(|&e| self.record("fs.mkdir.err", format!("{norm} err={e:?}")))?;
+            self.durable_dirs.insert(norm.clone());
+        }
+        self.record("fs.mkdir", norm);
+        Ok(())
+    }
+
+    fn set_owner(&mut self, path: &str, uid: u32, gid: u32) -> Result<()> {
+        let norm = self.prep_path(path, false, CapabilityKind::WritePath, true, "fs.chown.err")?;
+        if !self.file_exists_now(&norm) {
+            return self.fail_code("fs.chown.err", &norm, Error::NotFound);
+        }
+        self.record("fs.chown", format!("{norm} {uid}:{gid}"));
+        Ok(())
+    }
+
     fn canonical_location(&self, path: &str) -> Result<String> {
         let norm = normalize_storage_path(path)?;
         Ok(format!("sim:{}{norm}", self.instance_id))
     }
 
-    fn mount(
-        &mut self,
-        source: &str,
-        target: &str,
-        fstype: &str,
-        flags: MountFlags,
-        data: &str,
-    ) -> Result<()> {
-        let is_remount = flags.contains(MountFlags::REMOUNT);
-        if [source, fstype, data]
-            .iter()
-            .any(|s| s.as_bytes().contains(&0))
-            || (fstype.is_empty() && !is_remount && !flags.contains(MountFlags::BIND))
-        {
-            return self.fail_code("fs.mount.err", target, Error::InvalidInput);
+    fn mount(&mut self, src: &str, tgt: &str, fs: &str, fl: MountFlags, data: &str) -> Result<()> {
+        let remount = fl.contains(MountFlags::REMOUNT);
+        let bad_nul = [src, fs, data].iter().any(|s| s.as_bytes().contains(&0));
+        if bad_nul || (fs.is_empty() && !remount && !fl.contains(MountFlags::BIND)) {
+            return self.fail_code("fs.mount.err", tgt, Error::InvalidInput);
         }
-        let norm = self.prep_path(
-            target,
-            true,
-            CapabilityKind::WritePath,
-            true,
-            "fs.mount.err",
-        )?;
+        let norm = self.prep_path(tgt, true, CapabilityKind::WritePath, true, "fs.mount.err")?;
         if self.file_exists_now(&norm) {
             return self.fail_code("fs.mount.err", &norm, Error::InvalidInput);
         }
-        if is_remount {
+        if remount {
             let Some(m) = self.mounts.get_mut(&norm) else {
                 return self.fail_code("fs.mount.err", &norm, Error::NotFound);
             };
-            (m.flags, m.data) = (flags, data.to_owned());
-            if !source.is_empty() {
-                m.source = source.to_owned();
+            (m.flags, m.data) = (fl, data.to_owned());
+            if !src.is_empty() {
+                m.source = src.to_owned();
             }
-            if !fstype.is_empty() {
-                m.fstype = fstype.to_owned();
+            if !fs.is_empty() {
+                m.fstype = fs.to_owned();
             }
         } else {
             if self.mounts.contains_key(&norm) {
@@ -1302,22 +1274,37 @@ impl Storage for SimPal {
             }
             let _ = self.ensure_ancestors_dirs(&norm);
             self.durable_dirs.insert(norm.clone());
-            self.mounts.insert(
-                norm.clone(),
-                MountEntry {
-                    source: source.to_owned(),
-                    target: norm.clone(),
-                    fstype: fstype.to_owned(),
-                    flags,
-                    data: data.to_owned(),
-                },
-            );
+            let ent = MountEntry {
+                source: src.to_owned(),
+                target: norm.clone(),
+                fstype: fs.to_owned(),
+                flags: fl,
+                data: data.to_owned(),
+            };
+            self.mounts.insert(norm.clone(), ent);
         }
         let d = format!(
-            "src={source} tgt={norm} fs={fstype} flags={:#x} data={data}",
-            flags.bits()
+            "src={src} tgt={norm} fs={fs} flags={:#x} data={data}",
+            fl.bits()
         );
         self.record("fs.mount", d);
+        Ok(())
+    }
+
+    fn mount_kernel_fs(&mut self) -> Result<()> {
+        let nx = MountFlags::NO_SUID | MountFlags::NO_DEV | MountFlags::NO_EXEC;
+        for (src, tgt, fs, fl) in [
+            ("proc", "/proc", "proc", nx),
+            ("sysfs", "/sys", "sysfs", nx),
+            ("devtmpfs", "/dev", "devtmpfs", MountFlags::NO_SUID),
+        ] {
+            match self.mount(src, tgt, fs, fl, "") {
+                Ok(()) => {}
+                Err(Error::AlreadyExists)
+                    if self.mounts.get(tgt).is_some_and(|m| m.fstype == fs) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(())
     }
 
@@ -1360,13 +1347,12 @@ impl Power for SimPal {
 
 impl Net for SimPal {
     fn list_interfaces(&self) -> Result<Vec<NetInterface>> {
-        let out = self.filter_sandbox_list(
-            CapabilityKind::NetClient,
-            "NetClient list_interfaces",
-            self.net_interfaces
-                .values()
-                .map(|i| (i.name.clone(), i.clone())),
-        )?;
+        let it = self
+            .net_interfaces
+            .values()
+            .map(|i| (i.name.clone(), i.clone()));
+        let out =
+            self.filter_sandbox_list(CapabilityKind::NetClient, "NetClient list_interfaces", it)?;
         self.record("net.list", format!("count={}", out.len()));
         Ok(out)
     }

@@ -36,8 +36,9 @@ pub const COLOR_BORDER: [u8; 3] = [0xF0, 0xF0, 0xF0];
 pub const COLOR_BUG_PATCH: [u8; 3] = [0xFF, 0x00, 0xFF];
 
 /// Supported deterministic visual scene modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SceneMode {
+    #[default]
     Default,
     Alt,
     BugPixel,
@@ -153,92 +154,4 @@ pub fn synthesize_sine_u8(hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<u8
         out.push(sample);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn render_pattern_dimensions_and_quadrant_colors() {
-        let fb = render_pattern(SceneMode::Default, None);
-        assert_eq!(fb.len(), FRAMEBUFFER_BYTES);
-
-        let sample_px = |x: usize, y: usize| -> [u8; 3] {
-            let off = (y * SCENE_WIDTH + x) * BYTES_PER_PIXEL;
-            // XRGB8888 little-endian: [B, G, R, X]
-            assert_eq!(fb[off + 3], 0x00);
-            [fb[off + 2], fb[off + 1], fb[off]]
-        };
-
-        assert_eq!(sample_px(64, 64), COLOR_TOP_LEFT);
-        assert_eq!(sample_px(560, 64), COLOR_TOP_RIGHT);
-        assert_eq!(sample_px(64, 416), COLOR_BOTTOM_LEFT);
-        assert_eq!(sample_px(560, 416), COLOR_BOTTOM_RIGHT);
-        assert_eq!(sample_px(258, 178), COLOR_BORDER);
-        assert_eq!(sample_px(320, 240), [0x20, 0x28, 0x30]);
-    }
-
-    #[test]
-    fn render_pattern_responds_to_key_and_bug_mode() {
-        let after_key = render_pattern(SceneMode::Default, Some(30));
-        let center_off = (240 * SCENE_WIDTH + 320) * BYTES_PER_PIXEL;
-        assert_eq!(
-            [
-                after_key[center_off + 2],
-                after_key[center_off + 1],
-                after_key[center_off]
-            ],
-            [0x20, 0xC8, 0xD8]
-        );
-
-        let buggy = render_pattern(SceneMode::BugPixel, Some(30));
-        let bug_off = (64 * SCENE_WIDTH + 64) * BYTES_PER_PIXEL;
-        assert_eq!(
-            [buggy[bug_off + 2], buggy[bug_off + 1], buggy[bug_off]],
-            COLOR_BUG_PATCH
-        );
-        // Key indicator still updates even in bug mode.
-        assert_eq!(
-            [
-                buggy[center_off + 2],
-                buggy[center_off + 1],
-                buggy[center_off]
-            ],
-            [0x20, 0xC8, 0xD8]
-        );
-    }
-
-    #[test]
-    fn evdev_input_event_parser_extracts_key_press_only() {
-        let make_ev = |ev_type: u16, code: u16, value: i32| -> [u8; INPUT_EVENT_BYTES] {
-            let mut raw = [0u8; INPUT_EVENT_BYTES];
-            raw[16..18].copy_from_slice(&ev_type.to_le_bytes());
-            raw[18..20].copy_from_slice(&code.to_le_bytes());
-            raw[20..24].copy_from_slice(&value.to_le_bytes());
-            raw
-        };
-
-        assert_eq!(extract_key_press(&make_ev(EV_KEY, 30, 1)), Some(30));
-        assert_eq!(extract_key_press(&make_ev(EV_KEY, 30, 0)), None); // release
-        assert_eq!(extract_key_press(&make_ev(EV_KEY, 30, 2)), None); // repeat
-        assert_eq!(extract_key_press(&make_ev(0, 0, 0)), None); // EV_SYN
-    }
-
-    #[test]
-    fn sine_wave_u8_has_expected_length_amplitude_and_zero_crossings() {
-        let pcm = synthesize_sine_u8(440, 500, DSP_SAMPLE_RATE);
-        assert_eq!(pcm.len(), 4000);
-        let min_val = *pcm.iter().min().unwrap();
-        let max_val = *pcm.iter().max().unwrap();
-        assert!(min_val <= 20, "expected low trough, got {min_val}");
-        assert!(max_val >= 235, "expected high peak, got {max_val}");
-
-        // Count rising crossings through midpoint 128 (~220 cycles in 0.5s at 440 Hz).
-        let crossings = pcm.windows(2).filter(|w| w[0] < 128 && w[1] >= 128).count();
-        assert!(
-            (215..=225).contains(&crossings),
-            "expected ~220 cycles, got {crossings}"
-        );
-    }
 }

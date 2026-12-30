@@ -23,6 +23,7 @@ pub(crate) const ENOENT: i32 = 2;
 pub(crate) const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
 pub(crate) const ECHILD: i32 = 10;
+pub(crate) const EBUSY: i32 = 16;
 const ENOSYS: i32 = 38;
 const EOPNOTSUPP: i32 = 95;
 
@@ -339,14 +340,20 @@ fn openat2_raw(dirfd: i32, path: &CString, flags: u64, mode: u64, resolve: u64) 
     retry_eintr(|| unsafe { raw_sys(437, d, p, hp, size_of::<OpenHow>(), 0) }).map(|fd| fd as i32)
 }
 
-pub(crate) fn open_dir_abs(path: &str) -> Result<OwnedFd> {
+pub(crate) fn open_abs(path: &str, flags: u64) -> Result<OwnedFd> {
     let c = cstr(path)?;
     map_fd(openat_cptr_raw(
         AT_FDCWD,
         c.as_ptr().cast(),
-        O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+        flags | O_CLOEXEC,
         0,
     ))
+}
+
+pub(crate) fn read_nonblock_raw(fd: i32, buf: &mut [u8]) -> RawRes<usize> {
+    let (bp, bl) = (buf.as_mut_ptr() as usize, buf.len());
+    // SAFETY: `buf` is valid writable storage of `bl` bytes for `read(2)` (0).
+    retry_eintr(|| unsafe { raw_sys(0, fd as usize, bp, bl, 0, 0) })
 }
 
 pub(crate) fn openat_nofollow(dirfd: i32, name: &str, flags: u64, mode: u64) -> Result<OwnedFd> {
@@ -481,6 +488,35 @@ pub(crate) fn unlinkat(dirfd: i32, name: &str, flags: i32) -> Result<()> {
     dir_path_sys(263, dirfd, name, flags as usize)
 }
 
+pub(crate) fn fchownat_nofollow(dirfd: i32, name: &str, uid: u32, gid: u32) -> Result<()> {
+    let c = cstr(name)?;
+    let (d, p, u, g) = (
+        dirfd as usize,
+        c.as_ptr() as usize,
+        uid as usize,
+        gid as usize,
+    );
+    // SAFETY: `c` is NUL-terminated for `fchownat(2)` (260, AT_SYMLINK_NOFOLLOW=0x100).
+    raw_unit(unsafe { raw_sys(260, d, p, u, g, 0x100) })
+}
+
+pub(crate) fn set_interface_up(name: &str, up: bool) -> Result<()> {
+    if name.is_empty() || name.len() >= 16 || name.as_bytes().contains(&0) {
+        return Err(Error::InvalidInput);
+    }
+    // SAFETY: `socket(AF_INET=2, SOCK_DGRAM|SOCK_CLOEXEC, 0)` (41) takes scalar args.
+    let sock = raw_fd(unsafe { raw_sys(41, 2, 2 | 0o2000000, 0, 0, 0) })?;
+    let mut ifr = [0u8; 40];
+    ifr[..name.len()].copy_from_slice(name.as_bytes());
+    let (fd, ptr) = (sock.as_raw_fd() as usize, ifr.as_mut_ptr() as usize);
+    // SAFETY: `ifr` is a valid 40-byte `struct ifreq` for `SIOCGIFFLAGS`(0x8913).
+    raw_unit(unsafe { raw_sys(16, fd, 0x8913, ptr, 0, 0) })?;
+    let cur = i16::from_ne_bytes([ifr[16], ifr[17]]);
+    ifr[16..18].copy_from_slice(&(if up { cur | 1 } else { cur & !1 }).to_ne_bytes());
+    // SAFETY: `ifr` holds updated flags for `ioctl(SIOCSIFFLAGS=0x8914)` (16).
+    raw_unit(unsafe { raw_sys(16, fd, 0x8914, ptr, 0, 0) })
+}
+
 pub(crate) fn renameat(olddirfd: i32, old: &str, newdirfd: i32, new: &str) -> Result<()> {
     let (co, cn) = (cstr(old)?, cstr(new)?);
     let (od, nd) = (olddirfd as usize, newdirfd as usize);
@@ -542,21 +578,20 @@ pub(crate) fn sync_all_fs() {
     let _ = unsafe { raw_sys(162, 0, 0, 0, 0, 0) };
 }
 
-pub(crate) fn mount(
-    source: &str,
-    target: &str,
-    fstype: &str,
-    flags: u64,
-    data: &str,
-) -> Result<()> {
-    let (c_src, c_tgt) = (cstr(source)?, cstr(target)?);
-    let c_fs = (!fstype.is_empty()).then(|| cstr(fstype)).transpose()?;
-    let c_data = (!data.is_empty()).then(|| cstr(data)).transpose()?;
+pub(crate) fn mount_raw(src: &str, tgt: &str, fs: &str, fl: u64, data: &str) -> RawRes<()> {
+    let cs = |s: &str| CString::new(s).map_err(|_| 22);
+    let (c_src, c_tgt) = (cs(src)?, cs(tgt)?);
+    let c_fs = (!fs.is_empty()).then(|| cs(fs)).transpose()?;
+    let c_dt = (!data.is_empty()).then(|| cs(data)).transpose()?;
     let (sp, tp) = (c_src.as_ptr() as usize, c_tgt.as_ptr() as usize);
     let fp = c_fs.as_ref().map_or(0, |s| s.as_ptr() as usize);
-    let dp = c_data.as_ref().map_or(0, |s| s.as_ptr() as usize);
+    let dp = c_dt.as_ref().map_or(0, |s| s.as_ptr() as usize);
     // SAFETY: All non-null pointers refer to NUL-terminated `CString`s alive across `mount(2)` (165).
-    raw_unit(unsafe { raw_sys(165, sp, tp, fp, flags as usize, dp) })
+    decode_raw(unsafe { raw_sys(165, sp, tp, fp, fl as usize, dp) }).map(|_| ())
+}
+
+pub(crate) fn mount(src: &str, tgt: &str, fs: &str, fl: u64, data: &str) -> Result<()> {
+    mount_raw(src, tgt, fs, fl, data).map_err(map_errno)
 }
 
 pub(crate) fn umount_nofollow(target: &str) -> Result<()> {
@@ -914,23 +949,21 @@ mod tests {
         for n in [false, true] {
             assert!(build_seccomp_program(n, false).1 > build_seccomp_program(n, true).1);
         }
-        let (v, d, inv) = (
-            validate_spawn_ids,
-            Err(Error::PermissionDenied),
-            Err(Error::InvalidInput),
-        );
-        assert_eq!(v(0, 0, true, None, None), d);
-        assert_eq!(v(0, 0, true, Some(0), Some(65534)), d);
-        assert_eq!(v(0, 0, true, Some(65534), Some(0)), d);
-        assert_eq!(v(0, 0, true, Some(u32::MAX), Some(65534)), inv);
-        assert_eq!(v(0, 0, true, Some(65534), Some(u32::MAX)), inv);
-        assert_eq!(v(0, 0, false, Some(u32::MAX), None), inv);
-        assert_eq!(v(0, 0, false, None, Some(u32::MAX)), inv);
-        assert_eq!(v(0, 0, true, Some(9), Some(9)), Ok(Some((9, 9))));
-        assert_eq!(v(0, 0, false, None, None), Ok(None));
-        assert_eq!(v(9, 9, true, None, None), Ok(None));
-        assert_eq!(v(9, 9, true, Some(9), Some(9)), Ok(None));
-        assert_eq!(v(9, 9, true, Some(8), Some(9)), d);
-        assert_eq!(v(9, 9, false, Some(0), Some(0)), d);
+        let (d, inv, n) = (Err(Error::PermissionDenied), Err(Error::InvalidInput), None);
+        let (s0, s8, s9, sn, sm) = (Some(0), Some(8), Some(9), Some(65534), Some(u32::MAX));
+        let chk = |e, g, s, u, gi, r| assert_eq!(validate_spawn_ids(e, g, s, u, gi), r);
+        chk(0, 0, true, n, n, d);
+        chk(0, 0, true, s0, sn, d);
+        chk(0, 0, true, sn, s0, d);
+        chk(9, 9, true, s8, s9, d);
+        chk(9, 9, false, s0, s0, d);
+        chk(0, 0, true, sm, sn, inv);
+        chk(0, 0, true, sn, sm, inv);
+        chk(0, 0, false, sm, n, inv);
+        chk(0, 0, false, n, sm, inv);
+        chk(0, 0, true, s9, s9, Ok(Some((9, 9))));
+        chk(0, 0, false, n, n, Ok(None));
+        chk(9, 9, true, n, n, Ok(None));
+        chk(9, 9, true, s9, s9, Ok(None));
     }
 }

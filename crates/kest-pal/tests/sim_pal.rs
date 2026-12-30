@@ -1256,3 +1256,23 @@ fn linux_pal_concurrent_write_atomic_long_names_permissions_symlinks_and_try_exi
     let _ = fs::remove_dir_all(&tmp);
     let _ = fs::remove_dir_all(&outside);
 }
+
+#[test]
+fn sim_mount_kernel_fs_rejects_wrong_fstype_and_wipes_tmpfs_dirs_on_power_cut() {
+    use kest_pal::MountFlags;
+    let mut pal = SimPal::new(88);
+    pal.mount("tmpfs", "/proc", "tmpfs", MountFlags::NONE, "")
+        .unwrap();
+    assert_eq!(pal.mount_kernel_fs(), Err(Error::AlreadyExists));
+
+    let mut pal2 = SimPal::new(89);
+    pal2.mount_kernel_fs().unwrap();
+    pal2.mount_kernel_fs().unwrap();
+    pal2.mount("tmpfs", "/tmp", "tmpfs", MountFlags::NO_SUID, "")
+        .unwrap();
+    pal2.create_dir("/tmp/sub/nested").unwrap();
+    assert!(pal2.exists("/tmp/sub/nested").unwrap());
+    pal2.power_cut();
+    assert!(!pal2.exists("/tmp/sub/nested").unwrap());
+    assert!(!pal2.exists("/tmp/sub").unwrap());
+}

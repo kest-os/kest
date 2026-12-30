@@ -74,6 +74,12 @@ pub trait Storage {
     fn remove_file(&mut self, path: &str) -> Result<()>;
     fn exists(&self, path: &str) -> Result<bool>;
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>>;
+    fn create_dir(&mut self, _path: &str) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    fn set_owner(&mut self, _path: &str, _uid: u32, _gid: u32) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
     fn canonical_location(&self, path: &str) -> Result<String> {
         crate::types::normalize_storage_path(path)
     }
@@ -85,6 +91,9 @@ pub trait Storage {
         flags: MountFlags,
         data: &str,
     ) -> Result<()>;
+    fn mount_kernel_fs(&mut self) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
     fn umount(&mut self, target: &str) -> Result<()>;
 }
 

@@ -147,6 +147,9 @@ pub struct LinuxPal {
     sandbox_poisoned: bool,
     pre_userns_ids: Option<(u32, u32)>,
     proc_task_fd: Option<OwnedFd>,
+    input_fds: BTreeMap<String, OwnedFd>,
+    input_scan_tick: u8,
+    pending_input_err: Option<Error>,
 }
 
 impl LinuxPal {
@@ -165,6 +168,9 @@ impl LinuxPal {
             sandbox_poisoned: false,
             pre_userns_ids: None,
             proc_task_fd: None,
+            input_fds: BTreeMap::new(),
+            input_scan_tick: 0,
+            pending_input_err: None,
         }
     }
 
@@ -263,7 +269,8 @@ impl LinuxPal {
     }
 
     fn open_storage_root_fd(&self) -> Result<OwnedFd> {
-        sys::open_dir_abs(self.storage_root.to_str().ok_or(Error::InvalidInput)?)
+        let s = self.storage_root.to_str().ok_or(Error::InvalidInput)?;
+        sys::open_abs(s, sys::O_RDONLY | sys::O_DIRECTORY)
     }
 
     fn open_file_beneath(&self, path: &str, flags: u64) -> Result<(PathBuf, OwnedFd)> {
@@ -275,12 +282,16 @@ impl LinuxPal {
         Ok((rel, fd))
     }
 
+    fn open_dir_beneath(&self, rel: &Path) -> Result<OwnedFd> {
+        self.open_beneath(rel, sys::O_RDONLY | sys::O_DIRECTORY, 0)
+    }
+
     fn umount_pinned(&self, rel: &Path) -> Result<()> {
         if rel.as_os_str().is_empty() {
             return sys::umount_nofollow(self.storage_root.to_str().ok_or(Error::InvalidInput)?);
         }
         let (rel_parent, name) = split_rel_parent(rel)?;
-        let pfd = self.open_beneath(rel_parent, sys::O_RDONLY | sys::O_DIRECTORY, 0)?;
+        let pfd = self.open_dir_beneath(rel_parent)?;
         // Verify target beneath pinned parent is not a symlink, then drop target fd to avoid EBUSY.
         drop(sys::openat_nofollow(pfd.as_raw_fd(), name, sys::O_PATH, 0)?);
         sys::umount_nofollow(&format!("{}/{name}", proc_fd(pfd.as_raw_fd())))
@@ -408,22 +419,6 @@ fn probe_target_mode(pfd: i32, name: &str) -> Result<Option<u32>> {
         Ok(tfd) => Ok(Some(sys::fstat_mode(tfd.as_raw_fd())?)),
         Err(Error::NotFound) => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-fn read_ns_inode(kind: &str) -> Result<u64> {
-    let target = fs::read_link(format!("/proc/self/ns/{kind}")).map_err(LinuxPal::map_io_err)?;
-    let num = target
-        .to_str()
-        .and_then(|s| s.strip_prefix(kind))
-        .and_then(|s| s.strip_prefix(":["))
-        .and_then(|s| s.strip_suffix(']'))
-        .ok_or(Error::Io)?;
-    let inode = num.parse::<u64>().map_err(|_| Error::Io)?;
-    if inode == 0 {
-        Err(Error::Io)
-    } else {
-        Ok(inode)
     }
 }
 
@@ -575,8 +570,9 @@ impl Sandbox for LinuxPal {
         self.check_child_policy(policy)?;
         // Hold `/proc/self/task` fd across Landlock layers so multi-thread checks never fail open.
         if self.proc_task_fd.is_none() {
+            let fl = sys::O_RDONLY | sys::O_DIRECTORY;
             self.proc_task_fd =
-                Some(sys::open_dir_abs("/proc/self/task").map_err(|_| Error::PermissionDenied)?);
+                Some(sys::open_abs("/proc/self/task", fl).map_err(|_| Error::PermissionDenied)?);
         }
         let task_fd = self.proc_task_fd.as_ref().ok_or(Error::PermissionDenied)?;
         if sys::count_dir_entries(task_fd.as_raw_fd()).map_err(|_| Error::PermissionDenied)? != 1 {
@@ -611,6 +607,15 @@ impl Sandbox for LinuxPal {
             ipc: read_ns_inode("ipc")?,
         })
     }
+}
+
+fn read_ns_inode(kind: &str) -> Result<u64> {
+    let target = fs::read_link(format!("/proc/self/ns/{kind}")).map_err(LinuxPal::map_io_err)?;
+    let num = target
+        .to_str()
+        .and_then(|s| s.strip_prefix(kind)?.strip_prefix(":[")?.strip_suffix(']'))
+        .ok_or(Error::Io)?;
+    num.parse::<u64>().ok().filter(|&n| n != 0).ok_or(Error::Io)
 }
 
 fn map_epoll_event(
@@ -657,8 +662,11 @@ impl AsyncIO for LinuxPal {
             },
             IoSource::Timer(dl) => {
                 let tfd = sys::create_timerfd_ns(dl.saturating_sub(self.now_monotonic_ns()))?;
-                let mask = if interest.readable { sys::EPOLLIN } else { 0 };
-                (tfd.as_raw_fd(), Some(tfd), mask)
+                (
+                    tfd.as_raw_fd(),
+                    Some(tfd),
+                    if interest.readable { sys::EPOLLIN } else { 0 },
+                )
             }
             IoSource::Process(pid) => {
                 if !self.children.contains_key(&pid) {
@@ -912,8 +920,77 @@ impl Display for LinuxPal {
 }
 
 impl Input for LinuxPal {
-    fn poll_input(&mut self, _out: &mut Vec<InputEvent>) -> Result<usize> {
-        Err(Error::Unavailable)
+    fn poll_input(&mut self, out: &mut Vec<InputEvent>) -> Result<usize> {
+        self.check_sandbox_access(CapabilityKind::Input, "*", false)?;
+        if let Some(err) = self.pending_input_err.take() {
+            return Err(err);
+        }
+        let rescan = self.input_fds.is_empty() || (self.input_scan_tick & 15) == 0;
+        self.input_scan_tick = self.input_scan_tick.wrapping_add(1);
+        if rescan {
+            match fs::read_dir("/dev/input") {
+                Ok(rd) => {
+                    let fl = sys::O_RDONLY | sys::O_NONBLOCK;
+                    for ent in rd {
+                        let name = ent.map_err(Self::map_io_err)?.file_name();
+                        let Some(s) = name.to_str() else { continue };
+                        let Some(r) = s.strip_prefix("event") else {
+                            continue;
+                        };
+                        if r.is_empty() || !r.bytes().all(|c| c.is_ascii_digit()) {
+                            continue;
+                        }
+                        let p = format!("/dev/input/{s}");
+                        if let std::collections::btree_map::Entry::Vacant(ent) =
+                            self.input_fds.entry(p)
+                        {
+                            match sys::open_abs(ent.key(), fl) {
+                                Ok(fd) => {
+                                    ent.insert(fd);
+                                }
+                                Err(Error::NotFound | Error::PermissionDenied) => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(Self::map_io_err(e)),
+            }
+        }
+        let (mut count, mut b, mut dead, mut first_err) = (0, [0u8; 24], Vec::new(), None);
+        for (path, fd) in &self.input_fds {
+            loop {
+                match sys::read_nonblock_raw(fd.as_raw_fd(), &mut b) {
+                    Ok(24) => {
+                        if let Some(ev) = parse_evdev(&b) {
+                            out.push(ev);
+                            count += 1;
+                        }
+                    }
+                    Ok(0) | Err(5 | 6 | 19) => {
+                        dead.push(path.clone());
+                        break;
+                    }
+                    Ok(_) | Err(11) => break,
+                    Err(e) => {
+                        dead.push(path.clone());
+                        first_err.get_or_insert_with(|| sys::map_errno(e));
+                        break;
+                    }
+                }
+            }
+        }
+        for p in dead {
+            self.input_fds.remove(&p);
+        }
+        if let Some(e) = first_err {
+            if count == 0 {
+                return Err(e);
+            }
+            self.pending_input_err = Some(e);
+        }
+        Ok(count)
     }
 }
 
@@ -952,20 +1029,13 @@ impl Storage for LinuxPal {
     fn sync_file(&mut self, path: &str) -> Result<()> {
         let (rel, fd) = self.open_file_beneath(path, sys::O_RDONLY | sys::O_NONBLOCK)?;
         sys::fsync_fd(fd.as_raw_fd())?;
-        let parent_fd = self.open_beneath(
-            rel.parent().unwrap_or_else(|| Path::new("")),
-            sys::O_RDONLY | sys::O_DIRECTORY,
-            0,
-        )?;
-        sys::fsync_fd(parent_fd.as_raw_fd())
+        let pfd = self.open_dir_beneath(rel.parent().unwrap_or_else(|| Path::new("")))?;
+        sys::fsync_fd(pfd.as_raw_fd())
     }
 
     fn sync_fs(&mut self, path: &str) -> Result<()> {
-        let fd = self.open_beneath(
-            &Self::rel_path(path, true)?,
-            sys::O_RDONLY | sys::O_NONBLOCK,
-            0,
-        )?;
+        let rel = Self::rel_path(path, true)?;
+        let fd = self.open_beneath(&rel, sys::O_RDONLY | sys::O_NONBLOCK, 0)?;
         sys::syncfs(fd.as_raw_fd())
     }
 
@@ -1006,7 +1076,7 @@ impl Storage for LinuxPal {
 
     fn remove_file(&mut self, path: &str) -> Result<()> {
         let (rel_parent, file_name) = self.split_parent_file(path)?;
-        let parent_fd = self.open_beneath(&rel_parent, sys::O_RDONLY | sys::O_DIRECTORY, 0)?;
+        let parent_fd = self.open_dir_beneath(&rel_parent)?;
         let pfd = parent_fd.as_raw_fd();
         match probe_target_mode(pfd, &file_name)? {
             None => return Err(Error::NotFound),
@@ -1026,11 +1096,7 @@ impl Storage for LinuxPal {
     }
 
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>> {
-        let dir_fd = self.open_beneath(
-            &Self::rel_path(prefix, true)?,
-            sys::O_RDONLY | sys::O_DIRECTORY,
-            0,
-        )?;
+        let dir_fd = self.open_dir_beneath(&Self::rel_path(prefix, true)?)?;
         let mut out = Vec::new();
         for entry in fs::read_dir(proc_fd(dir_fd.as_raw_fd())).map_err(Self::map_io_err)? {
             let name = entry.map_err(Self::map_io_err)?.file_name();
@@ -1044,6 +1110,17 @@ impl Storage for LinuxPal {
         Ok(out)
     }
 
+    fn create_dir(&mut self, path: &str) -> Result<()> {
+        let _ = self.ensure_parent_dirfd_durable(&Self::rel_path(path, true)?)?;
+        Ok(())
+    }
+
+    fn set_owner(&mut self, path: &str, uid: u32, gid: u32) -> Result<()> {
+        let (rel_parent, file_name) = self.split_parent_file(path)?;
+        let pfd = self.open_dir_beneath(&rel_parent)?;
+        sys::fchownat_nofollow(pfd.as_raw_fd(), &file_name, uid, gid)
+    }
+
     fn canonical_location(&self, path: &str) -> Result<String> {
         let norm = normalize_storage_path(path)?;
         let root =
@@ -1054,66 +1131,72 @@ impl Storage for LinuxPal {
             .ok_or(Error::InvalidInput)
     }
 
-    fn mount(
-        &mut self,
-        source: &str,
-        target: &str,
-        fstype: &str,
-        flags: MountFlags,
-        data: &str,
-    ) -> Result<()> {
-        let rel = Self::rel_path(target, true)?;
-        let is_bind = flags.contains(MountFlags::BIND);
+    fn mount(&mut self, src: &str, tgt: &str, fs: &str, fl: MountFlags, data: &str) -> Result<()> {
+        let rel = Self::rel_path(tgt, true)?;
+        let is_bind = fl.contains(MountFlags::BIND);
         let opts =
             MountFlags::READ_ONLY | MountFlags::NO_SUID | MountFlags::NO_DEV | MountFlags::NO_EXEC;
-        let two_step =
-            is_bind && !flags.contains(MountFlags::REMOUNT) && !(flags & opts).is_empty();
+        let two_step = is_bind && !fl.contains(MountFlags::REMOUNT) && !(fl & opts).is_empty();
         let pinned = if two_step && !rel.as_os_str().is_empty() {
-            let (rp, name) = split_rel_parent(&rel)?;
+            let (rp, n) = split_rel_parent(&rel)?;
             Some((
                 self.open_beneath(rp, sys::O_RDONLY | sys::O_DIRECTORY, 0)?,
-                name.to_owned(),
+                n.to_owned(),
             ))
         } else {
             None
         };
-        let open_tgt = |fl: u64| match &pinned {
-            Some((pfd, name)) => sys::openat_nofollow(pfd.as_raw_fd(), name, fl, 0),
-            None => self.open_beneath(&rel, fl, 0),
+        let open_tgt = |of: u64| match &pinned {
+            Some((pfd, n)) => sys::openat_nofollow(pfd.as_raw_fd(), n, of, 0),
+            None => self.open_beneath(&rel, of, 0),
         };
         let tfd = open_tgt(if is_bind {
             sys::O_PATH
         } else {
             sys::O_PATH | sys::O_DIRECTORY
         })?;
+        let p_tgt = proc_fd(tfd.as_raw_fd());
         if !two_step {
-            return sys::mount(
-                source,
-                &proc_fd(tfd.as_raw_fd()),
-                fstype,
-                flags.bits(),
-                data,
-            );
+            return sys::mount(src, &p_tgt, fs, fl.bits(), data);
         }
-        sys::mount(
-            source,
-            &proc_fd(tfd.as_raw_fd()),
-            fstype,
-            MountFlags::BIND.bits(),
-            data,
-        )?;
+        sys::mount(src, &p_tgt, fs, MountFlags::BIND.bits(), data)?;
         drop(tfd);
-        let remount_fl = (MountFlags::REMOUNT | flags).bits();
-        let remount_res = open_tgt(sys::O_PATH)
-            .and_then(|tfd2| sys::mount("", &proc_fd(tfd2.as_raw_fd()), "", remount_fl, ""));
-        if let Err(err) = remount_res {
+        let rfl = (MountFlags::REMOUNT | fl).bits();
+        let res = open_tgt(sys::O_PATH)
+            .and_then(|t2| sys::mount("", &proc_fd(t2.as_raw_fd()), "", rfl, ""));
+        if let Err(err) = res {
             let _ = match &pinned {
-                Some((pfd, n)) => {
-                    sys::umount_nofollow(&format!("{}/{n}", proc_fd(pfd.as_raw_fd())))
-                }
+                Some((p, n)) => sys::umount_nofollow(&format!("{}/{n}", proc_fd(p.as_raw_fd()))),
                 None => self.umount_pinned(&rel),
             };
             return Err(err);
+        }
+        Ok(())
+    }
+
+    fn mount_kernel_fs(&mut self) -> Result<()> {
+        let nx = (MountFlags::NO_SUID | MountFlags::NO_DEV | MountFlags::NO_EXEC).bits();
+        let dev_fl = MountFlags::NO_SUID.bits();
+        // Mount /proc first (/proc/self/fd does not exist yet); open_beneath pins non-symlink.
+        for (src, rel, fs, fl, pfd) in [
+            ("proc", "proc", "proc", nx, false),
+            ("sysfs", "sys", "sysfs", nx, true),
+            ("devtmpfs", "dev", "devtmpfs", dev_fl, true),
+        ] {
+            let _ = self.ensure_parent_dirfd_durable(Path::new(rel))?;
+            let tfd = self.open_beneath(Path::new(rel), sys::O_PATH | sys::O_DIRECTORY, 0)?;
+            let abs = self.storage_root.join(rel);
+            let abs_s = abs.to_str().ok_or(Error::InvalidInput)?;
+            let tgt = if pfd {
+                proc_fd(tfd.as_raw_fd())
+            } else {
+                abs_s.to_owned()
+            };
+            match sys::mount_raw(src, &tgt, fs, fl, "") {
+                Ok(()) => {}
+                Err(sys::EBUSY) if mountinfo_has_fstype(abs_s, fs) => {}
+                Err(e) => return Err(sys::map_errno(e)),
+            }
         }
         Ok(())
     }
@@ -1126,10 +1209,8 @@ impl Storage for LinuxPal {
 impl Power for LinuxPal {
     fn battery_status(&self) -> Result<BatteryStatus> {
         self.check_sandbox_access(CapabilityKind::Power, "*", false)?;
-        for entry in fs::read_dir("/sys/class/power_supply")
-            .map_err(|_| Error::Unavailable)?
-            .flatten()
-        {
+        let dir = fs::read_dir("/sys/class/power_supply").map_err(|_| Error::Unavailable)?;
+        for entry in dir.flatten() {
             let base = entry.path();
             let rd = |f: &str| {
                 fs::read_to_string(base.join(f))
@@ -1150,19 +1231,16 @@ impl Power for LinuxPal {
                 Some("Full") => BatteryState::Full,
                 _ => BatteryState::Unknown,
             };
-            let rd_u64 = |f: &str| rd(f)?.parse::<i64>().ok().map(i64::unsigned_abs);
-            let power_mw = rd_u64("power_now")
-                .map(|uw| uw / 1_000)
-                .or_else(|| {
-                    let c = u128::from(rd_u64("current_now")?);
-                    let v = u128::from(rd_u64("voltage_now")?);
-                    Some((c.saturating_mul(v) / 1_000_000_000) as u64)
-                })
-                .map_or(0, |mw| mw.min(u64::from(u32::MAX)) as u32);
+            let ru = |f: &str| rd(f)?.parse::<i64>().ok().map(i64::unsigned_abs);
+            let mw = ru("power_now").map(|u| u / 1_000).or_else(|| {
+                let p =
+                    u128::from(ru("current_now")?).saturating_mul(u128::from(ru("voltage_now")?));
+                Some((p / 1_000_000_000) as u64)
+            });
             return Ok(BatteryStatus {
                 percent,
                 state,
-                power_mw,
+                power_mw: mw.map_or(0, |v| v.min(u64::from(u32::MAX)) as u32),
             });
         }
         Err(Error::Unavailable)
@@ -1184,7 +1262,85 @@ impl Net for LinuxPal {
     fn list_interfaces(&self) -> Result<Vec<NetInterface>> {
         Err(Error::Unavailable)
     }
-    fn set_interface_up(&mut self, _name: &str, _up: bool) -> Result<()> {
-        Err(Error::Unavailable)
+    fn set_interface_up(&mut self, name: &str, up: bool) -> Result<()> {
+        self.check_sandbox_access(CapabilityKind::NetBind, name, true)?;
+        sys::set_interface_up(name, up)
+    }
+}
+
+fn parse_evdev(b: &[u8; 24]) -> Option<InputEvent> {
+    let ty = u16::from_le_bytes([b[16], b[17]]);
+    let code = u16::from_le_bytes([b[18], b[19]]);
+    let val = i32::from_le_bytes([b[20], b[21], b[22], b[23]]);
+    if ty != 1 || (val != 0 && val != 1) {
+        return None;
+    }
+    let le = |r: &[u8]| i64::from_le_bytes(r.try_into().unwrap_or([0; 8])).max(0) as u64;
+    let ts = le(&b[0..8])
+        .saturating_mul(1_000_000_000)
+        .saturating_add(le(&b[8..16]).saturating_mul(1_000));
+    let pressed = val == 1;
+    Some(if code == 116 {
+        InputEvent::PowerButton {
+            timestamp_ns: ts,
+            pressed,
+        }
+    } else {
+        InputEvent::Key {
+            timestamp_ns: ts,
+            keycode: u32::from(code),
+            pressed,
+        }
+    })
+}
+
+fn unescape_mountinfo_path(raw: &str) -> String {
+    let (b, mut out, mut i) = (raw.as_bytes(), Vec::with_capacity(raw.len()), 0);
+    while i < b.len() {
+        if b[i] == b'\\'
+            && i + 3 < b.len()
+            && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+        {
+            out.push(((b[i + 1] - b'0') << 6) | ((b[i + 2] - b'0') << 3) | (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn mountinfo_has_fstype_in(text: &str, target: &str, expected: &str) -> bool {
+    text.lines()
+        .filter_map(|l| {
+            let (a, b) = l.split_once(" - ")?;
+            let mp = unescape_mountinfo_path(a.split_whitespace().nth(4)?);
+            (mp == target).then(|| b.split_whitespace().next())?
+        })
+        .next_back()
+        == Some(expected)
+}
+
+fn mountinfo_has_fstype(target: &str, expected: &str) -> bool {
+    fs::read_to_string("/proc/self/mountinfo")
+        .ok()
+        .is_some_and(|t| mountinfo_has_fstype_in(&t, target, expected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mountinfo_has_fstype_in, unescape_mountinfo_path};
+
+    #[test]
+    fn mountinfo_unescapes_octal_and_checks_topmost_mount() {
+        assert_eq!(
+            unescape_mountinfo_path(r"/a\040b\011c\012d\134e"),
+            "/a b\tc\nd\\e"
+        );
+        let mi = "1 0 0:1 / /a\\040b\\011c\\134d ro - tmpfs tmpfs rw\n\
+                  2 1 0:2 / /a\\040b\\011c\\134d ro - proc proc rw\n";
+        assert!(mountinfo_has_fstype_in(mi, "/a b\tc\\d", "proc"));
+        assert!(!mountinfo_has_fstype_in(mi, "/a b\tc\\d", "tmpfs"));
     }
 }
