@@ -34,6 +34,7 @@ _TEST_RESULT_RE = re.compile(
 _SIM_METRIC_RE = re.compile(
     r"\bKEST_SIM_METRIC\s+crate=([A-Za-z0-9_-]+)\s+power_cuts=(\d+)\s+crashes=(\d+)\b"
 )
+_SIM_WCAG_RE = re.compile(r"\bKEST_SIM_WCAG\s+passed=(\d+)\b")
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,16 @@ def parse_sim_metrics(output: str) -> tuple[int, int, dict[str, dict[str, int]]]
     return total_power_cuts, total_crashes, per_crate
 
 
+def parse_sim_wcag(output: str) -> bool:
+    """Parse `KEST_SIM_WCAG passed=<n>` markers from test stdout; require >=1 positive and 0 failed."""
+    seen_pass = False
+    for match in _SIM_WCAG_RE.finditer(output):
+        if int(match.group(1)) <= 0:
+            return False
+        seen_pass = True
+    return seen_pass
+
+
 def format_reproduce_cmd(
     seed: int,
     *,
@@ -290,6 +301,7 @@ def cmd_sim(
     combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
     summary = parse_cargo_test_output(combined)
     total_power_cuts, total_crashes, sim_metrics = parse_sim_metrics(combined)
+    wcag_passed = parse_sim_wcag(combined)
 
     error_msg: str | None = None
     if proc.returncode != 0:
@@ -316,6 +328,7 @@ def cmd_sim(
             "filtered_out": summary.filtered_out,
             "total_power_cuts": total_power_cuts,
             "total_crashes": total_crashes,
+            "wcag_passed": wcag_passed,
             "sim_metrics": sim_metrics,
             "elapsed_s": round(elapsed_s, 4),
             "reproduce": reproduce,

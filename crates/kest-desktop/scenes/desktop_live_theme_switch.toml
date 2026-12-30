@@ -1,0 +1,40 @@
+[scene]
+name = "desktop_live_theme_switch"
+description = "Phase 2 live Dark-to-Light StateStore theme switch via evdev key 't' with zero restarts"
+binary = "kest-desktop"
+width = 640
+height = 480
+golden = "desktop_live_theme_switch.png"
+expected_serial = "KEST_THEME_SWITCHED mode=light restarts=0"
+
+[render]
+mode = "desktop_live_theme_switch"
+bug_mode = "desktop_bug_theme"
+
+[input]
+qcode = "t"
+expected_keycode = 20
+
+[[pixels]]
+name = "light_status_bar"
+x = 200
+y = 12
+rgb = "#F8FAFD"
+
+[[pixels]]
+name = "light_wallpaper_margin"
+x = 2
+y = 48
+rgb = "#D0DDEE"
+
+[[pixels]]
+name = "light_terminal_bg"
+x = 120
+y = 200
+rgb = "#F8FAFC"
+
+[[pixels]]
+name = "light_center_canvas"
+x = 320
+y = 240
+rgb = "#F8FAFC"

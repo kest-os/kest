@@ -45,7 +45,17 @@ _GAP_RGB = (0x40, 0x40, 0x40)
 _DIFF_HIGHLIGHT_RGB = (0xFF, 0x00, 0xFF)
 
 _ALLOWED_TOP_SECTIONS = frozenset({"scene", "render", "input", "audio", "pixels"})
-_ALLOWED_SCENE_KEYS = frozenset({"name", "description", "width", "height", "golden"})
+_ALLOWED_SCENE_KEYS = frozenset(
+    {"name", "description", "width", "height", "golden", "binary", "expected_serial"}
+)
+_ALLOWED_SCENE_BINARIES = frozenset({"kest-init", "kest-desktop"})
+REQUIRED_DESKTOP_SCENES = frozenset(
+    {
+        "desktop_dark_shell",
+        "desktop_live_theme_switch",
+        "desktop_launcher_and_tiling",
+    }
+)
 _ALLOWED_RENDER_KEYS = frozenset({"mode", "bug_mode"})
 _ALLOWED_INPUT_KEYS = frozenset({"qcode", "expected_keycode"})
 _ALLOWED_AUDIO_KEYS = frozenset(
@@ -1088,6 +1098,8 @@ class SceneSpec:
     tolerance_hz: float
     min_rms: float
     pixels: tuple[PixelAssertionSpec, ...]
+    binary: str = "kest-init"
+    expected_serial: str | None = None
 
 
 def _check_unknown_keys(
@@ -1144,6 +1156,23 @@ def load_scene_spec(toml_path: Path) -> SceneSpec:
 
     width = _require_int(toml_path, "[scene].width", scene.get("width", 640), min_val=1)
     height = _require_int(toml_path, "[scene].height", scene.get("height", 480), min_val=1)
+
+    binary = "kest-init"
+    if "binary" in scene:
+        bin_raw = scene["binary"]
+        if not isinstance(bin_raw, str) or bin_raw.strip() not in _ALLOWED_SCENE_BINARIES:
+            raise ValueError(
+                f"{toml_path}: [scene].binary must be one of {sorted(_ALLOWED_SCENE_BINARIES)}, "
+                f"got {bin_raw!r}"
+            )
+        binary = bin_raw.strip()
+
+    expected_serial: str | None = None
+    if "expected_serial" in scene:
+        es_raw = scene["expected_serial"]
+        if not isinstance(es_raw, str) or not es_raw.strip():
+            raise ValueError(f"{toml_path}: [scene].expected_serial must be a non-empty string")
+        expected_serial = es_raw.strip()
 
     golden_path: Path | None = None
     if "golden" in scene:
@@ -1277,6 +1306,8 @@ def load_scene_spec(toml_path: Path) -> SceneSpec:
         tolerance_hz=tolerance_hz,
         min_rms=min_rms,
         pixels=tuple(pixels),
+        binary=binary,
+        expected_serial=expected_serial,
     )
 
 
@@ -1343,6 +1374,8 @@ def pack_look_initrd(init_bin: Path, out_dir: Path) -> dict[str, Any]:
         tier2.CpioEntry("dev/null", b"", 0o020666, rdevmajor=1, rdevminor=3),
         tier2.CpioEntry("dev/urandom", b"", 0o020666, rdevmajor=1, rdevminor=9),
         tier2.CpioEntry("dev/hwrng", b"", 0o020666, rdevmajor=10, rdevminor=183),
+        tier2.CpioEntry("dev/dri", b"", 0o040755),
+        tier2.CpioEntry("dev/dri/card0", b"", 0o020666, rdevmajor=226, rdevminor=0),
         tier2.CpioEntry("dev/fb0", b"", 0o020666, rdevmajor=29, rdevminor=0),
         tier2.CpioEntry("dev/dsp", b"", 0o020666, rdevmajor=14, rdevminor=3),
         tier2.CpioEntry("dev/input", b"", 0o040755),
@@ -1472,6 +1505,12 @@ def _evaluate_captured_scene(
     for pr in pixel_results:
         if not pr.passed and pr.error:
             errors.append(pr.error)
+
+    # 1b. Evaluate optional expected serial marker (e.g. zero-restart theme transition).
+    if spec.expected_serial is not None and spec.expected_serial not in serial_text:
+        errors.append(
+            f"missing expected serial marker {spec.expected_serial!r}"
+        )
 
     # 2. Evaluate `hear` audio assertions BEFORE deciding whether `--update` may write golden.
     audio_result: AudioResult | None = None
@@ -1910,10 +1949,19 @@ def cmd_look(
         kernel_info = tier2.query_kernel_info(root)
         sysmap_path = Path(kernel_info["system_map"])
         sym_map = tier2.KernelSymbolMap.from_file(sysmap_path) if sysmap_path.is_file() else None
-        init_bin, init_build_ms = tier2.build_kest_init(root)
-        initrd_info = pack_look_initrd(
-            init_bin, tier2.workspace_cache_root(root) / "initrds"
-        )
+        initrd_cache_dir = tier2.workspace_cache_root(root) / "initrds"
+        initrd_by_bin: dict[str, dict[str, Any]] = {}
+        init_build_ms = 0.0
+        for bin_name in sorted({s.binary for s in specs}):
+            if bin_name == "kest-init":
+                bin_path, build_ms = tier2.build_kest_init(root)
+            elif bin_name == "kest-desktop":
+                bin_path, build_ms = tier2.build_kest_desktop(root)
+            else:
+                raise ValueError(f"unsupported scene binary: {bin_name!r}")
+            init_build_ms = round(init_build_ms + build_ms, 2)
+            initrd_by_bin[bin_name] = pack_look_initrd(bin_path, initrd_cache_dir)
+
         slot_pool = tier2.MemorySlotPool(
             max_slots=tier2.compute_slot_count(vm_mem_mb=LOOK_VM_MEM_MB)
         )
@@ -1925,7 +1973,7 @@ def cmd_look(
                     root,
                     spec,
                     kernel_info=kernel_info,
-                    initrd_info=initrd_info,
+                    initrd_info=initrd_by_bin[spec.binary],
                     slot_pool=slot_pool,
                     update=update,
                     plant_pixel_bug=plant_pixel_bug,
@@ -1964,10 +2012,18 @@ def cmd_look(
         )
 
     total_ms = round((time.perf_counter() - t_total) * 1000.0, 2)
+    desktop_scenes_passed = len(
+        {
+            r.name
+            for r in results
+            if r.passed and r.crate == "kest-desktop" and r.name in REQUIRED_DESKTOP_SCENES
+        }
+    )
     summary = {
         "passed": not failures,
         "executed": len(results),
         "failed": len(failures),
+        "desktop_scenes_passed": desktop_scenes_passed,
         "updated": update,
         "plant_pixel_bug": plant_pixel_bug,
         "plant_audio_bug": plant_audio_bug,

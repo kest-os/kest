@@ -746,7 +746,7 @@ class TestFlockMemorySlots(unittest.TestCase):
 
 
 class TestPhase1Tier2Helpers(unittest.TestCase):
-    def test_kvm_tests_includes_all_8_phase0_and_phase1_tests(self) -> None:
+    def test_kvm_tests_includes_all_10_phase0_phase1_and_phase2_tests(self) -> None:
         names = [n for n, _ in tier2.KVM_TESTS]
         self.assertEqual(
             names,
@@ -759,11 +759,18 @@ class TestPhase1Tier2Helpers(unittest.TestCase):
                 "sigkill_powercut_durability",
                 "ab_erofs_rollback",
                 "sandbox_escape_negative",
+                "desktop_cold_boot_under_1s",
+                "desktop_live_theme_switch_zero_restart",
             ],
         )
         self.assertEqual([n for n, _ in tier2.select_tests("sigkill")], ["sigkill_powercut_durability"])
         self.assertEqual([n for n, _ in tier2.select_tests("*rollback")], ["ab_erofs_rollback"])
         self.assertEqual([n for n, _ in tier2.select_tests("sandbox")], ["sandbox_escape_negative"])
+        self.assertEqual([n for n, _ in tier2.select_tests("desktop_cold*")], ["desktop_cold_boot_under_1s"])
+        self.assertEqual(
+            [n for n, _ in tier2.select_tests("desktop_live*")],
+            ["desktop_live_theme_switch_zero_restart"],
+        )
 
     def test_build_fresh_qemu_cmd_appends_without_mutating_base(self) -> None:
         base = ["qemu-system-x86_64", "-append", "console=ttyS0 rdinit=/init", "-m", "128M"]

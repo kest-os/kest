@@ -461,6 +461,48 @@ def extract_phase1_test_metrics(test_data: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def extract_phase2_test_metrics(test_data: Mapping[str, Any]) -> dict[str, Any]:
+    """Strictly extract Phase 2 desktop KVM test booleans and desktop cold-boot latency.
+
+    Missing, duplicated, or non-passing tests ALWAYS evaluate to False (or None for timing),
+    and `desktop_boot_ms` must be strictly positive (`> 0`).
+    """
+    raw_tests = test_data.get("tests")
+    by_name: dict[str, Mapping[str, Any]] = {}
+    duplicate_names: set[str] = set()
+    if isinstance(raw_tests, list):
+        for entry in raw_tests:
+            if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
+                name = entry["name"]
+                if name in by_name:
+                    duplicate_names.add(name)
+                else:
+                    by_name[name] = entry
+
+    def _test_passed(name: str) -> bool:
+        if name in duplicate_names:
+            return False
+        entry = by_name.get(name)
+        return isinstance(entry, Mapping) and entry.get("passed") is True
+
+    desktop_boot_ms: float | None = None
+    if _test_passed("desktop_cold_boot_under_1s"):
+        desk_entry = by_name["desktop_cold_boot_under_1s"]
+        entry_metrics = desk_entry.get("metrics")
+        if isinstance(entry_metrics, Mapping) and _is_finite_number(
+            entry_metrics.get("desktop_boot_ms")
+        ):
+            ms_val = float(entry_metrics["desktop_boot_ms"])
+            if ms_val > 0.0:
+                desktop_boot_ms = ms_val
+
+    return {
+        "desktop_boot_passed": _test_passed("desktop_cold_boot_under_1s"),
+        "desktop_boot_ms": desktop_boot_ms,
+        "desktop_theme_switch_passed": _test_passed("desktop_live_theme_switch_zero_restart"),
+    }
+
+
 def collect_and_save_evidence(
     root: Path,
     *,
@@ -530,6 +572,7 @@ def collect_and_save_evidence(
         "passed_tests": _nonbool_int(sim_data, "passed"),
         "total_power_cuts": _nonbool_int(sim_data, "total_power_cuts"),
         "total_crashes": _nonbool_int(sim_data, "total_crashes"),
+        "wcag_passed": sim_data.get("wcag_passed") is True,
     }
 
     # 4. Tier 2 direct-boot KVM tests
@@ -541,6 +584,7 @@ def collect_and_save_evidence(
     test_data = _parse_json_object(test_proc.stdout)
     snap_data = test_data.get("snapshot") if isinstance(test_data.get("snapshot"), dict) else {}
     phase1_test_metrics = extract_phase1_test_metrics(test_data)
+    phase2_test_metrics = extract_phase2_test_metrics(test_data)
     metrics["test"] = {
         "passed": test_proc.returncode == 0 and test_data.get("passed") is True,
         "cold_boot_ms": (
@@ -559,6 +603,7 @@ def collect_and_save_evidence(
             else None
         ),
         **phase1_test_metrics,
+        **phase2_test_metrics,
     }
 
     # 5. Tier 2 visual & audio scene tests
@@ -568,6 +613,7 @@ def collect_and_save_evidence(
     metrics["look"] = {
         "passed": look_proc.returncode == 0 and look_data.get("passed") is True,
         "scenes": len(scenes_val) if isinstance(scenes_val, list) else 0,
+        "desktop_scenes_passed": _nonbool_int(look_data, "desktop_scenes_passed"),
         "total_ms": (
             float(look_data["total_ms"])
             if _is_finite_number(look_data.get("total_ms"))

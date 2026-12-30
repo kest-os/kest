@@ -6,6 +6,7 @@ Zero third-party dependencies (Python 3.11+ standard library only).
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,18 +25,27 @@ DEFAULT_EXT4_SIZE_MB = 16
 
 
 def create_ext4_image(img_path: Path, *, size_mb: int = DEFAULT_EXT4_SIZE_MB, label: str = "kestdata") -> Path:
-    """Create a fresh disposable raw ext4 disk image via `mkfs.ext4`."""
+    """Atomically create a fresh disposable raw ext4 disk image via `mkfs.ext4`."""
     if size_mb < 2:
         raise ValueError(f"ext4 image size_mb must be >= 2, got {size_mb}")
     mkfs = shutil.which("mkfs.ext4")
     if not mkfs:
         raise RuntimeError("mkfs.ext4 (e2fsprogs) not found in PATH")
     img_path.parent.mkdir(parents=True, exist_ok=True)
-    with img_path.open("wb") as f:
-        f.truncate(size_mb * 1024 * 1024)
-    proc = common.run([mkfs, "-q", "-F", "-L", label, str(img_path)])
-    if proc.returncode != 0:
-        raise RuntimeError(f"mkfs.ext4 failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{img_path.name}.", suffix=".tmp", dir=str(img_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.truncate(size_mb * 1024 * 1024)
+        proc = common.run([mkfs, "-q", "-F", "-L", label, str(tmp_path)])
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"mkfs.ext4 failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}"
+            )
+        os.replace(tmp_path, img_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return img_path
 
 
@@ -160,9 +170,10 @@ def virtio_blk_args(img_path: Path, *, drive_id: str, readonly: bool = False) ->
     never `fsync`ed are dropped when QEMU is killed, while `fsync`ed ext4 transactions survive.
     """
     ro_opt = ",readonly=on" if readonly else ""
+    escaped_file = str(img_path).replace(",", ",,")
     return [
         "-drive",
-        f"file={img_path},format=raw,if=none,id={drive_id}{ro_opt}",
+        f"file={escaped_file},format=raw,if=none,id={drive_id}{ro_opt}",
         "-device",
         f"virtio-blk-pci,drive={drive_id}",
     ]
