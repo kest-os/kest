@@ -45,7 +45,16 @@ def test_phase3_apps_audio_and_data_preservation(
                 display="none",
                 data_disk=data_img,
                 interactive=False,
-            ) + ["-audiodev", "none,id=kest_snd", "-device", "virtio-sound-pci,audiodev=kest_snd"]
+            ) + [
+                "-audiodev",
+                "none,id=kest_snd",
+                "-device",
+                "virtio-sound-pci,audiodev=kest_snd",
+                "-netdev",
+                "user,id=kest_net0",
+                "-device",
+                "virtio-net-pci,netdev=kest_net0",
+            ]
             last_cmd = base_cmd
 
             # Boot 1: verify live desktop boot + persistent /data mount + audio tone playback.
@@ -73,6 +82,24 @@ def test_phase3_apps_audio_and_data_preservation(
                 )
                 if tone_reply.startswith("ERR "):
                     raise AssertionError(f"PLAY_TONE failed: {tone_reply!r}")
+
+                dhcp_reply = vm.send_and_expect(
+                    "NET_DHCP_SYNC",
+                    lambda ln: ln.startswith("NET_DHCP_OK") or ln.startswith("ERR "),
+                    timeout_s=8.0,
+                )
+                if not dhcp_reply.startswith("NET_DHCP_OK "):
+                    raise AssertionError(f"NET_DHCP_SYNC failed: {dhcp_reply!r}")
+                if "ipv4=10.0.2.15/24" not in dhcp_reply:
+                    raise AssertionError(f"Expected QEMU SLIRP DHCP IP 10.0.2.15/24, got {dhcp_reply!r}")
+
+                pty_reply = vm.send_and_expect(
+                    "PTY_EXEC /bin/kest help",
+                    lambda ln: ln.startswith("PTY_OK") or ln.startswith("ERR "),
+                    timeout_s=5.0,
+                )
+                if not pty_reply.startswith("PTY_OK ") or "Usage: kest" not in pty_reply:
+                    raise AssertionError(f"PTY_EXEC /bin/kest help failed: {pty_reply!r}")
 
                 tier2_phase2._poweroff_desktop_and_wait(vm, timeout_s=5.0)
                 prior_serials.append(vm.serial.transcript())
@@ -105,7 +132,7 @@ def test_phase3_apps_audio_and_data_preservation(
                 True,
                 round((time.perf_counter() - t0) * 1000.0, 2),
                 0.0,
-                f"audio tone (440Hz) + persistent /data ext4 survived clean reboot ({b1_ms:.0f}/{b2_ms:.0f}ms)",
+                f"real virtio-net DHCP (10.0.2.15/24) + real LinuxPty (/bin/kest) + 440Hz tone + /data ext4 reboot ({b1_ms:.0f}/{b2_ms:.0f}ms)",
                 serial_text="\n---\n".join(prior_serials),
                 qemu_cmd=vm_cmd,
             )

@@ -517,6 +517,49 @@ pub(crate) fn set_interface_up(name: &str, up: bool) -> Result<()> {
     raw_unit(unsafe { raw_sys(16, fd, 0x8914, ptr, 0, 0) })
 }
 
+pub(crate) fn rtnetlink_exchange(req: &[u8]) -> Result<Vec<u8>> {
+    if !(16..=65_536).contains(&req.len()) {
+        return Err(Error::InvalidInput);
+    }
+    // SAFETY: `socket(AF_NETLINK=16, SOCK_RAW|SOCK_CLOEXEC, NETLINK_ROUTE=0)` (41) uses scalar args.
+    let sock = raw_fd(unsafe { raw_sys(41, 16, 3 | 0o2000000, 0, 0, 0) })?;
+    let (fd, sa) = (
+        sock.as_raw_fd() as usize,
+        [16u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    );
+    // SAFETY: `sa` is a valid 12-byte `sockaddr_nl` (`AF_NETLINK`) for `bind(2)` (49).
+    raw_unit(unsafe { raw_sys(49, fd, sa.as_ptr() as usize, 12, 0, 0) })?;
+    let (rp, rl) = (req.as_ptr() as usize, req.len());
+    // SAFETY: `req` is valid for `rl` bytes across `sendto(2)` (44).
+    let _ = retry_eintr(|| unsafe { raw_sys(44, fd, rp, rl, 0, 0) }).map_err(map_errno)?;
+    let (mut out, mut buf) = (Vec::new(), [0u8; 8192]);
+    for _ in 0..32 {
+        let bp = buf.as_mut_ptr() as usize;
+        // SAFETY: `buf` is valid writable memory for 8192 bytes across `recvfrom(2)` (45).
+        let n = retry_eintr(|| unsafe { raw_sys(45, fd, bp, 8192, 0, 0) }).map_err(map_errno)?;
+        let n = n as usize;
+        if n < 16 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        let (mut off, mut done) = (0usize, false);
+        while off + 16 <= n {
+            let b = &buf[off..off + 8];
+            let mlen = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            done |= matches!(u16::from_ne_bytes([b[4], b[5]]), 2 | 3) || (b[6] & 2) == 0;
+            off = if mlen < 16 {
+                n
+            } else {
+                off + ((mlen + 3) & !3)
+            };
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn renameat(olddirfd: i32, old: &str, newdirfd: i32, new: &str) -> Result<()> {
     let (co, cn) = (cstr(old)?, cstr(new)?);
     let (od, nd) = (olddirfd as usize, newdirfd as usize);

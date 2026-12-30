@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod dhcp;
+pub mod linux;
 pub mod manager;
 pub mod netlink;
 pub mod types;
@@ -18,6 +19,7 @@ pub use dhcp::{
     DhcpAction, DhcpClient, DhcpConfig, DhcpLease, DhcpMessageType, DhcpPacket, DhcpState,
     decode_dhcp_packet, encode_dhcp_packet,
 };
+pub use linux::LinuxNetBackend;
 pub use manager::{AddressMode, DEFAULT_RESOLV_CONF_PATH, InterfacePolicy, NetManager};
 pub use netlink::{
     AddrMessage, LinkMessage, NlMsgHeader, NlMsgType, RouteMessage, RtAttr,

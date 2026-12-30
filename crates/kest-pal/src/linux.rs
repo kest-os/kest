@@ -1266,6 +1266,10 @@ impl Net for LinuxPal {
         self.check_sandbox_access(CapabilityKind::NetBind, name, true)?;
         sys::set_interface_up(name, up)
     }
+    fn rtnetlink_exchange(&mut self, req: &[u8]) -> Result<Vec<u8>> {
+        self.check_sandbox_access(CapabilityKind::NetBind, "*", true)?;
+        sys::rtnetlink_exchange(req)
+    }
 }
 
 fn parse_evdev(b: &[u8; 24]) -> Option<InputEvent> {

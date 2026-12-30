@@ -5,10 +5,17 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use kest_compositor::KeyMods;
 use kest_gfx::{BackendKind, Renderer};
-use kest_pal::{Clock, MountFlags, Power, PowerAction, Storage};
+use kest_net::{
+    DEFAULT_RESOLV_CONF_PATH, DhcpAction, DhcpClient, DhcpConfig, DnsConfig, LinuxNetBackend,
+    NetBackend, RouteEntry,
+};
+use kest_pal::{Clock, MountFlags, Net, Power, PowerAction, Storage};
+use kest_state::OwnedStateValue;
+use kest_term::{LinuxPty, PtyBackend};
 
 use crate::session::{DesktopSession, INSPECTOR_BANNER, theme_label};
 
@@ -74,9 +81,10 @@ pub fn setup_mounts<P: Storage>(
     explicit_data_dev: Option<&str>,
 ) -> kest_proto::Result<DesktopMounts> {
     let _ = pal.mount_kernel_fs();
-    for dir in ["/tmp", "/run", "/data"] {
+    for dir in ["/tmp", "/run", "/data", "/dev/pts"] {
         let _ = pal.create_dir(dir);
     }
+    let _ = pal.mount("devpts", "/dev/pts", "devpts", MountFlags::NONE, "");
     let tmp_flags = MountFlags::NO_SUID | MountFlags::NO_DEV;
     for tgt in ["/tmp", "/run"] {
         let _ = pal.mount("tmpfs", tgt, "tmpfs", tmp_flags, "");
@@ -264,7 +272,7 @@ impl CommandOutcome {
 
 /// Process a single serial protocol line against `session` and `renderer` (allowing blocking
 /// `WAIT_KEY` for deterministic scene/test mode).
-pub fn handle_serial_command<P: Storage + Clock>(
+pub fn handle_serial_command<P: Storage + Clock + Net>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -276,7 +284,7 @@ pub fn handle_serial_command<P: Storage + Clock>(
 
 /// Process a single serial protocol line in interactive desktop mode (rejects blocking `WAIT_KEY`
 /// so serial commands cannot freeze the interactive event loop).
-pub fn handle_serial_command_interactive<P: Storage + Clock>(
+pub fn handle_serial_command_interactive<P: Storage + Clock + Net>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -286,7 +294,7 @@ pub fn handle_serial_command_interactive<P: Storage + Clock>(
     handle_serial_command_inner(raw_line, session, renderer, input, pal, false)
 }
 
-fn handle_serial_command_inner<P: Storage + Clock>(
+fn handle_serial_command_inner<P: Storage + Clock + Net>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -437,9 +445,149 @@ fn handle_serial_command_inner<P: Storage + Clock>(
         });
     }
 
+    if trimmed == "NET_DHCP_SYNC" {
+        return Some(match run_live_dhcp_sync(session, pal) {
+            Ok(msg) => CommandOutcome::single(msg),
+            Err(e) => CommandOutcome::single(format!("ERR net_dhcp: {e}")),
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("PTY_EXEC ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.is_empty() {
+            return Some(CommandOutcome::single(
+                "ERR pty: usage PTY_EXEC <prog> [args...]",
+            ));
+        }
+        return Some(match run_live_pty_exec(parts[0], &parts[1..], session) {
+            Ok(msg) => CommandOutcome::single(msg),
+            Err(e) => CommandOutcome::single(format!("ERR pty: {e}")),
+        });
+    }
+
     Some(CommandOutcome::single(format!(
         "ERR unknown command: {trimmed}"
     )))
+}
+
+fn run_live_dhcp_sync<P: Storage + Clock + Net>(
+    session: &mut DesktopSession,
+    pal: &mut P,
+) -> kest_proto::Result<String> {
+    let mut backend = LinuxNetBackend::new(pal);
+    let links = backend.list_links_live()?;
+    let target = links
+        .into_iter()
+        .find(|l| l.name != "lo")
+        .ok_or(kest_proto::Error::NotFound)?;
+    backend.set_link_up(&target.name, true)?;
+    let mut client = DhcpClient::new(target.mac, 0x4b45_5301, DhcpConfig::default());
+    let mut now_ns = 1_000_000_000u64;
+    if let DhcpAction::Send(pkt) = client.start(now_ns) {
+        backend.send_dhcp(&target.name, &pkt)?;
+    }
+
+    let mut acquired = None;
+    for _ in 0..160 {
+        while let Some(pkt) = backend.recv_dhcp(&target.name)? {
+            match client.handle_packet(&pkt, now_ns) {
+                DhcpAction::Send(out) => backend.send_dhcp(&target.name, &out)?,
+                DhcpAction::LeaseAcquired(lease) => {
+                    acquired = Some(lease);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if acquired.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+        now_ns = now_ns.saturating_add(25_000_000);
+        if let DhcpAction::Send(out) = client.tick(now_ns) {
+            backend.send_dhcp(&target.name, &out)?;
+        }
+    }
+
+    let lease = acquired.ok_or(kest_proto::Error::TimedOut)?;
+    backend.set_ipv4(&target.name, Some(lease.cidr))?;
+    if let Some(gw) = lease.router {
+        let route = RouteEntry::default_via(gw, &target.name, 100)?;
+        backend.set_default_route(Some(route))?;
+    }
+    drop(backend);
+
+    let mut dns = DnsConfig::default();
+    for s in &lease.dns_servers {
+        let _ = dns.add_server(*s);
+    }
+    let _ = pal.write_atomic(
+        DEFAULT_RESOLV_CONF_PATH,
+        dns.render_resolv_conf().as_bytes(),
+    );
+
+    let mut tx = session.store_mut().begin();
+    tx.set("net.status", OwnedStateValue::text("online")?)?;
+    tx.set(
+        "net.default_iface",
+        OwnedStateValue::text(target.name.clone())?,
+    )?;
+    tx.set("net.ipv4", OwnedStateValue::text(lease.cidr.to_string())?)?;
+    if let Some(gw) = lease.router {
+        tx.set("net.gateway", OwnedStateValue::text(gw.to_string())?)?;
+    }
+    let _ = session.store_mut().commit(pal, tx)?;
+
+    let gw_s = lease
+        .router
+        .map_or_else(|| String::from("none"), |g| g.to_string());
+    let dns_s = lease
+        .dns_servers
+        .first()
+        .map_or_else(|| String::from("none"), ToString::to_string);
+    Ok(format!(
+        "NET_DHCP_OK iface={} ipv4={} gw={gw_s} dns={dns_s}",
+        target.name, lease.cidr
+    ))
+}
+
+fn run_live_pty_exec(
+    program: &str,
+    args: &[&str],
+    session: &mut DesktopSession,
+) -> kest_proto::Result<String> {
+    let mut pty = LinuxPty::spawn(program, args, &[], 24, 80)?;
+    let mut captured = Vec::new();
+    let mut buf = [0u8; 1024];
+    for _ in 0..80 {
+        match pty.read(&mut buf) {
+            Ok(0) => {
+                if !captured.is_empty() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Ok(n) => captured.extend_from_slice(&buf[..n]),
+            Err(kest_proto::Error::WouldBlock) => {
+                if !captured.is_empty() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(term) = session.focused_terminal_mut() {
+        term.feed(&captured);
+    }
+    let text = String::from_utf8_lossy(&captured);
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_owned();
+    Ok(format!("PTY_OK bytes={} first={first}", captured.len()))
 }
 
 /// Synthesize an unsigned 8-bit mono PCM sine wave (`AFMT_U8`, center=128, peak=110).

@@ -413,3 +413,17 @@ fn wifi6_scan_auto_select_connect_disconnect_and_state_publish() {
     );
     assert_eq!(store.get("net.wifi.ssid"), None);
 }
+
+#[test]
+fn linux_net_backend_discovers_real_kernel_loopback_via_rtnetlink() {
+    use kest_net::LinuxNetBackend;
+    use kest_pal::LinuxPal;
+
+    let mut pal = LinuxPal::default();
+    let mut backend = LinuxNetBackend::new(&mut pal);
+    let links = backend.list_links_live().expect("RTM_GETLINK dump");
+    assert!(
+        links.iter().any(|l| l.name == "lo" && l.index >= 1),
+        "expected kernel loopback interface 'lo' in {links:?}"
+    );
+}
