@@ -44,6 +44,14 @@ class UefiImageBuilderTests(unittest.TestCase):
             self.assertTrue(Path(res["sha256_file"]).is_file())
             self.assertEqual(res["size_bytes"], plan.total_bytes)
 
+            # Verify pure-Python FAT32 ESP BPB + FSInfo + /EFI/BOOT/BOOTX64.EFI entry exist.
+            esp_off = plan.partitions[0].start_lba * image.SECTOR_SIZE
+            raw_disk = out_img.read_bytes()
+            bpb = raw_disk[esp_off : esp_off + image.SECTOR_SIZE]
+            self.assertEqual(bpb[510:512], b"\x55\xAA")
+            self.assertEqual(bpb[82:90], b"FAT32   ")
+            self.assertIn(b"BOOTX64 EFI", raw_disk[esp_off : esp_off + 2 * 1024 * 1024])
+
             # Corrupt a single byte in the primary GPT header -> validate_gpt_disk must fail!
             data = bytearray(out_img.read_bytes())
             data[image.SECTOR_SIZE + 60] ^= 0xFF

@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             args.root.resolve(),
             profile=args.profile,
             out_path=args.out,
+            verify_uefi=args.verify_uefi,
             dry_run=args.dry_run,
             as_json=args.json,
         )

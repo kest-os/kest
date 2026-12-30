@@ -1,8 +1,8 @@
-"""Bootable UEFI GPT USB disk image builder (`./kest image`).
+"""Bootable UEFI GPT USB disk image builder & OVMF UEFI boot verifier (`./kest image`).
 
 Builds a reproducible, non-root UEFI GPT disk image containing:
   - Protective MBR (0xEE / 0x55AA) + primary & backup CRC-32 GPT headers
-  - Partition 1: KEST_ESP   (EFI System Partition: EFI-stub vmlinuz + initrd + startup.nsh)
+  - Partition 1: KEST_ESP   (Pure-Python FAT32 ESP: /EFI/BOOT/BOOTX64.EFI UKI or EFI-stub + initrd)
   - Partition 2: KEST_SYS_A (Read-only EROFS /system Slot A)
   - Partition 3: KEST_SYS_B (Reserved EROFS /system Slot B for atomic A/B updates)
   - Partition 4: KEST_DATA  (Persistent ext4 /data partition)
@@ -18,9 +18,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import select
 import shutil
 import struct
+import subprocess
 import tempfile
+import time
 import tomllib
 from typing import Any
 import zlib
@@ -53,6 +57,18 @@ DEFAULT_DISK_GUID = bytes(
 DEFAULT_ESP_MB = 64
 DEFAULT_SLOT_MB = 64
 DEFAULT_DATA_MB = 64
+
+_OVMF_PAIRS: tuple[tuple[str, str], ...] = (
+    ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+    ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+    ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+    ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
+)
+
+_EFI_STUB_CANDIDATES: tuple[str, ...] = (
+    "/usr/lib/systemd/boot/efi/linuxx64.efi.stub",
+    "/usr/lib/gummiboot/linuxx64.efi.stub",
+)
 
 
 @dataclass(frozen=True)
@@ -96,6 +112,248 @@ def _derive_guid(base: bytes, idx: int) -> bytes:
     return bytes(b)
 
 
+def find_ovmf_firmware() -> tuple[Path, Path] | None:
+    """Locate host OVMF UEFI `(code_fd, vars_fd)` firmware pair if installed."""
+    for code_s, vars_s in _OVMF_PAIRS:
+        code_p, vars_p = Path(code_s), Path(vars_s)
+        if code_p.is_file() and vars_p.is_file():
+            return code_p, vars_p
+    return None
+
+
+def find_efi_stub() -> Path | None:
+    """Locate an `x86_64` PE/COFF UEFI Linux stub for UKI bundling if installed."""
+    for cand in _EFI_STUB_CANDIDATES:
+        p = Path(cand)
+        if p.is_file():
+            return p
+    return None
+
+
+def build_uki_efi(
+    *,
+    vmlinuz: Path,
+    initrd: Path,
+    cmdline: str,
+    out_efi: Path,
+) -> bool:
+    """Bundle `vmlinuz` + `initrd` + `cmdline` into a single UEFI UKI PE/COFF executable."""
+    stub = find_efi_stub()
+    objcopy = shutil.which("objcopy")
+    objdump = shutil.which("objdump")
+    if not (stub and objcopy and objdump):
+        return False
+
+    dump = common.run([objdump, "-h", str(stub)])
+    if dump.returncode != 0:
+        return False
+
+    # Find highest section end (VMA + Size) to place appended sections without overlap.
+    max_vma = 0
+    for line in dump.stdout.splitlines():
+        m = re.match(r"^\s*\d+\s+\S+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+", line)
+        if m:
+            sec_size = int(m.group(1), 16)
+            sec_vma = int(m.group(2), 16)
+            max_vma = max(max_vma, sec_vma + sec_size)
+    if max_vma == 0:
+        return False
+
+    def _align_4k(addr: int) -> int:
+        return (addr + 0xFFF) & ~0xFFF
+
+    cmdline_bytes = cmdline.encode("utf-8") + b"\x00"
+    cmdline_file = out_efi.parent / ".kest-cmdline.txt"
+    cmdline_file.write_bytes(cmdline_bytes)
+
+    cmdline_vma = _align_4k(max_vma + 0x1000)
+    linux_vma = _align_4k(cmdline_vma + len(cmdline_bytes) + 0x1000)
+    initrd_vma = _align_4k(linux_vma + vmlinuz.stat().st_size + 0x1000)
+
+    proc = common.run(
+        [
+            objcopy,
+            "--add-section",
+            f".cmdline={cmdline_file}",
+            "--change-section-vma",
+            f".cmdline=0x{cmdline_vma:x}",
+            "--add-section",
+            f".linux={vmlinuz}",
+            "--change-section-vma",
+            f".linux=0x{linux_vma:x}",
+            "--add-section",
+            f".initrd={initrd}",
+            "--change-section-vma",
+            f".initrd=0x{initrd_vma:x}",
+            str(stub),
+            str(out_efi),
+        ]
+    )
+    cmdline_file.unlink(missing_ok=True)
+    return proc.returncode == 0 and out_efi.is_file()
+
+
+def _format_83_name(name: str) -> bytes:
+    """Encode an ASCII 8.3 FAT filename (e.g., `BOOTX64.EFI` -> `b'BOOTX64 EFI'`)."""
+    upper = name.upper()
+    if "." in upper:
+        stem, ext = upper.split(".", 1)
+    else:
+        stem, ext = upper, ""
+    if not stem or len(stem) > 8 or len(ext) > 3:
+        raise ValueError(f"filename not valid 8.3 FAT name: {name!r}")
+    return stem.ljust(8).encode("ascii") + ext.ljust(3).encode("ascii")
+
+
+def _fat32_dir_entry(name_83: bytes, attr: int, first_cluster: int, size: int) -> bytes:
+    cl_hi = (first_cluster >> 16) & 0xFFFF
+    cl_lo = first_cluster & 0xFFFF
+    return struct.pack(
+        "<11sBBBHHHHHHHL",
+        name_83,
+        attr,
+        0,
+        0,
+        0,
+        0x5921,
+        0x5921,
+        cl_hi,
+        0,
+        0x5921,
+        cl_lo,
+        size,
+    )
+
+
+def build_fat32_esp(
+    esp_img: Path,
+    size_bytes: int,
+    *,
+    boot_efi_bytes: bytes,
+    startup_nsh_bytes: bytes,
+    initrd_bytes: bytes | None = None,
+) -> None:
+    """Pure-Python UEFI-compliant FAT32 EFI System Partition formatter & writer.
+
+    Zero external tools (`dosfstools` / `mtools` not required). Writes:
+      - `/STARTUP.NSH`
+      - `/EFI/BOOT/BOOTX64.EFI`
+      - `/EFI/BOOT/STARTUP.NSH`
+      - `/EFI/BOOT/INITRD.IMG` (when `initrd_bytes` is provided)
+    """
+    if size_bytes % SECTOR_SIZE != 0:
+        raise ValueError("FAT32 size must be a multiple of 512 bytes")
+    total_sectors = size_bytes // SECTOR_SIZE
+    reserved_sectors = 32
+    num_fats = 2
+    spc = 1  # 512-byte clusters -> 64 MiB yields ~129k clusters (> 65,525 FAT32 minimum)
+
+    # Compute sectors per FAT accurately.
+    fat_sectors = (total_sectors * 4 + SECTOR_SIZE - 1) // SECTOR_SIZE
+    data_start = reserved_sectors + num_fats * fat_sectors
+    total_clusters = (total_sectors - data_start) // spc
+    if total_clusters < 16:
+        raise ValueError("FAT32 image too small")
+
+    fat: list[int] = [0] * (total_clusters + 2)
+    fat[0] = 0x0FFF_FFF8
+    fat[1] = 0x0FFF_FFFF
+    next_cluster = 2
+
+    cluster_data: dict[int, bytes] = {}
+
+    def _alloc_chain(payload: bytes) -> int:
+        nonlocal next_cluster
+        if not payload:
+            return 0
+        n_cl = (len(payload) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if next_cluster + n_cl > len(fat):
+            raise ValueError("ESP FAT32 out of space for boot payload")
+        start = next_cluster
+        for i in range(n_cl):
+            cl = start + i
+            fat[cl] = (cl + 1) if (i + 1 < n_cl) else 0x0FFF_FFFF
+            chunk = payload[i * SECTOR_SIZE : (i + 1) * SECTOR_SIZE]
+            cluster_data[cl] = chunk.ljust(SECTOR_SIZE, b"\x00")
+        next_cluster += n_cl
+        return start
+
+    # Reserve clusters 2 (root), 3 (/EFI), 4 (/EFI/BOOT)
+    root_cl = next_cluster
+    efi_cl = next_cluster + 1
+    boot_cl = next_cluster + 2
+    fat[root_cl] = 0x0FFF_FFFF
+    fat[efi_cl] = 0x0FFF_FFFF
+    fat[boot_cl] = 0x0FFF_FFFF
+    next_cluster += 3
+
+    startup_cl = _alloc_chain(startup_nsh_bytes)
+    boot_efi_cl = _alloc_chain(boot_efi_bytes)
+    initrd_cl = _alloc_chain(initrd_bytes) if initrd_bytes else 0
+
+    # Root directory (cluster 2)
+    root_dir = bytearray()
+    root_dir += _fat32_dir_entry(b"KEST_ESP   ", 0x08, 0, 0)
+    root_dir += _fat32_dir_entry(_format_83_name("EFI"), 0x10, efi_cl, 0)
+    root_dir += _fat32_dir_entry(_format_83_name("STARTUP.NSH"), 0x20, startup_cl, len(startup_nsh_bytes))
+    cluster_data[root_cl] = bytes(root_dir).ljust(SECTOR_SIZE, b"\x00")
+
+    # /EFI directory (cluster 3)
+    efi_dir = bytearray()
+    efi_dir += _fat32_dir_entry(b".          ", 0x10, efi_cl, 0)
+    efi_dir += _fat32_dir_entry(b"..         ", 0x10, 0, 0)
+    efi_dir += _fat32_dir_entry(_format_83_name("BOOT"), 0x10, boot_cl, 0)
+    cluster_data[efi_cl] = bytes(efi_dir).ljust(SECTOR_SIZE, b"\x00")
+
+    # /EFI/BOOT directory (cluster 4)
+    boot_dir = bytearray()
+    boot_dir += _fat32_dir_entry(b".          ", 0x10, boot_cl, 0)
+    boot_dir += _fat32_dir_entry(b"..         ", 0x10, efi_cl, 0)
+    boot_dir += _fat32_dir_entry(_format_83_name("BOOTX64.EFI"), 0x20, boot_efi_cl, len(boot_efi_bytes))
+    boot_dir += _fat32_dir_entry(_format_83_name("STARTUP.NSH"), 0x20, startup_cl, len(startup_nsh_bytes))
+    if initrd_bytes:
+        boot_dir += _fat32_dir_entry(_format_83_name("INITRD.IMG"), 0x20, initrd_cl, len(initrd_bytes))
+    cluster_data[boot_cl] = bytes(boot_dir).ljust(SECTOR_SIZE, b"\x00")
+
+    # Boot sector (BPB + FAT32 EBPB)
+    bpb = bytearray(SECTOR_SIZE)
+    bpb[0:3] = b"\xEB\x58\x90"
+    bpb[3:11] = b"KESTFAT3"
+    struct.pack_into("<HBHBHHBHHHII", bpb, 11, SECTOR_SIZE, spc, reserved_sectors, num_fats, 0, 0, 0xF8, 0, 63, 255, 0, total_sectors)
+    struct.pack_into("<IHHIHH", bpb, 36, fat_sectors, 0, 0, root_cl, 1, 6)
+    struct.pack_into("<BBBI11s8s", bpb, 64, 0x80, 0, 0x29, 0x4B455354, b"KEST_ESP   ", b"FAT32   ")
+    bpb[510] = 0x55
+    bpb[511] = 0xAA
+
+    # FSInfo sector (sector 1)
+    fsinfo = bytearray(SECTOR_SIZE)
+    struct.pack_into("<I", fsinfo, 0, 0x4161_5252)
+    struct.pack_into("<III", fsinfo, 484, 0x6141_7272, total_clusters - (next_cluster - 2), next_cluster)
+    struct.pack_into("<I", fsinfo, 508, 0xAA55_0000)
+
+    # Serialize FAT table
+    fat_bytes = bytearray(fat_sectors * SECTOR_SIZE)
+    for idx, val in enumerate(fat):
+        if idx * 4 + 4 <= len(fat_bytes):
+            struct.pack_into("<I", fat_bytes, idx * 4, val)
+
+    with esp_img.open("wb") as f:
+        f.truncate(size_bytes)
+        f.seek(0)
+        f.write(bpb)
+        f.write(fsinfo)
+        f.seek(6 * SECTOR_SIZE)
+        f.write(bpb)
+        f.write(fsinfo)
+        f.seek(reserved_sectors * SECTOR_SIZE)
+        f.write(fat_bytes)
+        f.write(fat_bytes)
+        for cl, data in cluster_data.items():
+            sec = data_start + (cl - 2) * spc
+            f.seek(sec * SECTOR_SIZE)
+            f.write(data)
+
+
 def plan_uefi_usb_image(
     *,
     profile: str = "latitude5420",
@@ -115,17 +373,13 @@ def plan_uefi_usb_image(
 
     p1_start = ALIGN_SECTORS
     p1_end = p1_start + esp_s - 1
-
     p2_start = p1_end + 1
     p2_end = p2_start + slot_s - 1
-
     p3_start = p2_end + 1
     p3_end = p3_start + slot_s - 1
-
     p4_start = p3_end + 1
     p4_end = p4_start + data_s - 1
 
-    # Add trailing 1 MiB for backup GPT array + header.
     total_sectors = p4_end + 1 + ALIGN_SECTORS
     first_usable_lba = 2 + GPT_ARRAY_SECTORS
     last_usable_lba = total_sectors - 1 - GPT_ARRAY_SECTORS - 1
@@ -234,42 +488,6 @@ def validate_gpt_disk(img_path: Path) -> dict[str, Any]:
     return {"valid": True, "size_bytes": size, "total_sectors": total_sectors}
 
 
-def _populate_esp_fat32(
-    esp_img: Path,
-    size_bytes: int,
-    *,
-    vmlinuz: Path | None,
-    initrd: Path | None,
-    profile: str,
-) -> bool:
-    """Create a FAT32 ESP image and populate EFI-stub kernel + initrd when host tools exist."""
-    with esp_img.open("wb") as f:
-        f.truncate(size_bytes)
-
-    mkfs_vfat = shutil.which("mkfs.vfat") or shutil.which("mkfs.fat")
-    if not mkfs_vfat:
-        return False
-    proc = common.run([mkfs_vfat, "-F", "32", "-n", "KEST_ESP", str(esp_img)])
-    if proc.returncode != 0:
-        return False
-
-    mmd = shutil.which("mmd")
-    mcopy = shutil.which("mcopy")
-    if mmd and mcopy:
-        common.run([mmd, "-i", str(esp_img), "::/EFI", "::/EFI/BOOT"])
-        cmdline = "initrd=\\EFI\\BOOT\\initrd.cpio quiet loglevel=3 KEST_DESKTOP_INTERACTIVE=1"
-        if profile == "latitude5420":
-            cmdline += " mem_sleep_default=s2idle"
-        startup = esp_img.parent / "startup.nsh"
-        startup.write_text(f"\\EFI\\BOOT\\BOOTX64.EFI {cmdline}\n", encoding="utf-8")
-        common.run([mcopy, "-i", str(esp_img), str(startup), "::/EFI/BOOT/startup.nsh"])
-        if vmlinuz and vmlinuz.is_file():
-            common.run([mcopy, "-i", str(esp_img), str(vmlinuz), "::/EFI/BOOT/BOOTX64.EFI"])
-        if initrd and initrd.is_file():
-            common.run([mcopy, "-i", str(esp_img), str(initrd), "::/EFI/BOOT/initrd.cpio"])
-    return True
-
-
 def assemble_uefi_disk_image(
     out_path: Path,
     plan: UefiImagePlan,
@@ -300,15 +518,39 @@ def assemble_uefi_disk_image(
             entries_crc=entries_crc,
         )
 
+        cmdline = "console=ttyS0,115200 rdinit=/init quiet loglevel=3"
+        if plan.profile == "latitude5420":
+            cmdline += " mem_sleep_default=s2idle"
+
         with tempfile.TemporaryDirectory(prefix="kest-img-stage-", dir="/tmp") as td:
             td_path = Path(td)
             esp_img = td_path / "esp.fat32"
-            fat_populated = _populate_esp_fat32(
+            uki_used = False
+            boot_efi_bytes = b"KEST-EFI-STUB-PLACEHOLDER"
+            initrd_bytes: bytes | None = None
+
+            if vmlinuz and vmlinuz.is_file() and initrd and initrd.is_file():
+                uki_path = td_path / "BOOTX64.EFI"
+                if build_uki_efi(vmlinuz=vmlinuz, initrd=initrd, cmdline=cmdline, out_efi=uki_path):
+                    boot_efi_bytes = uki_path.read_bytes()
+                    uki_used = True
+                else:
+                    boot_efi_bytes = vmlinuz.read_bytes()
+                    initrd_bytes = initrd.read_bytes()
+            elif vmlinuz and vmlinuz.is_file():
+                boot_efi_bytes = vmlinuz.read_bytes()
+
+            if uki_used:
+                startup_nsh = b"\\EFI\\BOOT\\BOOTX64.EFI\r\n"
+            else:
+                startup_nsh = f"\\EFI\\BOOT\\BOOTX64.EFI initrd=\\EFI\\BOOT\\INITRD.IMG {cmdline}\r\n".encode("ascii")
+
+            build_fat32_esp(
                 esp_img,
                 plan.partitions[0].size_bytes,
-                vmlinuz=vmlinuz,
-                initrd=initrd,
-                profile=plan.profile,
+                boot_efi_bytes=boot_efi_bytes,
+                startup_nsh_bytes=startup_nsh,
+                initrd_bytes=initrd_bytes,
             )
 
             with tmp_path.open("wb") as out:
@@ -318,7 +560,6 @@ def assemble_uefi_disk_image(
                 out.write(prim_hdr)
                 out.write(entries)
 
-                # Write partition payloads at exact LBA offsets.
                 out.seek(plan.partitions[0].start_lba * SECTOR_SIZE)
                 out.write(esp_img.read_bytes())
 
@@ -359,7 +600,8 @@ def assemble_uefi_disk_image(
             "sha256_file": str(sha_path),
             "profile": plan.profile,
             "size_bytes": plan.total_bytes,
-            "esp_fat32": fat_populated,
+            "esp_fat32": True,
+            "uki": uki_used,
             "validation": validation,
             "partitions": [
                 {"name": p.name, "start_lba": p.start_lba, "end_lba": p.end_lba, "size_mb": p.size_bytes // (1024 * 1024)}
@@ -369,6 +611,105 @@ def assemble_uefi_disk_image(
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, Any]:
+    """Boot `img_path` through real QEMU OVMF UEFI firmware (NO `-kernel`/`-initrd`) and verify handoff."""
+    ovmf = find_ovmf_firmware()
+    if ovmf is None:
+        raise RuntimeError("OVMF UEFI firmware not found on host")
+    code_fd, vars_src = ovmf
+    qemu = shutil.which("qemu-system-x86_64")
+    if not qemu:
+        raise RuntimeError("qemu-system-x86_64 not found in PATH")
+
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="kest-uefi-boot-", dir="/tmp") as td:
+        vars_copy = Path(td) / "OVMF_VARS.fd"
+        shutil.copyfile(vars_src, vars_copy)
+
+        cmd = [
+            qemu,
+            "-machine",
+            "q35,accel=kvm:tcg",
+            "-cpu",
+            "host" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "qemu64",
+            "-m",
+            "512M",
+            "-display",
+            "none",
+            "-nodefaults",
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={code_fd}",
+            "-drive",
+            f"if=pflash,format=raw,file={vars_copy}",
+            "-drive",
+            f"if=virtio,format=raw,readonly=on,file={img_path}",
+            "-device",
+            "virtio-gpu-pci,xres=640,yres=480",
+            "-serial",
+            "stdio",
+        ]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stdin is not None
+        buf = bytearray()
+        saw_desktop = False
+        saw_init = False
+        try:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                rem = max(0.05, deadline - time.monotonic())
+                rlist, _, _ = select.select([proc.stdout], [], [], min(0.25, rem))
+                if rlist:
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    text = buf.decode("utf-8", errors="replace")
+                    if "KEST_DESKTOP_READY" in text:
+                        saw_desktop = True
+                    if "KEST_INIT_READY" in text:
+                        saw_init = True
+                        break
+                elif proc.poll() is not None:
+                    break
+
+            boot_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if saw_desktop and saw_init:
+                # Request clean poweroff over serial.
+                try:
+                    proc.stdin.write(b"POWEROFF\n")
+                    proc.stdin.flush()
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                return {
+                    "passed": True,
+                    "boot_ms": boot_ms,
+                    "ovmf_code": str(code_fd),
+                    "saw_desktop_ready": True,
+                    "saw_init_ready": True,
+                }
+
+            transcript = buf.decode("utf-8", errors="replace")[-1200:]
+            raise RuntimeError(
+                f"OVMF UEFI boot timed out after {timeout_s:.1f}s "
+                f"(desktop={saw_desktop}, init={saw_init}); serial tail:\n{transcript}"
+            )
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
 
 
 def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -394,6 +735,7 @@ def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser
         default=None,
         help="Output .img file path (defaults to .cache/kest/kest-<profile>.img).",
     )
+    p.add_argument("--verify-uefi", action="store_true", help="Boot the built .img under real QEMU OVMF UEFI firmware.")
     p.add_argument("--dry-run", action="store_true", help="Print planned GPT layout without writing disk image.")
     p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
@@ -403,6 +745,7 @@ def cmd_image(
     *,
     profile: str = "latitude5420",
     out_path: Path | None = None,
+    verify_uefi: bool = False,
     dry_run: bool = False,
     as_json: bool = False,
 ) -> int:
@@ -456,10 +799,15 @@ def cmd_image(
             data_ext4=data_path,
         )
 
+    if verify_uefi:
+        result["uefi_boot"] = verify_uefi_boot(target)
+
     if as_json:
         print(json.dumps(result, indent=2))
     else:
-        print(f"Built bootable UEFI image: {result['path']} ({result['size_bytes'] // (1024 * 1024)} MiB)")
+        print(f"Built bootable UEFI image: {result['path']} ({result['size_bytes'] // (1024 * 1024)} MiB, uki={result['uki']})")
         print(f"SHA-256: {result['sha256']}")
+        if "uefi_boot" in result:
+            print(f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> KEST_DESKTOP_READY)")
         print(f"Flash to USB: sudo dd if={result['path']} of=/dev/sdX bs=4M status=progress conv=fsync")
     return 0
