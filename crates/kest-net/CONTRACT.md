@@ -8,7 +8,7 @@ Implements Kest's zero-dependency networking stack: pure-Rust RTNETLINK wire cod
   - Core types (`types`): `Ipv4Addr`, `Ipv4Cidr`, `MacAddr`, `LinkOperState`, `LinkInfo`, `RouteEntry`, `DnsConfig`, `WifiState`, `NetStatus`, `NetSnapshot`, `MAX_DNS_SERVERS`, `MAX_SEARCH_DOMAINS`, `MAX_IFACE_NAME_LEN`
   - RTNETLINK codec (`netlink`): `NlMsgHeader`, `NlMsgType`, `RtAttr`, `LinkMessage`, `AddrMessage`, `RouteMessage`, `encode_getlink_dump`, `encode_newaddr_v4`, `encode_route_v4`, `decode_netlink_messages`
   - DHCPv4 codec & state machine (`dhcp`): `DhcpMessageType`, `DhcpPacket`, `DhcpLease`, `DhcpState`, `DhcpAction`, `DhcpConfig`, `DhcpClient`, `encode_dhcp_packet`, `decode_dhcp_packet`
-  - Backends (`backend`): `NetBackend`, `SimFaults`, `SimDhcpServer`, `SimNetBackend`, `PalNetBackend`
+  - Backends (`backend`, `linux`): `NetBackend`, `SimFaults`, `SimDhcpServer`, `SimNetBackend`, `PalNetBackend`, `LinuxNetBackend`
   - Manager (`manager`): `AddressMode`, `InterfacePolicy`, `NetManager` (`reconcile`, `tick`, `apply_static`, `start_dhcp`, `set_link_up`, `publish_state`, `write_resolv_conf`, `snapshot`)
   - Wi-Fi 6 (`wifi`): `WifiSecurity`, `WifiProfile`, `WifiScanResult`, `WifiManager` (`add_profile`, `remove_profile`, `ingest_scan`, `connect`, `disconnect`, `publish_state`)
 - Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, `/sys`, `std::fs`, or `std::time::Instant` — all time and storage cross `kest-pal` traits (`Clock`, `Storage`, `Net`).
