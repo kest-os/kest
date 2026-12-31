@@ -425,7 +425,7 @@ def build_core_rust_binaries(root: Path, work_dir: Path) -> dict[str, Path]:
     return bins
 
 
-def _pack_core_initrd(kest_init_bin: Path, version: str, out_path: Path) -> Path:
+def pack_core_initrd(kest_init_bin: Path, version: str, out_path: Path) -> Path:
     entry = tier2.CpioEntry
     entries = [
         entry("init", kest_init_bin.read_bytes(), 0o100755),
@@ -456,6 +456,9 @@ def _pack_core_initrd(kest_init_bin: Path, version: str, out_path: Path) -> Path
     ]
     out_path.write_bytes(tier2.build_newc_bytes(entries))
     return out_path
+
+
+_pack_core_initrd = pack_core_initrd
 
 
 def _collect_licenses_and_notices(
@@ -555,10 +558,13 @@ def _collect_licenses_and_notices(
     (source_dir / "NOTICES.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
-    """Build a complete, deterministic Kest Core 0.1 runnable directory at `out_dir`."""
+def stage_core_system_tree(
+    root: Path,
+    work: Path,
+    stage: Path,
+) -> dict[str, Any]:
+    """Populate `stage` with the verified Core 0.1 `/system` userland, binaries, CA bundle & catalog."""
     root = root.resolve()
-    out_dir = out_dir.resolve()
     manifest = load_manifest(root)
     version = manifest["version"]
     epoch = int(manifest["epoch"])
@@ -571,6 +577,136 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
     for name, pin in sorted(manifest["packages"].items()):
         verified_pkgs[name] = resolve_verified_package(name, pin, mirrors, keyring)
 
+    bins = build_core_rust_binaries(root, work / "rust")
+
+    usr = stage / "usr"
+    (usr / "bin").mkdir(parents=True, exist_ok=True)
+    (usr / "lib").mkdir(parents=True, exist_ok=True)
+    (usr / "share/kest/catalog").mkdir(parents=True, exist_ok=True)
+
+    # Enforce deterministic umask so host umask (e.g. 0077) can never leak into EROFS modes.
+    prev_umask = os.umask(0o022)
+    try:
+        # 1. Extract verified base POSIX + developer files into /system/usr
+        for pkg_name, members in sorted(manifest["base_files"].items()):
+            pkg_path = verified_pkgs[pkg_name]
+            subprocess.run(
+                [
+                    "bsdtar",
+                    "-xpf",
+                    str(pkg_path),
+                    "-C",
+                    str(stage),
+                    *["usr/" + m for m in members],
+                ],
+                check=True,
+            )
+    finally:
+        os.umask(prev_umask)
+
+    # 2. Library soname symlinks & convenience symlinks
+    for soname, target in sorted(manifest["lib_symlinks"].items()):
+        target_path = usr / "lib" / target
+        if not target_path.is_file():
+            raise RuntimeError(f"Missing symlink target usr/lib/{target} for {soname}")
+        link_path = usr / "lib" / soname
+        if link_path.exists() or link_path.is_symlink():
+            link_path.unlink()
+        link_path.symlink_to(target)
+
+    for link_rel, target in (
+        ("lib64", "lib"),
+        ("bin/sh", "bash"),
+        ("bin/cc", "tcc"),
+        ("lib/git-core/git-remote-https", "git-remote-http"),
+    ):
+        lp = usr / link_rel
+        if lp.exists() or lp.is_symlink():
+            lp.unlink()
+        lp.symlink_to(target)
+
+    # 3. Install Kest native static musl binaries into /system/usr/bin
+    shutil.copyfile(bins["kest"], usr / "bin/kest")
+    (usr / "bin/kest").chmod(0o755)
+    edit_link = usr / "bin/edit"
+    if edit_link.exists() or edit_link.is_symlink():
+        edit_link.unlink()
+    edit_link.symlink_to("kest")
+    shutil.copyfile(bins["kest-install"], usr / "bin/kest-install")
+    (usr / "bin/kest-install").chmod(0o755)
+
+    # 4. System metadata, readline inputrc, and hermetic Mozilla TLS CA bundle
+    (usr / "share/kest/inputrc").write_text(_INPUTRC, encoding="utf-8")
+    (usr / "lib/os-release").write_text(
+        f'NAME="Kest Core"\nID=kest\nVERSION_ID={version}\nPRETTY_NAME="Kest Core {version}"\n',
+        encoding="utf-8",
+    )
+    _extract_ca_bundle(usr)
+
+    # 5. Stage data-driven offline catalog into /system/usr/share/kest/catalog
+    catalog_dir = usr / "share/kest/catalog"
+    manifest_rows = ["# release\tbin\trel_path\tsha256\texec"]
+    catalog_audit_items: list[tuple[str, set[str], list[Path]]] = []
+    catalog_tmp = work / "catalog-check"
+    for pkg_def in manifest["catalog"]:
+        rel_name = pkg_def["release"]
+        bin_name = pkg_def["bin"]
+        pkg_tmp = catalog_tmp / rel_name
+        pkg_tmp.mkdir(parents=True, exist_ok=True)
+        local_names: set[str] = set()
+        elf_paths: list[Path] = []
+        for fdef in pkg_def["files"]:
+            pkg_path = verified_pkgs[fdef["pkg"]]
+            data = subprocess.check_output(
+                ["bsdtar", "-xOf", str(pkg_path), "usr/" + fdef["src"]]
+            )
+            if not data:
+                raise RuntimeError(f"Empty catalog file {fdef['pkg']}:{fdef['src']}")
+            digest = sha256_bytes(data)
+            (catalog_dir / digest).write_bytes(data)
+            dest_rel = fdef["dest"]
+            exec_flag = "1" if fdef.get("exec") else "0"
+            manifest_rows.append(f"{rel_name}\t{bin_name}\t{dest_rel}\t{digest}\t{exec_flag}")
+            check_file = pkg_tmp / dest_rel
+            check_file.parent.mkdir(parents=True, exist_ok=True)
+            check_file.write_bytes(data)
+            local_names.add(Path(dest_rel).name)
+            if data.startswith(b"\x7fELF"):
+                elf_paths.append(check_file)
+        catalog_audit_items.append((rel_name, local_names, elf_paths))
+
+    (catalog_dir / "manifest.tsv").write_text("\n".join(manifest_rows) + "\n", encoding="utf-8")
+
+    # 6. Strict ELF DT_NEEDED audit across EVERY staged binary/library & catalog package!
+    elf_stats = verify_elf_closure(usr, catalog_audit_items)
+
+    # Normalize all staged directory and file permissions explicitly for cross-host reproducibility.
+    for item in sorted(stage.rglob("*")):
+        if item.is_symlink():
+            continue
+        if item.is_dir():
+            item.chmod(0o755)
+        elif item.is_file():
+            is_exec = bool(item.stat().st_mode & 0o111)
+            item.chmod(0o755 if is_exec else 0o644)
+
+    return {
+        "manifest": manifest,
+        "version": version,
+        "epoch": epoch,
+        "disk_uuid": disk_uuid,
+        "disk_size_mb": disk_size_mb,
+        "verified_pkgs": verified_pkgs,
+        "bins": bins,
+        "elf_stats": elf_stats,
+    }
+
+
+def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
+    """Build a complete, deterministic Kest Core 0.1 runnable directory at `out_dir`."""
+    root = root.resolve()
+    out_dir = out_dir.resolve()
+
     kernel_info = tier2.query_kernel_info(root)
     vmlinuz_src = Path(kernel_info["vmlinuz"])
     if not vmlinuz_src.is_file():
@@ -582,116 +718,16 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
 
     with tempfile.TemporaryDirectory(prefix="kest-core-build-") as td:
         work = Path(td)
-        bins = build_core_rust_binaries(root, work / "rust")
-
         stage = work / "system"
-        usr = stage / "usr"
-        (usr / "bin").mkdir(parents=True)
-        (usr / "lib").mkdir(parents=True)
-        (usr / "share/kest/catalog").mkdir(parents=True)
-
-        # Enforce deterministic umask so host umask (e.g. 0077) can never leak into EROFS modes.
-        prev_umask = os.umask(0o022)
-        try:
-            # 1. Extract verified base POSIX + developer files into /system/usr
-            for pkg_name, members in sorted(manifest["base_files"].items()):
-                pkg_path = verified_pkgs[pkg_name]
-                subprocess.run(
-                    [
-                        "bsdtar",
-                        "-xpf",
-                        str(pkg_path),
-                        "-C",
-                        str(stage),
-                        *["usr/" + m for m in members],
-                    ],
-                    check=True,
-                )
-        finally:
-            os.umask(prev_umask)
-
-        # 2. Library soname symlinks & convenience symlinks
-        for soname, target in sorted(manifest["lib_symlinks"].items()):
-            target_path = usr / "lib" / target
-            if not target_path.is_file():
-                raise RuntimeError(f"Missing symlink target usr/lib/{target} for {soname}")
-            link_path = usr / "lib" / soname
-            if link_path.exists() or link_path.is_symlink():
-                link_path.unlink()
-            link_path.symlink_to(target)
-
-        for link_rel, target in (
-            ("lib64", "lib"),
-            ("bin/sh", "bash"),
-            ("bin/cc", "tcc"),
-            ("lib/git-core/git-remote-https", "git-remote-http"),
-        ):
-            lp = usr / link_rel
-            if lp.exists() or lp.is_symlink():
-                lp.unlink()
-            lp.symlink_to(target)
-
-        # 3. Install Kest native static musl binaries into /system/usr/bin
-        shutil.copyfile(bins["kest"], usr / "bin/kest")
-        (usr / "bin/kest").chmod(0o755)
-        (usr / "bin/edit").symlink_to("kest")
-        shutil.copyfile(bins["kest-install"], usr / "bin/kest-install")
-        (usr / "bin/kest-install").chmod(0o755)
-
-        # 4. System metadata, readline inputrc, and hermetic Mozilla TLS CA bundle
-        (usr / "share/kest/inputrc").write_text(_INPUTRC, encoding="utf-8")
-        (usr / "lib/os-release").write_text(
-            f'NAME="Kest Core"\nID=kest\nVERSION_ID={version}\nPRETTY_NAME="Kest Core {version}"\n',
-            encoding="utf-8",
-        )
-        _extract_ca_bundle(usr)
-
-        # 5. Stage data-driven offline catalog into /system/usr/share/kest/catalog
-        catalog_dir = usr / "share/kest/catalog"
-        manifest_rows = ["# release\tbin\trel_path\tsha256\texec"]
-        catalog_audit_items: list[tuple[str, set[str], list[Path]]] = []
-        catalog_tmp = work / "catalog-check"
-        for pkg_def in manifest["catalog"]:
-            rel_name = pkg_def["release"]
-            bin_name = pkg_def["bin"]
-            pkg_tmp = catalog_tmp / rel_name
-            pkg_tmp.mkdir(parents=True, exist_ok=True)
-            local_names: set[str] = set()
-            elf_paths: list[Path] = []
-            for fdef in pkg_def["files"]:
-                pkg_path = verified_pkgs[fdef["pkg"]]
-                data = subprocess.check_output(
-                    ["bsdtar", "-xOf", str(pkg_path), "usr/" + fdef["src"]]
-                )
-                if not data:
-                    raise RuntimeError(f"Empty catalog file {fdef['pkg']}:{fdef['src']}")
-                digest = sha256_bytes(data)
-                (catalog_dir / digest).write_bytes(data)
-                dest_rel = fdef["dest"]
-                exec_flag = "1" if fdef.get("exec") else "0"
-                manifest_rows.append(f"{rel_name}\t{bin_name}\t{dest_rel}\t{digest}\t{exec_flag}")
-                check_file = pkg_tmp / dest_rel
-                check_file.parent.mkdir(parents=True, exist_ok=True)
-                check_file.write_bytes(data)
-                local_names.add(Path(dest_rel).name)
-                if data.startswith(b"\x7fELF"):
-                    elf_paths.append(check_file)
-            catalog_audit_items.append((rel_name, local_names, elf_paths))
-
-        (catalog_dir / "manifest.tsv").write_text("\n".join(manifest_rows) + "\n", encoding="utf-8")
-
-        # 6. Strict ELF DT_NEEDED audit across EVERY staged binary/library & catalog package!
-        elf_stats = verify_elf_closure(usr, catalog_audit_items)
-
-        # Normalize all staged directory and file permissions explicitly for cross-host reproducibility.
-        for item in sorted(stage.rglob("*")):
-            if item.is_symlink():
-                continue
-            if item.is_dir():
-                item.chmod(0o755)
-            elif item.is_file():
-                is_exec = bool(item.stat().st_mode & 0o111)
-                item.chmod(0o755 if is_exec else 0o644)
+        staged_info = stage_core_system_tree(root, work, stage)
+        manifest = staged_info["manifest"]
+        version = staged_info["version"]
+        epoch = staged_info["epoch"]
+        disk_uuid = staged_info["disk_uuid"]
+        disk_size_mb = staged_info["disk_size_mb"]
+        verified_pkgs = staged_info["verified_pkgs"]
+        bins = staged_info["bins"]
+        elf_stats = staged_info["elf_stats"]
 
         # 7. Assemble final deterministic bundle directory into a temp staging dir, then swap atomically
         staged_out = work / "bundle-out"

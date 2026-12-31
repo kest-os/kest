@@ -49,6 +49,7 @@ pub struct BootConfig {
     pub system_mount: String,
     pub flush_interval_ns: u64,
     pub shutdown_grace_ns: u64,
+    pub dev_wait_ms: u64,
     pub fail_trial_health: bool,
     pub allow_unmounted_ab_promotion: bool,
 }
@@ -67,6 +68,7 @@ impl Default for BootConfig {
             system_mount: String::from("/system"),
             flush_interval_ns: DEFAULT_FLUSH_INTERVAL_NS,
             shutdown_grace_ns: DEFAULT_SHUTDOWN_GRACE_NS,
+            dev_wait_ms: 0,
             fail_trial_health: false,
             allow_unmounted_ab_promotion: false,
         }
@@ -93,6 +95,19 @@ impl BootConfig {
         if let Ok(d) = std::env::var("KEST_SYSTEM_DEV_B") {
             cfg.system_device_b = (!d.is_empty()).then_some(d);
         }
+        let uses_partlabel = [
+            cfg.data_device.as_deref(),
+            cfg.system_device_a.as_deref(),
+            cfg.system_device_b.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|s| s.starts_with("PARTLABEL:"));
+        cfg.dev_wait_ms = std::env::var("KEST_DEV_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(if uses_partlabel { 10_000 } else { 0 })
+            .min(60_000);
         cfg
     }
 
@@ -143,6 +158,28 @@ fn ok_or_exists(r: Result<()>) -> Result<()> {
     }
 }
 
+fn resolve_device_spec<P: Pal>(pal: &mut P, spec: &str, wait_ms: u64) -> Result<Option<String>> {
+    let deadline = pal
+        .now_monotonic_ns()
+        .saturating_add(wait_ms.saturating_mul(1_000_000));
+    loop {
+        let resolved = if let Some(label) = spec.strip_prefix("PARTLABEL:") {
+            pal.resolve_partlabel(label)?
+        } else {
+            Some(spec.to_owned())
+        };
+        if let Some(path) = resolved
+            && pal.exists(&path)?
+        {
+            return Ok(Some(path));
+        }
+        if pal.now_monotonic_ns() >= deadline {
+            return Ok(None);
+        }
+        pal.sleep_ns(25_000_000);
+    }
+}
+
 /// Execute Kest's deterministic early-boot sequence strictly through `kest-pal`.
 pub fn early_boot<P: Pal>(pal: &mut P, config: BootConfig) -> Result<InitRuntime> {
     let t0 = pal.now_monotonic_ns();
@@ -179,32 +216,39 @@ pub fn early_boot<P: Pal>(pal: &mut P, config: BootConfig) -> Result<InitRuntime
     };
 
     summary.mode = match config.data_device.as_deref() {
-        Some(dev) => match pal.exists(dev) {
-            Ok(true) => match pal.mount(dev, &config.data_root, "ext4", tmp_fl, "") {
-                Ok(()) => {
-                    summary.mounted_data_blk = true;
-                    let m = format!("mounted {dev} on {}", config.data_root);
-                    logs.info(pal.now_monotonic_ns(), "boot", &m);
-                    BootMode::Persistent
-                }
-                Err(e) => {
-                    let m = format!("data mount {dev}: {e}");
+        Some(spec) => {
+            let wait = if config.data_device_explicit || spec.starts_with("PARTLABEL:") {
+                config.dev_wait_ms
+            } else {
+                0
+            };
+            match resolve_device_spec(pal, spec, wait) {
+                Ok(Some(dev)) => match pal.mount(&dev, &config.data_root, "ext4", tmp_fl, "") {
+                    Ok(()) => {
+                        summary.mounted_data_blk = true;
+                        let m = format!("mounted {dev} on {}", config.data_root);
+                        logs.info(pal.now_monotonic_ns(), "boot", &m);
+                        BootMode::Persistent
+                    }
+                    Err(e) => {
+                        let m = format!("data mount {dev}: {e}");
+                        logs.error(pal.now_monotonic_ns(), "boot", &m);
+                        BootMode::Degraded
+                    }
+                },
+                Ok(None) if config.data_device_explicit => {
+                    let m = format!("data device {spec} missing");
                     logs.error(pal.now_monotonic_ns(), "boot", &m);
                     BootMode::Degraded
                 }
-            },
-            Ok(false) if config.data_device_explicit => {
-                let m = format!("data device {dev} missing");
-                logs.error(pal.now_monotonic_ns(), "boot", &m);
-                BootMode::Degraded
+                Ok(None) => BootMode::Ephemeral,
+                Err(e) => {
+                    let m = format!("data device {spec}: {e}");
+                    logs.error(pal.now_monotonic_ns(), "boot", &m);
+                    BootMode::Degraded
+                }
             }
-            Ok(false) => BootMode::Ephemeral,
-            Err(e) => {
-                let m = format!("data device {dev}: {e}");
-                logs.error(pal.now_monotonic_ns(), "boot", &m);
-                BootMode::Degraded
-            }
-        },
+        }
         None if config.data_device_explicit => {
             logs.error(pal.now_monotonic_ns(), "boot", "data device unset");
             BootMode::Degraded
@@ -244,10 +288,10 @@ pub fn early_boot<P: Pal>(pal: &mut P, config: BootConfig) -> Result<InitRuntime
     };
 
     let any_sys_dev = config.system_device_a.is_some() || config.system_device_b.is_some();
-    if let Some(dev) = config.system_device_for(selected_slot) {
+    if let Some(spec) = config.system_device_for(selected_slot) {
         let ts = pal.now_monotonic_ns();
-        match pal.exists(dev) {
-            Ok(true) => match ab.mount_system_ro(pal, dev, &config.system_mount) {
+        match resolve_device_spec(pal, spec, config.dev_wait_ms) {
+            Ok(Some(dev)) => match ab.mount_system_ro(pal, &dev, &config.system_mount) {
                 Ok(()) => {
                     summary.mounted_system_ro = true;
                     logs.info(ts, "boot", &format!("mounted ro {dev}"));
@@ -256,9 +300,9 @@ pub fn early_boot<P: Pal>(pal: &mut P, config: BootConfig) -> Result<InitRuntime
                     logs.error(ts, "boot", &format!("system ro {dev}: {e}"));
                 }
             },
-            Ok(false) => {}
+            Ok(None) => {}
             Err(e) => {
-                logs.error(ts, "boot", &format!("system dev {dev}: {e}"));
+                logs.error(ts, "boot", &format!("system dev {spec}: {e}"));
             }
         }
     }

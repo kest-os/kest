@@ -35,12 +35,23 @@ required_builtin = [
   "BACKLIGHT_CLASS_DEVICE",
   "INPUT_EVDEV",
   "KEYBOARD_ATKBD",
+  "SYSFB_SIMPLEFB",
+  "DRM_SIMPLEDRM",
+  "DRM_FBDEV_EMULATION",
+  "FRAMEBUFFER_CONSOLE",
+  "NVME_CORE",
+  "BLK_DEV_NVME",
+  "USB_XHCI_HCD",
+  "USB_XHCI_PCI",
+  "BLK_DEV_SD",
+  "USB_STORAGE",
+  "USB_UAS",
+  "USB_HID",
 ]
 
 required_enabled = [
   # Graphics (Intel Iris Xe)
   "DRM_I915",
-  "DRM_FBDEV_EMULATION",
   # Wi-Fi 6 & Bluetooth (AX201 / AX210)
   "CFG80211",
   "MAC80211",
@@ -62,14 +73,9 @@ required_enabled = [
   "MFD_INTEL_LPSS_PCI",
   "I2C_DESIGNWARE_PLATFORM",
   "I2C_HID_ACPI",
-  # Storage & USB-C (NVMe + xHCI + UCSI)
-  "NVME_CORE",
-  "BLK_DEV_NVME",
-  "USB_XHCI_HCD",
-  "USB_XHCI_PCI",
+  # USB-C (UCSI; NVMe & xHCI/USB storage are required_builtin above)
   "TYPEC_UCSI",
   "UCSI_ACPI",
-  "USB_STORAGE",
   # Power & Thermal
   "ACPI_BATTERY",
   "ACPI_AC",

@@ -103,6 +103,62 @@ class UefiImageBuilderTests(unittest.TestCase):
             self.assertEqual(meta["module_count"], 1)
             self.assertEqual(meta["firmware_count"], 0)
 
+    def test_uefi_cmdline_splits_latitude5420_core_tty0_from_kvm_harness(self) -> None:
+        lat_cmd = image.build_uefi_cmdline("latitude5420")
+        self.assertIn("console=tty0", lat_cmd)
+        self.assertIn("KEST_CORE=1", lat_cmd)
+        self.assertIn("KEST_TERM=linux", lat_cmd)
+        self.assertIn("KEST_SYSTEM_DEV_A=PARTLABEL:KEST_SYS_A", lat_cmd)
+        self.assertIn("KEST_DATA_DEV=PARTLABEL:KEST_DATA", lat_cmd)
+        self.assertIn("mem_sleep_default=s2idle", lat_cmd)
+
+        kvm_cmd = image.build_uefi_cmdline("kvm")
+        self.assertIn("console=ttyS0,115200", kvm_cmd)
+        self.assertIn("KEST_ATTACH_SCX=1", kvm_cmd)
+        self.assertNotIn("KEST_CORE=1", kvm_cmd)
+
+    def test_base_stage_places_modules_and_firmware_under_usr_lib(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kest-stage-test-", dir="/tmp") as td:
+            td_path = Path(td)
+            base_stage = td_path / "core"
+            (base_stage / "usr" / "bin").mkdir(parents=True)
+            fake_mod = td_path / "mods"
+            ko_dir = fake_mod / "lib" / "modules" / "6.18.71" / "kernel"
+            ko_dir.mkdir(parents=True)
+            (ko_dir / "i915.ko").write_bytes(b"FAKE-KO")
+            fake_fw = td_path / "fw"
+            (fake_fw / "i915").mkdir(parents=True)
+            (fake_fw / "i915" / "tgl_dmc_ver2_12.bin.zst").write_bytes(b"DMC")
+            erofs_out = td_path / "sys.erofs"
+            with mock.patch.object(
+                image,
+                "collect_firmware_files",
+                return_value=[("i915/tgl_dmc_ver2_12.bin.zst", fake_fw / "i915" / "tgl_dmc_ver2_12.bin.zst")],
+            ):
+                meta = image.build_system_erofs_image(
+                    erofs_out,
+                    profile="latitude5420",
+                    modules_dir=fake_mod,
+                    manifest_path=REPO_ROOT / "kernel" / "latitude5420.toml",
+                    base_stage=base_stage,
+                )
+            self.assertEqual(meta["module_count"], 1)
+            self.assertEqual(meta["firmware_count"], 1)
+            self.assertTrue((base_stage / "usr" / "lib" / "modules" / "6.18.71" / "kernel" / "i915.ko").is_file())
+            self.assertTrue((base_stage / "usr" / "lib" / "firmware" / "i915" / "tgl_dmc_ver2_12.bin.zst").is_file())
+
+    def test_ppm_non_black_pixels_validates_header_and_counts_pixels(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kest-ppm-test-", dir="/tmp") as td:
+            p = Path(td) / "frame.ppm"
+            p.write_bytes(b"P6\n2 1\n255\n\x00\x00\x00\xff\x10\x00")
+            self.assertEqual(image._ppm_non_black_pixels(p), 1)
+            p.write_bytes(b"P6\n2 1\n")
+            with self.assertRaises(ValueError):
+                image._ppm_non_black_pixels(p)
+            p.write_bytes(b"NOTPPM")
+            with self.assertRaises(ValueError):
+                image._ppm_non_black_pixels(p)
+
 
 if __name__ == "__main__":
     unittest.main()

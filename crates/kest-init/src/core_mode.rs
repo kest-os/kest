@@ -302,10 +302,20 @@ fn make_login_spec(id: ServiceId) -> ServiceSpec {
     spec.max_crashes_in_window = 1000;
     spec.backoff_initial_ns = 10_000_000;
     spec.backoff_max_ns = 250_000_000;
+    let term = std::env::var("KEST_TERM")
+        .ok()
+        .filter(|t| {
+            !t.is_empty()
+                && t.len() <= 64
+                && !t.starts_with(['.', '-'])
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+        })
+        .unwrap_or_else(|| String::from("xterm-256color"));
     let env_part = format!(
         "-c /usr/bin/env -i -C {CORE_HOME} \
          PATH=/usr/bin:{CORE_HOME}/.local/share/kest/current/bin \
-         HOME={CORE_HOME} USER=dev TERM=xterm-256color LC_ALL=C.UTF-8 \
+         HOME={CORE_HOME} USER=dev TERM={term} LC_ALL=C.UTF-8 \
          INPUTRC=/usr/share/kest/inputrc PAGER=less EDITOR=edit \
          GIT_SSL_CAINFO=/usr/share/ca-bundle.crt SSL_CERT_FILE=/usr/share/ca-bundle.crt"
     );

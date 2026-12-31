@@ -1234,6 +1234,46 @@ impl Storage for LinuxPal {
         }
         Ok(())
     }
+
+    fn resolve_partlabel(&self, label: &str) -> Result<Option<String>> {
+        self.check_sandbox_access(CapabilityKind::ReadPath, "/sys/class/block", false)?;
+        if label.is_empty() || label.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(Error::InvalidInput);
+        }
+        let Ok(rd) = fs::read_dir("/sys/class/block") else {
+            return Ok(None);
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let Ok(text) = fs::read_to_string(entry.path().join("uevent")) else {
+                continue;
+            };
+            let (mut devname, mut devtype, mut partname) = (None, None, None);
+            for line in text.lines() {
+                if let Some(v) = line.strip_prefix("DEVNAME=") {
+                    devname = Some(v.trim());
+                } else if let Some(v) = line.strip_prefix("DEVTYPE=") {
+                    devtype = Some(v.trim());
+                } else if let Some(v) = line.strip_prefix("PARTNAME=") {
+                    partname = Some(v.trim());
+                }
+            }
+            if devtype == Some("partition")
+                && partname == Some(label)
+                && let Some(name) = devname
+                && !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Ok(Some(format!("/dev/{name}")));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl LinuxPal {

@@ -78,7 +78,7 @@ Every crate in `crates/` maintains a 1-page `CONTRACT.md` (<=80 lines), `#![deny
 | Crate | Role | LOC Budget |
 |---|---|---|
 | `kest-proto` | Shared wire framing, state schema, error types (`no_std` core) | 1,500 |
-| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + pure-Rust BPF `kest_scx`); **only** crate allowed syscalls, `ioctl`s, `/proc`, `/sys`, or audited `unsafe` | 4,850 |
+| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + pure-Rust BPF `kest_scx`); **only** crate allowed syscalls, `ioctl`s, `/proc`, `/sys`, or audited `unsafe` | 4,920 |
 | `kest-state` | Transactional single source of truth for OS and user settings (CRC-32 + A/B atomic `fsync`, live subscriptions) | 2,000 |
 | `kest-store` | Immutable A/B EROFS base image management, automatic rollback on failed boot, content-addressed blob store, `/data` durability | 2,000 |
 | `kest-cap` | Least-privilege capability broker (Landlock + seccomp + namespaces) and 9 live kernel escape probes | 2,500 |
