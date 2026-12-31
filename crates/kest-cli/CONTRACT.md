@@ -9,6 +9,7 @@ Implements Kest's single unified user command (`kest`) covering transactional `k
   - Library executor (`exec`): `CliContext`, `execute_command` (deterministic execution over `Pal`, `StateStore`, `AppManager`, `CapBroker`, `AbStore`)
   - PID 1 control client (`control`): `DEFAULT_INIT_SOCK`, `socket_path`, `request`
   - Tool profile engine (`profile`): `Catalog`, `CatalogPackage`, `CatalogEntry`, `ProfileStore`, `EMPTY_PROFILE`, `compare_versions`, `parse_profile_text`, `format_profile`, `lock_root`, `current_generation`, `generation_profile`, `generation_parent`, `list_history`
+  - Online repository CLI (`repo_cmd`): `repo_cache_root`, `run_repo_sync`, `run_search` (`kest repo sync` and `kest search [--offline|--sync] <query>` backed by `kest-apps` signed Arch repository verification)
   - User session & settings (`session`): `open_user_state`, `get_setting`, `set_setting`, `delete_setting`, `list_settings`, `run_login`, `run_edit`
   - Binary (`kest`): static musl executable installed as `/usr/bin/kest` with `argv[0]` dispatch (`edit`, catalog tool symlinks) and full Core 0.1 subcommands.
 - Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, or `/sys`.
@@ -23,7 +24,7 @@ Implements Kest's single unified user command (`kest`) covering transactional `k
 
 ## 4. Explicit Non-Goals
 - Direct Linux syscalls, `unsafe` code, setuid privilege escalation, or D-Bus/systemd dependencies.
-- Network package downloads or arbitrary dependency solving (0.1 uses a pinned, verified offline catalog).
+- `pacman`, Nix, AUR helpers, or untrusted unsigned package installation.
 
 ## 5. LOC Budget
-LOC budget: 1800
+LOC budget: 2050

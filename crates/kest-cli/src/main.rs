@@ -14,6 +14,7 @@ use kest_cli::profile::{
     format_profile, generation_parent, generation_profile, launcher_bin, list_history, lock_root,
     parse_profile_text, user_root,
 };
+use kest_cli::repo_cmd;
 use kest_cli::session;
 
 const KEST_VERSION: &str = "Kest Core 0.1.0";
@@ -40,6 +41,8 @@ Transactional Settings (kest-state):
 
 Transactional Tool Profiles (content-addressed generations):
   kest available                   List bundled versioned tools in offline catalog
+  kest search [--offline|--sync] <query>  Search verified repo indexes and offline catalog
+  kest repo sync                   Fetch and verify signed Arch core/extra repo indexes
   kest list | export               Show active tool profile
   kest install <pkg[@ver]>         Install or repair a tool (atomic generation switch)
   kest update [pkg]                Upgrade installed tool(s) to latest catalog version
@@ -272,6 +275,8 @@ fn run() -> CliResult<()> {
             }
             Ok(())
         }
+        ["repo", "sync"] => repo_cmd::run_repo_sync().map(|_| ()),
+        ["search", rest @ ..] => repo_cmd::run_search(rest),
         ["get", "sched.mode"] => {
             let reply = control::request("SCHED_STATUS")?;
             let policy = reply
