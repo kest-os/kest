@@ -70,6 +70,8 @@ def test_phase3_apps_audio_and_data_preservation(
                 kv1 = tier2_phase2._parse_kv_fields(ready1)
                 if kv1.get("restarts") != "0":
                     raise AssertionError(f"Boot 1 unexpected restarts: {ready1!r}")
+                if kv1.get("sched_ext") != "enabled:kest_scx":
+                    raise AssertionError(f"Expected boot-time kest_scx active, got {ready1!r}")
 
                 ping_reply = vm.send_and_expect("PING", lambda ln: ln == "PONG" or ln.startswith("ERR "), timeout_s=3.0)
                 if ping_reply != "PONG":
@@ -112,14 +114,6 @@ def test_phase3_apps_audio_and_data_preservation(
                 if int(wl_kv.get("client_pixels", "0")) < 1000:
                     raise AssertionError(f"Expected >= 1000 composited Wayland client pixels, got {wl_reply!r}")
 
-                scx_att = vm.send_and_expect(
-                    "SCX_ATTACH",
-                    lambda ln: ln.startswith("SCX_OK ") or ln.startswith("ERR "),
-                    timeout_s=5.0,
-                )
-                if scx_att != "SCX_OK state=enabled:kest_scx":
-                    raise AssertionError(f"SCX_ATTACH failed: {scx_att!r}")
-
                 scx_det = vm.send_and_expect(
                     "SCX_DETACH",
                     lambda ln: ln.startswith("SCX_OK ") or ln.startswith("ERR "),
@@ -127,6 +121,14 @@ def test_phase3_apps_audio_and_data_preservation(
                 )
                 if scx_det != "SCX_OK state=disabled":
                     raise AssertionError(f"SCX_DETACH failed: {scx_det!r}")
+
+                scx_att = vm.send_and_expect(
+                    "SCX_ATTACH",
+                    lambda ln: ln.startswith("SCX_OK ") or ln.startswith("ERR "),
+                    timeout_s=5.0,
+                )
+                if scx_att != "SCX_OK state=enabled:kest_scx":
+                    raise AssertionError(f"SCX_ATTACH failed: {scx_att!r}")
 
                 tier2_phase2._poweroff_desktop_and_wait(vm, timeout_s=5.0)
                 prior_serials.append(vm.serial.transcript())
@@ -147,6 +149,8 @@ def test_phase3_apps_audio_and_data_preservation(
                 kv2 = tier2_phase2._parse_kv_fields(ready2)
                 if kv2.get("restarts") != "0":
                     raise AssertionError(f"Boot 2 unexpected restarts: {ready2!r}")
+                if kv2.get("sched_ext") != "enabled:kest_scx":
+                    raise AssertionError(f"Boot 2 expected kest_scx active, got {ready2!r}")
 
                 tier2_phase2._poweroff_desktop_and_wait(vm, timeout_s=5.0)
                 prior_serials.append(vm.serial.transcript())

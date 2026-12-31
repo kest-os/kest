@@ -2,7 +2,7 @@
 
 use kest_apps::AppManager;
 use kest_cap::CapBroker;
-use kest_pal::{Clock, Process, Storage};
+use kest_pal::{Clock, Power, Process, Storage};
 use kest_proto::{Error, Result};
 use kest_state::{OwnedStateValue, StateStore};
 use kest_store::AbStore;
@@ -74,7 +74,7 @@ pub fn format_state_value(val: &OwnedStateValue) -> String {
 }
 
 /// Parse `argv` (excluding `argv[0]`) and execute against `ctx`.
-pub fn run_argv<P: Storage + Clock + Process, S: AsRef<str>>(
+pub fn run_argv<P: Storage + Clock + Process + Power, S: AsRef<str>>(
     ctx: &mut CliContext<'_, P>,
     argv: &[S],
 ) -> CliOutput {
@@ -85,7 +85,7 @@ pub fn run_argv<P: Storage + Clock + Process, S: AsRef<str>>(
 }
 
 /// Execute a parsed [`Command`] against `ctx`.
-pub fn execute_command<P: Storage + Clock + Process>(
+pub fn execute_command<P: Storage + Clock + Process + Power>(
     ctx: &mut CliContext<'_, P>,
     cmd: Command,
 ) -> CliOutput {
@@ -95,7 +95,7 @@ pub fn execute_command<P: Storage + Clock + Process>(
     }
 }
 
-fn try_execute<P: Storage + Clock + Process>(
+fn try_execute<P: Storage + Clock + Process + Power>(
     ctx: &mut CliContext<'_, P>,
     cmd: Command,
 ) -> Result<String> {
@@ -230,14 +230,36 @@ fn try_execute<P: Storage + Clock + Process>(
             let rev = ctx.store.commit(ctx.pal, tx)?;
             Ok(format!("audio.muted = {muted} (rev {})\n", rev.0))
         }
+        Command::SchedStatus => {
+            let policy = state_str(ctx.store, "sched.mode", "scx");
+            let live = ctx
+                .pal
+                .sched_ext_state()
+                .unwrap_or_else(|_| String::from("unavailable"));
+            Ok(format!("policy={policy}\nsched_ext={live}\n"))
+        }
+        Command::SchedSet { mode } => {
+            let mut tx = ctx.store.begin();
+            tx.set("sched.mode", OwnedStateValue::text(mode.as_str())?)?;
+            let rev = ctx.store.commit(ctx.pal, tx)?;
+            Ok(format!("sched.mode = {} (rev {})\n", mode.as_str(), rev.0))
+        }
         Command::Diag => {
             let rev = ctx.store.revision().0;
             let keys = ctx.store.len();
             let apps = ctx.apps.list().len();
             let active_leases = ctx.broker.active_lease_count();
             let net = state_str(ctx.store, "net.status", "offline");
+            let scx = ctx
+                .pal
+                .sched_ext_state()
+                .unwrap_or_else(|_| String::from("unavailable"));
+            let mem = match ctx.pal.memory_stats() {
+                Ok(m) => format!("{} / {} MB", m.used_kb() / 1024, m.total_kb / 1024),
+                Err(_) => String::from("unavailable"),
+            };
             Ok(format!(
-                "kest_diag:\n  state_rev={rev}\n  state_keys={keys}\n  installed_apps={apps}\n  active_leases={active_leases}\n  net_status={net}\n"
+                "kest_diag:\n  state_rev={rev}\n  state_keys={keys}\n  installed_apps={apps}\n  active_leases={active_leases}\n  net_status={net}\n  sched_ext={scx}\n  mem_used={mem}\n"
             ))
         }
     }

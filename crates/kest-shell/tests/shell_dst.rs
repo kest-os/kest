@@ -62,6 +62,8 @@ fn setup_desktop(pal: &SimPal, pin: &str) -> (Compositor, DesktopShell, OutputId
         battery_charging: true,
         network_label: String::from("WiFi"),
         volume_pct: 65,
+        sched_label: None,
+        ram_used_mb: None,
     };
     (comp, shell, oid, status)
 }

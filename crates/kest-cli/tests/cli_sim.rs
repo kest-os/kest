@@ -60,6 +60,26 @@ fn cli_settings_audio_net_and_diag_roundtrip() {
     let r = run_argv(&mut ctx, &["diag"]);
     assert_eq!(r.exit_code, 0);
     assert!(r.stdout.contains("net_status=online"));
+    assert!(r.stdout.contains("sched_ext=disabled"));
+    assert!(r.stdout.contains("mem_used=23 / 512 MB"));
+
+    // Scheduler policy commands (`kest sched`, `kest sched eevdf`, `kest sched scx`)
+    let r = run_argv(&mut ctx, &["sched"]);
+    assert_eq!(r.exit_code, 0);
+    assert!(r.stdout.contains("policy=scx"));
+    assert!(r.stdout.contains("sched_ext=disabled"));
+
+    let r = run_argv(&mut ctx, &["sched", "eevdf"]);
+    assert_eq!(r.exit_code, 0);
+    assert!(r.stdout.contains("sched.mode = eevdf"));
+    let r = run_argv(&mut ctx, &["sched", "status"]);
+    assert_eq!(r.exit_code, 0);
+    assert!(r.stdout.contains("policy=eevdf"));
+
+    let r = run_argv(&mut ctx, &["sched", "scx"]);
+    assert_eq!(r.exit_code, 0);
+    assert!(r.stdout.contains("sched.mode = scx"));
+    assert_eq!(run_argv(&mut ctx, &["sched", "invalid"]).exit_code, 2);
 
     // Usage error returns exit code 2
     let bad = run_argv(&mut ctx, &["audio", "volume", "999"]);

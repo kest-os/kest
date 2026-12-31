@@ -126,6 +126,8 @@ pub fn deterministic_status() -> SystemStatus {
         battery_charging: false,
         network_label: String::from("eth0"),
         volume_pct: 75,
+        sched_label: None,
+        ram_used_mb: None,
     }
 }
 
@@ -167,6 +169,16 @@ fn term_theme_for(mode: ThemeMode) -> TermTheme {
     }
 }
 
+fn sched_badge_from_state(state: &str) -> Option<String> {
+    if state.starts_with("enabled:") {
+        Some(String::from("SCX"))
+    } else if state == "disabled" {
+        Some(String::from("EEVDF"))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TermTexKey {
     tw: u32,
@@ -205,6 +217,8 @@ pub struct DesktopSession {
     cursor_y: i32,
     battery_pct: Option<u8>,
     battery_charging: bool,
+    sched_label: Option<String>,
+    ram_used_mb: Option<u32>,
     frame_count: u64,
     restarts: u64,
     width: u32,
@@ -282,6 +296,8 @@ impl DesktopSession {
             cursor_y: (height / 2) as i32,
             battery_pct: None,
             battery_charging: false,
+            sched_label: None,
+            ram_used_mb: None,
             frame_count: 0,
             restarts: 0,
             width,
@@ -509,6 +525,8 @@ impl DesktopSession {
                 battery_charging: self.battery_charging,
                 network_label,
                 volume_pct,
+                sched_label: self.sched_label.clone(),
+                ram_used_mb: self.ram_used_mb,
             }
         }
     }
@@ -519,6 +537,54 @@ impl DesktopSession {
             self.battery_pct = Some(st.percent.min(100));
             self.battery_charging = matches!(st.state, BatteryState::Charging | BatteryState::Full);
         }
+    }
+
+    /// Apply persisted `sched.mode` (`"scx"` default, or `"eevdf"`) to the live kernel scheduler.
+    /// Falls back safely to EEVDF if the kernel or sandbox does not permit `sched_ext`.
+    pub fn sync_scheduler_policy<P: Power>(&mut self, pal: &mut P) -> String {
+        let mode = match self.store.get("sched.mode") {
+            Some(OwnedStateValue::Text(s)) => s.as_str(),
+            _ => "scx",
+        };
+        if mode == "eevdf" {
+            let _ = pal.detach_sched_ext();
+        } else {
+            let _ = pal.attach_sched_ext();
+        }
+        let raw = pal
+            .sched_ext_state()
+            .unwrap_or_else(|_| String::from("unavailable"));
+        let state = raw.split_whitespace().collect::<Vec<_>>().join("_");
+        let state = if state.is_empty() {
+            String::from("unavailable")
+        } else {
+            state
+        };
+        self.sched_label = sched_badge_from_state(&state);
+        state
+    }
+
+    /// Refresh live battery, RAM, and `sched_ext` top-bar telemetry; returns `true` if changed.
+    pub fn update_system_telemetry<P: Power>(&mut self, pal: &P) -> bool {
+        let prev = (
+            self.battery_pct,
+            self.battery_charging,
+            self.ram_used_mb,
+            self.sched_label.clone(),
+        );
+        self.update_battery_status(pal);
+        if let Ok(mem) = pal.memory_stats() {
+            self.ram_used_mb = Some((mem.used_kb() / 1024).min(u64::from(u32::MAX)) as u32);
+        }
+        if let Ok(st) = pal.sched_ext_state() {
+            self.sched_label = sched_badge_from_state(&st);
+        }
+        prev != (
+            self.battery_pct,
+            self.battery_charging,
+            self.ram_used_mb,
+            self.sched_label.clone(),
+        )
     }
 
     fn commit_media_key<P: Storage + Clock>(
@@ -691,12 +757,15 @@ impl DesktopSession {
 
     /// Execute an interactive command line inside the focused terminal via `kest-cli`,
     /// printing output directly to the VT100 grid and applying live `StateStore` changes.
-    pub fn exec_terminal_line<P: Storage + Clock + Process>(
+    pub fn exec_terminal_line<P: Storage + Clock + Process + Power>(
         &mut self,
         line: &str,
         pal: &mut P,
     ) -> Result<()> {
+        let prev_rev = self.store.revision();
+        let prev_sched = self.store.get("sched.mode").cloned();
         let trimmed = line.trim();
+        let mut sched_cmd = false;
         let output = if trimmed.is_empty() {
             String::new()
         } else if trimmed == "clear" {
@@ -715,6 +784,7 @@ impl DesktopSession {
             } else {
                 &parts[..]
             };
+            sched_cmd = argv.first() == Some(&"sched");
             if self.apps.is_none() {
                 self.apps = DataStore::open_default(pal)
                     .ok()
@@ -739,9 +809,14 @@ impl DesktopSession {
             }
         };
 
-        // Immediately sync any live StateStore changes (theme, layout, audio, etc.) with 0 restarts.
+        // Immediately sync any live StateStore changes (theme, layout, audio, scheduler) with 0 restarts.
         self.compositor.apply_state_store(&self.store, pal);
         self.shell.apply_state_store(&self.store);
+        if self.store.revision() != prev_rev
+            && (sched_cmd || self.store.get("sched.mode") != prev_sched.as_ref())
+        {
+            let _ = self.sync_scheduler_policy(pal);
+        }
 
         if let Some(term) = self.focused_terminal_mut() {
             if !output.is_empty() {
