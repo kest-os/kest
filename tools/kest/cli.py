@@ -199,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             profile=args.profile,
             out_path=args.out,
             verify_uefi=args.verify_uefi,
+            verify_install=args.verify_install,
             dry_run=args.dry_run,
             as_json=args.json,
         )

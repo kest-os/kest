@@ -271,3 +271,208 @@ pub fn validate_gpt_header(header: &[u8; 512], entries: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+fn read_u64_le(buf: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(buf[off..off + 8].try_into().unwrap_or([0; 8]))
+}
+
+fn decode_utf16le_name(raw: &[u8]) -> String {
+    let mut units = Vec::with_capacity(36);
+    for &[lo, hi] in raw.as_chunks::<2>().0 {
+        let u = u16::from_le_bytes([lo, hi]);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// Parse and CRC-32 verify a primary GPT header + 128-entry partition array into a [`DiskPlan`].
+pub fn parse_gpt_table(primary_header: &[u8; 512], entries: &[u8]) -> Result<DiskPlan> {
+    let num_entries = u32::from_le_bytes(primary_header[80..84].try_into().unwrap_or([0; 4]));
+    let entry_size = u32::from_le_bytes(primary_header[84..88].try_into().unwrap_or([0; 4]));
+    if entry_size < GPT_ENTRY_SIZE
+        || num_entries == 0
+        || (num_entries as usize)
+            .checked_mul(entry_size as usize)
+            .is_none_or(|need| entries.len() != need)
+    {
+        return Err(Error::CorruptFrame);
+    }
+    validate_gpt_header(primary_header, entries)?;
+
+    let my_lba = read_u64_le(primary_header, 24);
+    let alternate_lba = read_u64_le(primary_header, 32);
+    let first_usable_lba = read_u64_le(primary_header, 40);
+    let last_usable_lba = read_u64_le(primary_header, 48);
+    let entries_lba = read_u64_le(primary_header, 72);
+    let total_sectors = alternate_lba.checked_add(1).ok_or(Error::CorruptFrame)?;
+    let array_sectors = (entries.len() as u64).div_ceil(SECTOR_SIZE);
+    let min_first = 2u64.checked_add(array_sectors).ok_or(Error::CorruptFrame)?;
+    let max_last = alternate_lba
+        .checked_sub(array_sectors)
+        .and_then(|v| v.checked_sub(1))
+        .ok_or(Error::CorruptFrame)?;
+    if my_lba != 1
+        || entries_lba != 2
+        || first_usable_lba < min_first
+        || last_usable_lba > max_last
+        || first_usable_lba > last_usable_lba
+    {
+        return Err(Error::CorruptFrame);
+    }
+    let mut disk_guid = [0u8; 16];
+    disk_guid.copy_from_slice(&primary_header[56..72]);
+
+    let mut all_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut partitions = Vec::new();
+    for i in 0..(num_entries as usize) {
+        let base = i * (entry_size as usize);
+        let e = &entries[base..base + (GPT_ENTRY_SIZE as usize)];
+        if e[0..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let start_lba = read_u64_le(e, 32);
+        let end_lba = read_u64_le(e, 40);
+        if start_lba < first_usable_lba || end_lba > last_usable_lba || start_lba > end_lba {
+            return Err(Error::CorruptFrame);
+        }
+        all_ranges.push((start_lba, end_lba));
+        let name = decode_utf16le_name(&e[56..128]);
+        let kind = match name.as_str() {
+            "KEST_ESP" => PartitionKind::EfiSystem,
+            "KEST_SYS_A" => PartitionKind::KestSysA,
+            "KEST_SYS_B" => PartitionKind::KestSysB,
+            "KEST_DATA" => PartitionKind::KestData,
+            _ if e[0..16] == GUID_EFI_SYSTEM => PartitionKind::EfiSystem,
+            _ => continue,
+        };
+        if partitions.iter().any(|p: &PartitionSpec| p.kind == kind) {
+            return Err(Error::CorruptFrame);
+        }
+        let mut part_guid = [0u8; 16];
+        part_guid.copy_from_slice(&e[16..32]);
+        partitions.push(PartitionSpec {
+            kind,
+            name,
+            start_lba,
+            end_lba,
+            part_guid,
+        });
+    }
+    all_ranges.sort_unstable();
+    for pair in all_ranges.windows(2) {
+        if pair[0].1 >= pair[1].0 {
+            return Err(Error::CorruptFrame);
+        }
+    }
+    partitions.sort_by_key(|p| p.start_lba);
+    Ok(DiskPlan {
+        total_sectors,
+        first_usable_lba,
+        last_usable_lba,
+        disk_guid,
+        partitions,
+    })
+}
+
+/// Plan a 1 MiB-aligned target GPT disk layout preserving `KEST_ESP`, `KEST_SYS_A`, and
+/// `KEST_SYS_B` sizes from a verified Kest source disk and expanding `KEST_DATA` to fill the disk.
+pub fn plan_target_from_source(
+    target_bytes: u64,
+    target_guid: [u8; 16],
+    src: &DiskPlan,
+) -> Result<DiskPlan> {
+    if !target_bytes.is_multiple_of(SECTOR_SIZE) {
+        return Err(Error::InvalidInput);
+    }
+    let find = |k: PartitionKind| src.partitions.iter().find(|p| p.kind == k);
+    let src_esp = find(PartitionKind::EfiSystem).ok_or(Error::CorruptFrame)?;
+    let src_a = find(PartitionKind::KestSysA).ok_or(Error::CorruptFrame)?;
+    let src_b = find(PartitionKind::KestSysB).ok_or(Error::CorruptFrame)?;
+    let src_data = find(PartitionKind::KestData).ok_or(Error::CorruptFrame)?;
+
+    let align_up = |p: &PartitionSpec| -> Result<u64> {
+        if p.start_lba > p.end_lba {
+            return Err(Error::CorruptFrame);
+        }
+        let sectors = p
+            .end_lba
+            .checked_sub(p.start_lba)
+            .and_then(|d| d.checked_add(1))
+            .ok_or(Error::InvalidInput)?;
+        sectors
+            .checked_add(ALIGN_SECTORS - 1)
+            .map(|s| (s / ALIGN_SECTORS) * ALIGN_SECTORS)
+            .filter(|&s| s >= ALIGN_SECTORS)
+            .ok_or(Error::InvalidInput)
+    };
+    let esp_sectors = align_up(src_esp)?;
+    let a_sectors = align_up(src_a)?;
+    let b_sectors = align_up(src_b)?;
+    let src_data_sectors = if src_data.start_lba > src_data.end_lba {
+        return Err(Error::CorruptFrame);
+    } else {
+        src_data
+            .end_lba
+            .checked_sub(src_data.start_lba)
+            .and_then(|d| d.checked_add(1))
+            .ok_or(Error::InvalidInput)?
+    };
+
+    let total_sectors = target_bytes / SECTOR_SIZE;
+    let first_usable_lba = 2 + GPT_ARRAY_SECTORS;
+    let last_usable_lba = total_sectors
+        .checked_sub(1 + GPT_ARRAY_SECTORS + 1)
+        .ok_or(Error::InvalidInput)?;
+
+    let esp_start = ALIGN_SECTORS;
+    let esp_end = esp_start
+        .checked_add(esp_sectors - 1)
+        .ok_or(Error::InvalidInput)?;
+    let a_start = esp_end.checked_add(1).ok_or(Error::InvalidInput)?;
+    let a_end = a_start
+        .checked_add(a_sectors - 1)
+        .ok_or(Error::InvalidInput)?;
+    let b_start = a_end.checked_add(1).ok_or(Error::InvalidInput)?;
+    let b_end = b_start
+        .checked_add(b_sectors - 1)
+        .ok_or(Error::InvalidInput)?;
+    let data_start = b_end.checked_add(1).ok_or(Error::InvalidInput)?;
+    let data_end = last_usable_lba
+        .checked_add(1)
+        .map(|v| (v / ALIGN_SECTORS) * ALIGN_SECTORS)
+        .and_then(|v| v.checked_sub(1))
+        .ok_or(Error::InvalidInput)?;
+    if data_start > data_end
+        || data_end > last_usable_lba
+        || (data_end - data_start + 1) < src_data_sectors
+    {
+        return Err(Error::InvalidInput);
+    }
+
+    let specs = [
+        (PartitionKind::EfiSystem, esp_start, esp_end),
+        (PartitionKind::KestSysA, a_start, a_end),
+        (PartitionKind::KestSysB, b_start, b_end),
+        (PartitionKind::KestData, data_start, data_end),
+    ];
+    let mut partitions = Vec::with_capacity(4);
+    for (idx, (kind, start_lba, end_lba)) in specs.into_iter().enumerate() {
+        partitions.push(PartitionSpec {
+            kind,
+            name: kind.default_name().to_owned(),
+            start_lba,
+            end_lba,
+            part_guid: derive_part_guid(target_guid, idx as u8),
+        });
+    }
+    Ok(DiskPlan {
+        total_sectors,
+        first_usable_lba,
+        last_usable_lba,
+        disk_guid: target_guid,
+        partitions,
+    })
+}

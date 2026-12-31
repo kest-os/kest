@@ -1324,6 +1324,91 @@ impl Storage for SimPal {
         self.record("fs.umount", norm);
         Ok(())
     }
+
+    fn block_size(&self, path: &str) -> Result<u64> {
+        let norm = self.prep_path(path, false, CapabilityKind::ReadPath, false, "blk.size.err")?;
+        if self.durable_dirs.contains(&norm) {
+            return self.fail_code("blk.size.err", &norm, Error::InvalidInput);
+        }
+        let Some(data) = self
+            .dirty_files
+            .get(&norm)
+            .map(|(d, _)| d)
+            .or_else(|| self.durable_files.get(&norm))
+        else {
+            return self.fail_code("blk.size.err", &norm, Error::NotFound);
+        };
+        self.record("blk.size", format!("{norm} len={}", data.len()));
+        Ok(data.len() as u64)
+    }
+
+    fn block_read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let norm = self.prep_path(path, false, CapabilityKind::ReadPath, false, "blk.read.err")?;
+        if self.durable_dirs.contains(&norm) {
+            return self.fail_code("blk.read.err", &norm, Error::InvalidInput);
+        }
+        let Some(data) = self
+            .dirty_files
+            .get(&norm)
+            .map(|(d, _)| d)
+            .or_else(|| self.durable_files.get(&norm))
+        else {
+            return self.fail_code("blk.read.err", &norm, Error::NotFound);
+        };
+        let start = usize::try_from(offset).map_err(|_| Error::InvalidInput)?;
+        let end = start.checked_add(buf.len()).ok_or(Error::InvalidInput)?;
+        if end > data.len() {
+            return self.fail_code("blk.read.err", &norm, Error::InvalidInput);
+        }
+        buf.copy_from_slice(&data[start..end]);
+        self.record(
+            "blk.read_at",
+            format!("{norm} off={offset} len={}", buf.len()),
+        );
+        Ok(())
+    }
+
+    fn block_write_at(&mut self, path: &str, offset: u64, chunk: &[u8]) -> Result<()> {
+        let norm = self.prep_path(
+            path,
+            false,
+            CapabilityKind::WritePath,
+            true,
+            "blk.write.err",
+        )?;
+        self.check_writable(&norm, "blk.write.err")?;
+        if self.durable_dirs.contains(&norm) {
+            return self.fail_code("blk.write.err", &norm, Error::InvalidInput);
+        }
+        if self.hit(F_IO) {
+            return self.fail("fault.io_blk_write", norm, Error::Io);
+        }
+        let start = usize::try_from(offset).map_err(|_| Error::InvalidInput)?;
+        let end = start.checked_add(chunk.len()).ok_or(Error::InvalidInput)?;
+        let was_durable = self.durable_files.contains_key(&norm);
+        let Some(mut disk) = self
+            .dirty_files
+            .get(&norm)
+            .map(|(d, _)| d.clone())
+            .or_else(|| self.durable_files.get(&norm).cloned())
+        else {
+            return self.fail_code("blk.write.err", &norm, Error::NotFound);
+        };
+        if end > disk.len() {
+            return self.fail_code("blk.write.err", &norm, Error::InvalidInput);
+        }
+        disk[start..end].copy_from_slice(chunk);
+        self.dirty_files.insert(norm.clone(), (disk, was_durable));
+        self.record(
+            "blk.write_at",
+            format!("{norm} off={offset} len={}", chunk.len()),
+        );
+        Ok(())
+    }
+
+    fn block_sync(&mut self, path: &str) -> Result<()> {
+        self.sync_file(path)
+    }
 }
 
 impl Power for SimPal {

@@ -30,6 +30,7 @@ const EOPNOTSUPP: i32 = 95;
 pub(crate) const AT_FDCWD: i32 = -100;
 pub(crate) const O_RDONLY: u64 = 0;
 pub(crate) const O_WRONLY: u64 = 1;
+pub(crate) const O_RDWR: u64 = 2;
 pub(crate) const O_CREAT: u64 = 0o100;
 pub(crate) const O_EXCL: u64 = 0o200;
 pub(crate) const O_TRUNC: u64 = 0o1000;
@@ -40,6 +41,7 @@ pub(crate) const O_CLOEXEC: u64 = 0o2000000;
 pub(crate) const O_PATH: u64 = 0o10000000;
 pub(crate) const S_IFMT: u32 = 0xf000;
 pub(crate) const S_IFDIR: u32 = 0x4000;
+pub(crate) const S_IFBLK: u32 = 0x6000;
 pub(crate) const S_IFREG: u32 = 0x8000;
 const S_IFLNK: u32 = 0xa000;
 const RESOLVE_NO_SYMLINKS: u64 = 0x04;
@@ -1081,6 +1083,33 @@ pub(crate) fn bpf_link_create_struct_ops(map_fd: &OwnedFd) -> Result<OwnedFd> {
         .map_err(map_errno)? as i32;
     // SAFETY: Kernel `BPF_LINK_CREATE` returned a fresh non-negative owned file descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Query block device size in bytes via Linux `ioctl(fd, BLKGETSIZE64, &mut u64)`.
+pub(crate) fn ioctl_blkgetsize64(fd: i32) -> Result<u64> {
+    const BLKGETSIZE64: usize = 0x8008_1272;
+    let mut size: u64 = 0;
+    // SAFETY: `ioctl(2)` (16) with `BLKGETSIZE64` writes one `u64` into `&mut size`.
+    decode_raw(unsafe {
+        raw_sys(
+            16,
+            fd as usize,
+            BLKGETSIZE64,
+            (&raw mut size) as usize,
+            0,
+            0,
+        )
+    })
+    .map_err(map_errno)?;
+    Ok(size)
+}
+
+/// Ask Linux kernel to re-read partition table via `ioctl(fd, BLKRRPART, 0)`.
+pub(crate) fn ioctl_blkrrpart(fd: i32) -> Result<()> {
+    const BLKRRPART: usize = 0x125f;
+    // SAFETY: `ioctl(2)` (16) with `BLKRRPART` takes no pointer argument (0).
+    decode_raw(unsafe { raw_sys(16, fd as usize, BLKRRPART, 0, 0, 0) }).map_err(map_errno)?;
+    Ok(())
 }
 
 #[cfg(test)]

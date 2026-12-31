@@ -502,18 +502,15 @@ fn handle_serial_command_inner<P: Storage + Clock + Net + Ipc + Power>(
         let raw = pal
             .sched_ext_state()
             .unwrap_or_else(|_| String::from("unavailable"));
-        let clean = raw.split_whitespace().collect::<Vec<_>>().join("_");
-        let st = if clean.is_empty() {
-            String::from("unavailable")
-        } else {
-            clean
-        };
-        return Some(CommandOutcome::single(format!("SCX_OK state={st}")));
+        return Some(CommandOutcome::single(format!(
+            "SCX_OK state={}",
+            sanitize_token(&raw)
+        )));
     }
 
     if trimmed == "SCX_ATTACH" {
         return Some(match pal.attach_sched_ext() {
-            Ok(st) => CommandOutcome::single(format!("SCX_OK state={st}")),
+            Ok(st) => CommandOutcome::single(format!("SCX_OK state={}", sanitize_token(&st))),
             Err(e) => CommandOutcome::single(format!("ERR scx: {e}")),
         });
     }
@@ -524,7 +521,7 @@ fn handle_serial_command_inner<P: Storage + Clock + Net + Ipc + Power>(
                 let st = pal
                     .sched_ext_state()
                     .unwrap_or_else(|_| String::from("unavailable"));
-                CommandOutcome::single(format!("SCX_OK state={st}"))
+                CommandOutcome::single(format!("SCX_OK state={}", sanitize_token(&st)))
             }
             Err(e) => CommandOutcome::single(format!("ERR scx: {e}")),
         });
@@ -631,7 +628,7 @@ fn run_live_pty_exec(
     let mut pty = LinuxPty::spawn(program, args, &[], 24, 80)?;
     let mut captured = Vec::new();
     let mut buf = [0u8; 1024];
-    for _ in 0..80 {
+    for _ in 0..2000 {
         match pty.read(&mut buf) {
             Ok(0) => {
                 if !captured.is_empty() {
@@ -851,17 +848,10 @@ fn run_bench_core<P: Storage + Clock + Ipc + Power>(
         jitter_us.push(elapsed_ns.saturating_sub(1_000_000) / 1_000);
     }
     jitter_us.sort_unstable();
-    let sched_ext = pal
+    let raw_scx = pal
         .sched_ext_state()
-        .unwrap_or_else(|_| String::from("unavailable"))
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("_");
-    let sched_ext = if sched_ext.is_empty() {
-        String::from("unavailable")
-    } else {
-        sched_ext
-    };
+        .unwrap_or_else(|_| String::from("unavailable"));
+    let sched_ext = sanitize_token(&raw_scx);
 
     Ok(format!(
         "BENCH_CORE_OK ipc_iters={iters} ipc_p50_ns={} ipc_p99_ns={} state_iters={state_iters} state_p50_us={} state_p99_us={} sched_jitter_p50_us={} sched_jitter_p99_us={} sched_ext={sched_ext}",
@@ -966,15 +956,19 @@ fn run_bench_scx<P: Clock + Power>(pal: &mut P) -> kest_proto::Result<String> {
     let st = guard.pal.attach_sched_ext()?;
     let (scx_p50, scx_p99) = measure_contended_wakeup(guard.pal, 40);
     drop(guard);
-    let clean_st = st.split_whitespace().collect::<Vec<_>>().join("_");
-    let clean_st = if clean_st.is_empty() {
-        String::from("unavailable")
-    } else {
-        clean_st
-    };
+    let clean_st = sanitize_token(&st);
     Ok(format!(
         "BENCH_SCX_OK sched_ext={clean_st} eevdf_p50_us={eevdf_p50} eevdf_p99_us={eevdf_p99} scx_p50_us={scx_p50} scx_p99_us={scx_p99}"
     ))
+}
+
+fn sanitize_token(raw: &str) -> String {
+    let clean = raw.split_whitespace().collect::<Vec<_>>().join("_");
+    if clean.is_empty() {
+        String::from("unavailable")
+    } else {
+        clean
+    }
 }
 
 /// Synthesize an unsigned 8-bit mono PCM sine wave (`AFMT_U8`, center=128, peak=110).

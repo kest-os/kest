@@ -103,6 +103,14 @@ def test_phase3_apps_audio_and_data_preservation(
                 if not pty_reply.startswith("PTY_OK ") or "Usage: kest" not in pty_reply:
                     raise AssertionError(f"PTY_EXEC /bin/kest help failed: {pty_reply!r}")
 
+                inst_reply = vm.send_and_expect(
+                    "PTY_EXEC /bin/kest-install --plan 256",
+                    lambda ln: ln.startswith("PTY_OK") or ln.startswith("ERR "),
+                    timeout_s=5.0,
+                )
+                if not inst_reply.startswith("PTY_OK ") or "Disk: 256 GiB" not in inst_reply:
+                    raise AssertionError(f"PTY_EXEC /bin/kest-install --plan 256 failed: {inst_reply!r}")
+
                 wl_reply = vm.send_and_expect(
                     "WAYLAND_CLIENT_TEST /bin/kest-wl-client",
                     lambda ln: ln.startswith("WAYLAND_CLIENT_OK") or ln.startswith("ERR "),

@@ -629,7 +629,9 @@ def assemble_uefi_disk_image(
         raise
 
 
-def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, Any]:
+def verify_uefi_boot(
+    img_path: Path, *, timeout_s: float = 25.0, readonly: bool = True
+) -> dict[str, Any]:
     """Boot `img_path` through real QEMU OVMF UEFI firmware (NO `-kernel`/`-initrd`) and verify handoff."""
     ovmf = find_ovmf_firmware()
     if ovmf is None:
@@ -644,6 +646,7 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
         vars_copy = Path(td) / "OVMF_VARS.fd"
         shutil.copyfile(vars_src, vars_copy)
 
+        ro_flag = ",readonly=on" if readonly else ""
         cmd = [
             qemu,
             "-machine",
@@ -660,7 +663,7 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
             "-drive",
             f"if=pflash,format=raw,file={vars_copy}",
             "-drive",
-            f"if=virtio,format=raw,readonly=on,file={img_path}",
+            f"if=virtio,format=raw{ro_flag},file={img_path}",
             "-device",
             "virtio-gpu-pci,xres=640,yres=480",
             "-serial",
@@ -671,12 +674,13 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         assert proc.stdout is not None and proc.stdin is not None
         buf = bytearray()
         saw_desktop = False
         saw_init = False
+        sched_ext = ""
         try:
             deadline = time.monotonic() + timeout_s
             while time.monotonic() < deadline:
@@ -690,6 +694,9 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
                     text = buf.decode("utf-8", errors="replace")
                     if "KEST_DESKTOP_READY" in text:
                         saw_desktop = True
+                        m = re.search(r"sched_ext=(\S+)", text)
+                        if m:
+                            sched_ext = m.group(1)
                     if "KEST_INIT_READY" in text:
                         saw_init = True
                         break
@@ -712,6 +719,7 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
                     "ovmf_code": str(code_fd),
                     "saw_desktop_ready": True,
                     "saw_init_ready": True,
+                    "sched_ext": sched_ext,
                 }
 
             transcript = buf.decode("utf-8", errors="replace")[-1200:]
@@ -726,6 +734,140 @@ def verify_uefi_boot(img_path: Path, *, timeout_s: float = 25.0) -> dict[str, An
                     proc.wait(timeout=2.0)
                 except Exception:
                     pass
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+
+def verify_uefi_install(
+    live_img: Path, *, target_mb: int = 384, timeout_s: float = 45.0
+) -> dict[str, Any]:
+    """End-to-end OVMF UEFI install proof: boot live USB -> `kest-install` onto blank NVMe -> boot NVMe alone."""
+    ovmf = find_ovmf_firmware()
+    if ovmf is None:
+        raise RuntimeError("OVMF UEFI firmware not found on host")
+    code_fd, vars_src = ovmf
+    qemu = shutil.which("qemu-system-x86_64")
+    if not qemu:
+        raise RuntimeError("qemu-system-x86_64 not found in PATH")
+
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="kest-uefi-install-", dir="/tmp") as td:
+        td_path = Path(td)
+        vars_copy = td_path / "OVMF_VARS.fd"
+        shutil.copyfile(vars_src, vars_copy)
+        nvme_img = td_path / "target-nvme.img"
+        with nvme_img.open("wb") as f:
+            f.truncate(target_mb * 1024 * 1024)
+
+        cmd = [
+            qemu,
+            "-machine",
+            "q35,accel=kvm:tcg",
+            "-cpu",
+            "host" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "qemu64",
+            "-m",
+            "512M",
+            "-display",
+            "none",
+            "-nodefaults",
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={code_fd}",
+            "-drive",
+            f"if=pflash,format=raw,file={vars_copy}",
+            "-drive",
+            f"if=virtio,format=raw,readonly=on,file={live_img}",
+            "-drive",
+            f"if=virtio,format=raw,file={nvme_img}",
+            "-device",
+            "virtio-gpu-pci,xres=640,yres=480",
+            "-serial",
+            "stdio",
+        ]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert proc.stdout is not None and proc.stdin is not None
+        buf = bytearray()
+        sent_install = False
+        install_line = ""
+        try:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                rem = max(0.05, deadline - time.monotonic())
+                rlist, _, _ = select.select([proc.stdout], [], [], min(0.25, rem))
+                if rlist:
+                    chunk = os.read(proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    text = buf.decode("utf-8", errors="replace")
+                    if not sent_install and "KEST_INIT_READY" in text:
+                        sent_install = True
+                        proc.stdin.write(
+                            b"PTY_EXEC /bin/kest-install --install /dev/vdb --source /dev/vda --yes\n"
+                        )
+                        proc.stdin.flush()
+                    if sent_install:
+                        for raw_ln in text.splitlines(keepends=True):
+                            if not raw_ln.endswith("\n"):
+                                continue
+                            s = raw_ln.strip()
+                            if s.startswith("PTY_OK "):
+                                if "INSTALL_OK" in s:
+                                    install_line = s
+                                    break
+                                raise RuntimeError(f"Guest kest-install unexpected PTY reply: {s}")
+                            if s.startswith("ERR pty:") or ("error: install failed" in s):
+                                raise RuntimeError(f"Guest kest-install failed: {s}")
+                        if install_line:
+                            break
+                elif proc.poll() is not None:
+                    break
+
+            if not install_line or "gpt_verified=true" not in install_line:
+                tail = buf.decode("utf-8", errors="replace")[-1200:]
+                raise RuntimeError(f"OVMF live install did not complete; serial tail:\n{tail}")
+
+            try:
+                proc.stdin.write(b"POWEROFF\n")
+                proc.stdin.flush()
+                proc.wait(timeout=5.0)
+            except Exception:
+                proc.kill()
+                proc.wait(timeout=2.0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+        install_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        validate_gpt_disk(nvme_img)
+        # Detach live USB completely and cold-boot OVMF UEFI directly off the installed NVMe disk!
+        installed_boot = verify_uefi_boot(nvme_img, timeout_s=25.0, readonly=False)
+        return {
+            "passed": True,
+            "target_mb": target_mb,
+            "install_ms": install_ms,
+            "install_output": install_line,
+            "installed_boot": installed_boot,
+        }
 
 
 def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -752,6 +894,11 @@ def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser
         help="Output .img file path (defaults to .cache/kest/kest-<profile>.img).",
     )
     p.add_argument("--verify-uefi", action="store_true", help="Boot the built .img under real QEMU OVMF UEFI firmware.")
+    p.add_argument(
+        "--verify-install",
+        action="store_true",
+        help="End-to-end OVMF UEFI install test: boot live USB -> kest-install onto blank disk -> boot installed disk alone.",
+    )
     p.add_argument("--dry-run", action="store_true", help="Print planned GPT layout without writing disk image.")
     p.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
@@ -862,6 +1009,7 @@ def cmd_image(
     profile: str = "latitude5420",
     out_path: Path | None = None,
     verify_uefi: bool = False,
+    verify_install: bool = False,
     dry_run: bool = False,
     as_json: bool = False,
 ) -> int:
@@ -896,8 +1044,19 @@ def cmd_image(
 
     kernel_info = tier2.query_kernel_info(root)
     desktop_bin, _ = tier2.build_kest_desktop(root)
+    cli_bin, _ = tier2.build_kest_cli(root)
+    install_bin, _ = tier2.build_kest_installer(root)
+    wl_client_bin, _ = tier2.build_kest_wl_client(root)
     cache_dir = tier2.workspace_cache_root(root)
-    initrd_info = look.pack_look_initrd(desktop_bin, cache_dir / "initrds")
+    initrd_info = look.pack_look_initrd(
+        desktop_bin,
+        cache_dir / "initrds",
+        extra_bins={
+            "kest": cli_bin,
+            "kest-install": install_bin,
+            "kest-wl-client": wl_client_bin,
+        },
+    )
 
     modules_dir = Path(kernel_info["modules_dir"]) if kernel_info.get("modules_dir") else None
     manifest_path = root / "kernel" / "latitude5420.toml"
@@ -910,7 +1069,12 @@ def cmd_image(
             profile=profile,
             modules_dir=modules_dir,
             manifest_path=manifest_path if profile == "latitude5420" else None,
-            binaries={"kest-desktop": desktop_bin},
+            binaries={
+                "kest-desktop": desktop_bin,
+                "kest": cli_bin,
+                "kest-install": install_bin,
+                "kest-wl-client": wl_client_bin,
+            },
         )
         data_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=16)
         result = assemble_uefi_disk_image(
@@ -929,6 +1093,8 @@ def cmd_image(
 
     if verify_uefi:
         result["uefi_boot"] = verify_uefi_boot(target)
+    if verify_install:
+        result["uefi_install"] = verify_uefi_install(target)
 
     if as_json:
         print(json.dumps(result, indent=2))
@@ -942,6 +1108,18 @@ def cmd_image(
         )
         print(f"SHA-256: {result['sha256']}")
         if "uefi_boot" in result:
-            print(f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> KEST_DESKTOP_READY)")
+            scx_info = result["uefi_boot"].get("sched_ext") or "unknown"
+            print(
+                f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> "
+                f"KEST_DESKTOP_READY, sched_ext={scx_info})"
+            )
+        if "uefi_install" in result:
+            inst = result["uefi_install"]
+            ib = inst["installed_boot"]
+            print(
+                f"OVMF UEFI Install: PASS (installed to {inst['target_mb']} MiB blank disk in "
+                f"{inst['install_ms']} ms -> cold booted installed disk in {ib['boot_ms']} ms, "
+                f"sched_ext={ib.get('sched_ext') or 'unknown'})"
+            )
         print(f"Flash to USB: sudo dd if={result['path']} of=/dev/sdX bs=4M status=progress conv=fsync")
     return 0

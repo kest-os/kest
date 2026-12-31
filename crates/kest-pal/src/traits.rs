@@ -95,6 +95,22 @@ pub trait Storage {
         Err(kest_proto::Error::Unavailable)
     }
     fn umount(&mut self, target: &str) -> Result<()>;
+    /// Return the total byte size of a block device or regular disk image file.
+    fn block_size(&self, _path: &str) -> Result<u64> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    /// Read exact bytes starting at byte `offset` from a block device or disk image file.
+    fn block_read_at(&self, _path: &str, _offset: u64, _buf: &mut [u8]) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    /// Write exact bytes starting at byte `offset` to a block device or disk image file.
+    fn block_write_at(&mut self, _path: &str, _offset: u64, _data: &[u8]) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    /// Flush dirty writes to durable media and re-read kernel partition table if a block device.
+    fn block_sync(&mut self, _path: &str) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
 }
 
 /// System battery inspection, memory/scheduler telemetry, and power transitions.
