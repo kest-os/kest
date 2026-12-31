@@ -114,7 +114,7 @@ in the same process:
 | Crate | Role | Initial LOC Ceiling |
 |---|---|---|
 | `kest-wayland` | Minimal, spec-generated Wayland server implementing core desktop protocols (`wl_compositor`, `wl_shm`, `linux-dmabuf`, `xdg-shell`, `wl_seat`, `wl_data_device`, `fractional-scale`, `xdg-decoration`, `pointer-constraints`, `text-input`) | ~5,000 |
-| `kest-gfx` | Minimal GPU renderer on DRM/KMS + GBM + Vulkan/GLES (rounded rects, shadows, text via `skrifa`/atlas, zero-copy DMA-BUF client textures, damage tracking, atomic modesetting) | ~4,500 |
+| `kest-gfx` | Minimal GPU renderer on DRM/KMS + GBM + Vulkan/GLES (rounded rects, shadows, text via `skrifa`/atlas, zero-copy DMA-BUF client textures, damage tracking, atomic modesetting) | ~4,700 |
 | `kest-compositor` | Window layout (tiling + floating), workspaces, 60–240Hz animations, multi-monitor and HiDPI scaling, input routing, native clipboard history, screenshots | ~4,000 |
 | `kest-shell` | In-process UI rendered directly by the compositor: bar, app launcher, notifications, keybinding guide, quick settings, wallpaper, lock screen, and capability permission prompts — with built-in light/dark themes and WCAG contrast checks | ~4,500 |
 | `kest-term` | GPU-native terminal emulator (VT parser + PTY + Kest GPU text renderer, live theme updates) | ~3,500 |

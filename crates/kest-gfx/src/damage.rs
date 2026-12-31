@@ -1,6 +1,7 @@
 //! Per-frame dirty-region damage tracker with bounded pairwise-disjoint coalescing.
 
-use crate::types::Rect;
+use crate::scene::{DrawCmd, DrawList, TextureStore};
+use crate::types::{Rect, TextureId};
 
 /// Maximum tracked dirty rectangles before coalescing into a single bounding rectangle.
 pub const MAX_DAMAGE_RECTS: usize = 16;
@@ -153,4 +154,109 @@ impl DamageTracker {
         tracker.add_rects(rects);
         tracker.damage_rects()
     }
+}
+
+/// Collect `(TextureId, generation)` pairs for all textures referenced by `list`.
+pub fn collect_texture_generations(
+    list: &DrawList,
+    textures: &TextureStore,
+) -> Vec<(TextureId, Option<u64>)> {
+    let mut out = Vec::new();
+    for cmd in list.commands() {
+        if let DrawCmd::TextureBlit { texture_id, .. } = cmd
+            && !out.iter().any(|(id, _)| id == texture_id)
+        {
+            out.push((*texture_id, textures.generation(*texture_id)));
+        }
+    }
+    out
+}
+
+/// Conservatively compute minimal pairwise-disjoint damage rectangles between `prev` and `curr`
+/// draw lists (accounting for texture content generations).
+pub fn diff_draw_lists(
+    bounds: Rect,
+    prev: &DrawList,
+    prev_tex_gens: &[(TextureId, Option<u64>)],
+    curr: &DrawList,
+    curr_textures: &TextureStore,
+) -> Vec<Rect> {
+    if bounds.is_empty() {
+        return Vec::new();
+    }
+    let gen_changed = |id: TextureId| {
+        prev_tex_gens
+            .iter()
+            .find(|(tid, _)| *tid == id)
+            .and_then(|(_, g)| *g)
+            != curr_textures.generation(id)
+    };
+    if prev == curr
+        && !curr.commands().iter().any(|cmd| {
+            matches!(cmd, DrawCmd::TextureBlit { texture_id, .. } if gen_changed(*texture_id))
+        })
+    {
+        return Vec::new();
+    }
+    let mut tracker = DamageTracker {
+        output_bounds: bounds,
+        rects: Vec::with_capacity(MAX_DAMAGE_RECTS),
+        full_damage: false,
+    };
+    let (p_cmds, c_cmds) = (prev.commands(), curr.commands());
+    let shared = p_cmds.len().min(c_cmds.len());
+    let mut stack: Vec<Option<Rect>> = vec![Some(bounds)];
+    let add_bounds = |tr: &mut DamageTracker, cmd: &DrawCmd, active: Option<Rect>| {
+        if let (Some(ac), Some(cb)) = (active, cmd.bounds(bounds))
+            && let Some(hit) = cb.intersect(ac)
+        {
+            tr.add_rect(hit);
+        }
+    };
+    for (pc, cc) in p_cmds[..shared].iter().zip(&c_cmds[..shared]) {
+        match (pc, cc) {
+            (DrawCmd::ClipPush(pr), DrawCmd::ClipPush(cr)) if pr == cr => {
+                stack.push(
+                    stack
+                        .last()
+                        .copied()
+                        .flatten()
+                        .and_then(|c| c.intersect(*pr)),
+                );
+            }
+            (DrawCmd::ClipPop, DrawCmd::ClipPop) if stack.len() > 1 => {
+                stack.pop();
+            }
+            (DrawCmd::ClipPush(_) | DrawCmd::ClipPop, _)
+            | (_, DrawCmd::ClipPush(_) | DrawCmd::ClipPop) => return vec![bounds],
+            _ => {
+                let tex_dirty = matches!(cc, DrawCmd::TextureBlit { texture_id, .. } if gen_changed(*texture_id));
+                if pc != cc || tex_dirty {
+                    if matches!(pc, DrawCmd::Clear(_)) || matches!(cc, DrawCmd::Clear(_)) {
+                        return vec![bounds];
+                    }
+                    let active = stack.last().copied().flatten();
+                    add_bounds(&mut tracker, pc, active);
+                    add_bounds(&mut tracker, cc, active);
+                }
+            }
+        }
+    }
+    for tail in [&p_cmds[shared..], &c_cmds[shared..]] {
+        let mut st = stack.clone();
+        for cmd in tail {
+            match cmd {
+                DrawCmd::ClipPush(r) => {
+                    st.push(st.last().copied().flatten().and_then(|c| c.intersect(*r)));
+                }
+                DrawCmd::ClipPop if st.len() > 1 => {
+                    st.pop();
+                }
+                DrawCmd::ClipPop => {}
+                DrawCmd::Clear(_) => return vec![bounds],
+                _ => add_bounds(&mut tracker, cmd, st.last().copied().flatten()),
+            }
+        }
+    }
+    tracker.damage_rects()
 }

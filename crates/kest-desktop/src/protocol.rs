@@ -694,11 +694,24 @@ fn run_bench_frames<P: Storage + Clock>(
 
     let mut times_us = Vec::with_capacity(count);
     for _ in 0..count {
+        renderer.damage_mut().invalidate_all();
         let t0 = pal.now_monotonic_ns();
         let _ = session.render_to_renderer(renderer, pal)?;
         times_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
     }
     times_us.sort_unstable();
+
+    // Measure realistic partial-damage DRM/KMS frames (small 160x32 status-bar dirty rect).
+    let mut damage_us = Vec::with_capacity(count);
+    let partial = kest_gfx::Rect::new(0, 0, w.min(160), h.min(32));
+    for _ in 0..count {
+        renderer.damage_mut().add_rect(partial);
+        let t0 = pal.now_monotonic_ns();
+        let _ = session.render_to_renderer(renderer, pal)?;
+        damage_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
+    }
+    damage_us.sort_unstable();
+
     let pct_of = |v: &[u64], p: usize| {
         v.get((v.len().saturating_sub(1) * p) / 100)
             .copied()
@@ -711,13 +724,14 @@ fn run_bench_frames<P: Storage + Clock>(
     let _ = session.toggle_theme_live(pal);
     let _ = render_res?;
     Ok(format!(
-        "BENCH_FRAMES_OK frames={count} p50_us={} p95_us={} p99_us={} max_us={} theme_switch_us={theme_switch_us} raster_p50_us={} raster_p99_us={}",
+        "BENCH_FRAMES_OK frames={count} p50_us={} p95_us={} p99_us={} max_us={} theme_switch_us={theme_switch_us} raster_p50_us={} raster_p99_us={} damage_p50_us={}",
         pct_of(&times_us, 50),
         pct_of(&times_us, 95),
         pct_of(&times_us, 99),
         times_us.last().copied().unwrap_or(0),
         pct_of(&raster_us, 50),
         pct_of(&raster_us, 99),
+        pct_of(&damage_us, 50),
     ))
 }
 

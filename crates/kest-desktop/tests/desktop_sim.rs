@@ -725,3 +725,42 @@ fn terminal_texture_cache_updates_on_input_and_theme_switch() {
     session.render_to_framebuffer(&mut fb5, &pal).unwrap();
     assert_ne!(fb4.crc32(), fb5.crc32());
 }
+
+#[test]
+fn renderer_incremental_damage_matches_full_render_bit_for_bit() {
+    let mut pal = SimPal::new(505);
+    let mut session = DesktopSession::boot(&mut pal, "/data/state/dmg.kdb", 640, 480).unwrap();
+    let mut renderer = kest_gfx::Renderer::headless(640, 480).unwrap();
+    let mut fb_ref = Framebuffer::new(640, 480).unwrap();
+
+    // Frame 0: initial full render.
+    session.render_to_renderer(&mut renderer, &pal).unwrap();
+    session.render_to_framebuffer(&mut fb_ref, &pal).unwrap();
+    assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
+
+    // Frame 1: unchanged scene (0 damage) stays bit-exact.
+    session.render_to_renderer(&mut renderer, &pal).unwrap();
+    assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
+
+    // Frame 2: terminal command updates texture generation -> incremental damage matches full render.
+    session.exec_terminal_line("help", &mut pal).unwrap();
+    session.render_to_renderer(&mut renderer, &pal).unwrap();
+    session.render_to_framebuffer(&mut fb_ref, &pal).unwrap();
+    assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
+
+    // Frame 3: live theme toggle -> full-frame transition matches bit-for-bit.
+    session.toggle_theme_live(&mut pal).unwrap();
+    session.render_to_renderer(&mut renderer, &pal).unwrap();
+    session.render_to_framebuffer(&mut fb_ref, &pal).unwrap();
+    assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
+
+    // Direct external render_and_present mutating renderer must invalidate session diff state.
+    let mut foreign = kest_gfx::DrawList::new();
+    foreign.clear(kest_gfx::Color::rgb(255, 0, 255)).unwrap();
+    renderer.damage_mut().invalidate_all();
+    renderer
+        .render_and_present(&foreign, session.compositor().textures())
+        .unwrap();
+    session.render_to_renderer(&mut renderer, &pal).unwrap();
+    assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
+}

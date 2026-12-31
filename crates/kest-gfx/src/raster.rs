@@ -73,6 +73,11 @@ impl Framebuffer {
         &mut self.pixels
     }
 
+    #[inline]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.pixels
+    }
+
     /// Inspect pixel `(x, y)` as `(r, g, b)`.
     pub fn get_pixel_rgb(&self, x: u32, y: u32) -> Option<(u8, u8, u8)> {
         if x >= self.width || y >= self.height {
@@ -132,6 +137,161 @@ pub fn render_full(fb: &mut Framebuffer, list: &DrawList, textures: &TextureStor
     render_damaged(fb, list, textures, &[bounds])
 }
 
+/// Minimum opaque area (pixels) to track as an occlusion-culling blocker.
+const MIN_OCCLUDER_AREA: u64 = 16_384;
+/// Maximum sub-rectangles produced when splitting a clipped region against opaque occluders.
+const MAX_VISIBLE_PIECES: usize = 16;
+
+fn opaque_inner_rect(rect: Rect, radius_px: u16) -> Rect {
+    if radius_px == 0 {
+        rect
+    } else {
+        let r = u32::from(radius_px)
+            .min(rect.width / 2)
+            .min(rect.height / 2) as i32;
+        rect.inset(r, 1)
+    }
+}
+
+fn resolve_tex_crop(tex: TextureRef<'_>, src_crop: (u32, u32, u32, u32)) -> Option<(u32, u32)> {
+    let (src_x, src_y, req_w, req_h) = src_crop;
+    let (aw, ah) = (
+        tex.width.saturating_sub(src_x),
+        tex.height.saturating_sub(src_y),
+    );
+    let sw = if req_w == 0 { aw } else { req_w.min(aw) };
+    let sh = if req_h == 0 { ah } else { req_h.min(ah) };
+    (sw > 0 && sh > 0).then_some((sw, sh))
+}
+
+fn opaque_occluder_rect(cmd: &DrawCmd, clip: Rect, textures: &TextureStore) -> Option<Rect> {
+    let raw = match cmd {
+        DrawCmd::Clear(c) if c.a == 255 => clip,
+        DrawCmd::Rect { rect, color } if color.a == 255 => *rect,
+        DrawCmd::LinearGradient { rect, top, bottom } if top.a == 255 && bottom.a == 255 => *rect,
+        DrawCmd::RoundedRect {
+            rect,
+            radius_px,
+            fill,
+            border_width,
+            border_color,
+        } if fill.a == 255 && (*border_width == 0 || border_color.a == 255) => {
+            opaque_inner_rect(*rect, *radius_px)
+        }
+        DrawCmd::TextureBlit {
+            dst,
+            src_x,
+            src_y,
+            src_width,
+            src_height,
+            texture_id,
+            opacity: 255,
+            radius_px,
+        } => {
+            let tex = textures.get(*texture_id)?;
+            if tex.format != PixelFormat::Xrgb8888 || tex.validate().is_err() {
+                return None;
+            }
+            resolve_tex_crop(tex, (*src_x, *src_y, *src_width, *src_height))?;
+            opaque_inner_rect(*dst, *radius_px)
+        }
+        _ => return None,
+    };
+    raw.intersect(clip)
+        .filter(|r| r.area() >= MIN_OCCLUDER_AREA)
+}
+
+fn subtract_rect(r: Rect, occ: Rect, out: &mut Vec<Rect>) {
+    let Some(c) = r.intersect(occ) else {
+        out.push(r);
+        return;
+    };
+    if c == r {
+        return;
+    }
+    let candidates = [
+        (
+            c.y > r.y,
+            Rect::new(r.x, r.y, r.width, (c.y - r.y).max(0) as u32),
+        ),
+        (
+            r.bottom() > c.bottom(),
+            Rect::new(
+                r.x,
+                c.bottom() as i32,
+                r.width,
+                (r.bottom() - c.bottom()).max(0) as u32,
+            ),
+        ),
+        (
+            c.x > r.x,
+            Rect::new(r.x, c.y, (c.x - r.x).max(0) as u32, c.height),
+        ),
+        (
+            r.right() > c.right(),
+            Rect::new(
+                c.right() as i32,
+                c.y,
+                (r.right() - c.right()).max(0) as u32,
+                c.height,
+            ),
+        ),
+    ];
+    for (keep, sub) in candidates {
+        if keep {
+            out.push(sub);
+        }
+    }
+}
+
+fn step_clip(stack: &mut Vec<Option<Rect>>, cmd: &DrawCmd) -> bool {
+    match cmd {
+        DrawCmd::ClipPush(rect) => {
+            let next = stack
+                .last()
+                .copied()
+                .flatten()
+                .and_then(|cur| cur.intersect(*rect));
+            stack.push(next);
+            true
+        }
+        DrawCmd::ClipPop => {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn cull_visible(
+    initial: Rect,
+    occluders: &[(usize, Rect)],
+    min_idx: usize,
+    vis: &mut Vec<Rect>,
+    next_vis: &mut Vec<Rect>,
+) {
+    vis.clear();
+    vis.push(initial);
+    for &(occ_idx, occ) in occluders {
+        if occ_idx < min_idx {
+            continue;
+        }
+        next_vis.clear();
+        for &r in vis.iter() {
+            subtract_rect(r, occ, next_vis);
+        }
+        if next_vis.len() > MAX_VISIBLE_PIECES {
+            break;
+        }
+        std::mem::swap(vis, next_vis);
+        if vis.is_empty() {
+            break;
+        }
+    }
+}
+
 /// Render a [`DrawList`] restricted strictly to the provided `damage` rectangles.
 ///
 /// Invariant: overlapping input damage rectangles are normalized into pairwise-disjoint clips
@@ -154,35 +314,48 @@ pub fn render_damaged(
     let starts_with_opaque_clear =
         matches!(list.commands().first(), Some(DrawCmd::Clear(c)) if c.a == 255);
     let mut clip_stack: Vec<Option<Rect>> = Vec::with_capacity(MAX_CLIP_DEPTH + 1);
+    let mut occluders: Vec<(usize, Rect)> = Vec::new();
+    let mut vis: Vec<Rect> = Vec::with_capacity(MAX_VISIBLE_PIECES);
+    let mut next_vis: Vec<Rect> = Vec::with_capacity(MAX_VISIBLE_PIECES);
+    let cmds = list.commands();
 
     for dmg in normalized {
+        occluders.clear();
+        clip_stack.clear();
+        clip_stack.push(Some(dmg));
+        for (idx, cmd) in cmds.iter().enumerate() {
+            if !step_clip(&mut clip_stack, cmd)
+                && let Some(clip) = clip_stack.last().copied().flatten()
+                && let Some(occ) = opaque_occluder_rect(cmd, clip, textures)
+            {
+                occluders.push((idx, occ));
+            }
+        }
         if !starts_with_opaque_clear {
-            draw_rect(fb, dmg, Color::BLACK, dmg);
+            cull_visible(dmg, &occluders, 0, &mut vis, &mut next_vis);
+            for &r in &vis {
+                draw_rect(fb, r, Color::BLACK, r);
+            }
         }
         clip_stack.clear();
         clip_stack.push(Some(dmg));
-
-        for cmd in list.commands() {
-            match cmd {
-                DrawCmd::ClipPush(rect) => {
-                    let next = clip_stack
-                        .last()
-                        .copied()
-                        .flatten()
-                        .and_then(|cur| cur.intersect(*rect));
-                    clip_stack.push(next);
-                }
-                DrawCmd::ClipPop => {
-                    if clip_stack.len() > 1 {
-                        clip_stack.pop();
-                    }
-                }
-                _ => {
-                    let Some(clip) = clip_stack.last().copied().flatten() else {
-                        continue;
-                    };
-                    exec_cmd(fb, cmd, clip, textures);
-                }
+        for (idx, cmd) in cmds.iter().enumerate() {
+            if step_clip(&mut clip_stack, cmd) {
+                continue;
+            }
+            let Some(clip) = clip_stack.last().copied().flatten() else {
+                continue;
+            };
+            let Some(cmd_box) = cmd.bounds(clip) else {
+                continue;
+            };
+            if occluders.is_empty() || cmd_box.area() < 4_096 {
+                exec_cmd(fb, cmd, clip, textures);
+                continue;
+            }
+            cull_visible(cmd_box, &occluders, idx + 1, &mut vis, &mut next_vis);
+            for &sub in &vis {
+                exec_cmd(fb, cmd, sub, textures);
             }
         }
     }
@@ -456,6 +629,36 @@ fn shade_rounded_pixel(
     }
 }
 
+#[inline]
+fn shade_row_with_span(
+    pixels: &mut [u8],
+    row_off: usize,
+    x0: i32,
+    x1: i32,
+    span: Option<(i32, i32)>,
+    mut edge: impl FnMut(&mut [u8], i32),
+    mut mid: impl FnMut(&mut [u8], i32, i32),
+) {
+    if let Some((fx0, fx1)) = span {
+        for px in x0..fx0 {
+            let off = row_off + (px as usize) * 4;
+            edge(&mut pixels[off..off + 4], px);
+        }
+        let s0 = row_off + (fx0 as usize) * 4;
+        let s1 = row_off + (fx1 as usize) * 4;
+        mid(&mut pixels[s0..s1], fx0, fx1);
+        for px in fx1..x1 {
+            let off = row_off + (px as usize) * 4;
+            edge(&mut pixels[off..off + 4], px);
+        }
+    } else {
+        for px in x0..x1 {
+            let off = row_off + (px as usize) * 4;
+            edge(&mut pixels[off..off + 4], px);
+        }
+    }
+}
+
 fn draw_rounded_rect(
     fb: &mut Framebuffer,
     rect: Rect,
@@ -483,12 +686,16 @@ fn draw_rounded_rect(
     let area_x1 = area.x.saturating_add(area.width as i32);
 
     for py in area.y..area.y + area.height as i32 {
-        let row_off = (py as usize) * stride;
-        if let Some((fx0, fx1)) = interior_span_x(py, rect, r_clamped, margin, area.x, area_x1) {
-            for px in area.x..fx0 {
-                let off = row_off + (px as usize) * 4;
+        let span = interior_span_x(py, rect, r_clamped, margin, area.x, area_x1);
+        shade_row_with_span(
+            &mut fb.pixels,
+            (py as usize) * stride,
+            area.x,
+            area_x1,
+            span,
+            |dst, px| {
                 shade_rounded_pixel(
-                    &mut fb.pixels[off..off + 4],
+                    dst,
                     px,
                     py,
                     rect,
@@ -498,40 +705,9 @@ fn draw_rounded_rect(
                     bw_fp,
                     border_color,
                 );
-            }
-            let s0 = row_off + (fx0 as usize) * 4;
-            let s1 = row_off + (fx1 as usize) * 4;
-            fill_span_color(&mut fb.pixels[s0..s1], fill);
-            for px in fx1..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                shade_rounded_pixel(
-                    &mut fb.pixels[off..off + 4],
-                    px,
-                    py,
-                    rect,
-                    rad,
-                    fill,
-                    border_width,
-                    bw_fp,
-                    border_color,
-                );
-            }
-        } else {
-            for px in area.x..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                shade_rounded_pixel(
-                    &mut fb.pixels[off..off + 4],
-                    px,
-                    py,
-                    rect,
-                    rad,
-                    fill,
-                    border_width,
-                    bw_fp,
-                    border_color,
-                );
-            }
-        }
+            },
+            |row, _, _| fill_span_color(row, fill),
+        );
     }
 }
 
@@ -562,16 +738,7 @@ fn draw_linear_gradient(fb: &mut Framebuffer, rect: Rect, top: Color, bottom: Co
             continue;
         }
         let row = &mut fb.pixels[(py as usize) * stride + x0 * 4..(py as usize) * stride + x1 * 4];
-        if a == 255 {
-            let px_bytes = [b, g, r, 0xFF];
-            for chunk in row.as_chunks_mut::<4>().0 {
-                *chunk = px_bytes;
-            }
-        } else {
-            for chunk in row.as_chunks_mut::<4>().0 {
-                blend_pixel(chunk, r, g, b, a);
-            }
-        }
+        fill_span_color(row, Color::rgba(r, g, b, a));
     }
 }
 
@@ -615,46 +782,54 @@ fn draw_shadow(
     let stride = fb.stride() as usize;
     let area_x1 = area.x.saturating_add(area.width as i32);
 
-    let shade_shadow_px = |dst: &mut [u8], px: i32, py: i32| {
-        let sd_fp = rounded_rect_sdf_fp(px, py, base, rad);
-        let cov = if blur_fp == 0 {
+    let shadow_cov = |sd_fp: i64| -> u8 {
+        if blur_fp == 0 {
             sdf_coverage(sd_fp)
         } else if sd_fp >= blur_fp {
-            return;
+            0
         } else if sd_fp <= -blur_fp {
             255
         } else {
             let t = ((blur_fp - sd_fp) * 256) / (2 * blur_fp);
             let smooth = (t * t * (768 - 2 * t) * 255 + (1 << 23)) >> 24;
             smooth.clamp(0, 255) as u8
-        };
+        }
+    };
+    let shade_shadow_px = |dst: &mut [u8], px: i32, py: i32| {
+        let cov = shadow_cov(rounded_rect_sdf_fp(px, py, base, rad));
         if cov == 0 {
             return;
         }
         let a = scale_alpha(color.a, cov);
         blend_pixel(dst, color.r, color.g, color.b, a);
     };
+    let edge_mx = i64::from((rad as i32).max(margin));
+    let edge_fx0 = i64::from(area.x).max(i64::from(base.x) + edge_mx);
+    let edge_fx1 = i64::from(area_x1).min(i64::from(base.x) + i64::from(base.width) - edge_mx);
 
+    let edge_span = (edge_fx0 < edge_fx1).then_some((edge_fx0 as i32, edge_fx1 as i32));
     for py in area.y..area.y + area.height as i32 {
-        let row_off = (py as usize) * stride;
-        if let Some((fx0, fx1)) = interior_span_x(py, base, rad as i32, margin, area.x, area_x1) {
-            for px in area.x..fx0 {
-                let off = row_off + (px as usize) * 4;
-                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
-            }
-            let s0 = row_off + (fx0 as usize) * 4;
-            let s1 = row_off + (fx1 as usize) * 4;
-            fill_span_color(&mut fb.pixels[s0..s1], color);
-            for px in fx1..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
-            }
-        } else {
-            for px in area.x..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                shade_shadow_px(&mut fb.pixels[off..off + 4], px, py);
-            }
-        }
+        let (span, span_color) =
+            if let Some(sp) = interior_span_x(py, base, rad as i32, margin, area.x, area_x1) {
+                (Some(sp), color)
+            } else if let Some((fx0, fx1)) = edge_span {
+                let cov = shadow_cov(rounded_rect_sdf_fp(fx0, py, base, rad));
+                (
+                    Some((fx0, fx1)),
+                    Color::rgba(color.r, color.g, color.b, scale_alpha(color.a, cov)),
+                )
+            } else {
+                (None, color)
+            };
+        shade_row_with_span(
+            &mut fb.pixels,
+            (py as usize) * stride,
+            area.x,
+            area_x1,
+            span,
+            |dst, px| shade_shadow_px(dst, px, py),
+            |row, _, _| fill_span_color(row, span_color),
+        );
     }
 }
 
@@ -801,22 +976,10 @@ fn draw_texture_blit(
     if opacity == 0 || dst.is_empty() || tex.validate().is_err() {
         return;
     }
-    let (src_x, src_y, req_w, req_h) = src_crop;
-    let avail_w = tex.width.saturating_sub(src_x);
-    let avail_h = tex.height.saturating_sub(src_y);
-    let src_w = if req_w == 0 {
-        avail_w
-    } else {
-        req_w.min(avail_w)
-    };
-    let src_h = if req_h == 0 {
-        avail_h
-    } else {
-        req_h.min(avail_h)
-    };
-    if src_w == 0 || src_h == 0 {
+    let (src_x, src_y, _, _) = src_crop;
+    let Some((src_w, src_h)) = resolve_tex_crop(tex, src_crop) else {
         return;
-    }
+    };
     let Some(area) = dst.intersect(clip) else {
         return;
     };
@@ -869,48 +1032,39 @@ fn draw_texture_blit(
         let Ok(dy) = u32::try_from(i64::from(py) - i64::from(dst.y)) else {
             continue;
         };
-        let row_off = (py as usize) * stride;
         let span = if rad == 0 {
             Some((area.x, area_x1))
         } else {
             interior_span_x(py, dst, r_clamped, 1, area.x, area_x1)
         };
-        if let Some((fx0, fx1)) = span {
-            for px in area.x..fx0 {
-                let off = row_off + (px as usize) * 4;
-                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
-            }
-            if fast_xrgb_1to1 {
-                let dx0 = (i64::from(fx0) - i64::from(dst.x)) as usize;
-                let count = (fx1 - fx0) as usize;
-                let src_row_off =
-                    ((src_y + dy) as usize) * (tex.stride as usize) + (src_x as usize + dx0) * 4;
-                let dst_row_off = row_off + (fx0 as usize) * 4;
-                let src_slice = &tex.pixels[src_row_off..src_row_off + count * 4];
-                let dst_slice = &mut fb.pixels[dst_row_off..dst_row_off + count * 4];
-                for (d, s) in dst_slice
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(src_slice.as_chunks::<4>().0.iter())
-                {
-                    *d = [s[0], s[1], s[2], 0xFF];
+        shade_row_with_span(
+            &mut fb.pixels,
+            (py as usize) * stride,
+            area.x,
+            area_x1,
+            span,
+            |dst_px, px| blit_pixel(dst_px, px, py, dy, true),
+            |dst_slice, fx0, fx1| {
+                if fast_xrgb_1to1 {
+                    let dx0 = (i64::from(fx0) - i64::from(dst.x)) as usize;
+                    let src_off = ((src_y + dy) as usize) * (tex.stride as usize)
+                        + (src_x as usize + dx0) * 4;
+                    let src_slice = &tex.pixels[src_off..src_off + dst_slice.len()];
+                    for (d, s) in dst_slice
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_slice.as_chunks::<4>().0.iter())
+                    {
+                        *d = [s[0], s[1], s[2], 0xFF];
+                    }
+                } else {
+                    for (i, dst_px) in dst_slice.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        blit_pixel(dst_px, fx0 + i as i32, py, dy, false);
+                    }
                 }
-            } else {
-                for px in fx0..fx1 {
-                    let off = row_off + (px as usize) * 4;
-                    blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, false);
-                }
-            }
-            for px in fx1..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
-            }
-        } else {
-            for px in area.x..area_x1 {
-                let off = row_off + (px as usize) * 4;
-                blit_pixel(&mut fb.pixels[off..off + 4], px, py, dy, true);
-            }
-        }
+                let _ = fx1;
+            },
+        );
     }
 }

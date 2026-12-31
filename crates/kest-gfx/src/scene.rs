@@ -69,6 +69,53 @@ pub enum DrawCmd {
     ClipPop,
 }
 
+impl DrawCmd {
+    /// Conservative axis-aligned bounding rectangle of pixels modified by this command
+    /// (clipped to `output_bounds`), or `None` for clip-stack markers and empty commands.
+    pub fn bounds(&self, output_bounds: Rect) -> Option<Rect> {
+        let raw = match self {
+            Self::Clear(_) => output_bounds,
+            Self::Rect { rect, .. }
+            | Self::RoundedRect { rect, .. }
+            | Self::LinearGradient { rect, .. } => *rect,
+            Self::Shadow {
+                rect,
+                spread_px,
+                blur_px,
+                offset_x,
+                offset_y,
+                ..
+            } => {
+                if rect.is_empty() {
+                    return None;
+                }
+                let shifted = Rect::new(
+                    rect.x.saturating_add(*offset_x),
+                    rect.y.saturating_add(*offset_y),
+                    rect.width,
+                    rect.height,
+                );
+                let sp = i32::from(*spread_px);
+                let bl = i32::from(*blur_px);
+                let base = shifted.inset(-sp, -sp);
+                if base.is_empty() {
+                    return None;
+                }
+                base.inset(-bl, -bl)
+            }
+            Self::Text {
+                x, y, text, scale, ..
+            } => {
+                let (w, h) = crate::font::measure_text(text, *scale);
+                Rect::new(*x, *y, w, h)
+            }
+            Self::TextureBlit { dst, .. } => *dst,
+            Self::ClipPush(_) | Self::ClipPop => return None,
+        };
+        raw.intersect(output_bounds)
+    }
+}
+
 /// Bounded sequence of [`DrawCmd`]s with enforced clip-stack balance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DrawList {
@@ -342,7 +389,8 @@ impl OwnedTexture {
 /// Deterministic texture registry (`BTreeMap`-backed) used during frame rasterization.
 #[derive(Clone, Debug, Default)]
 pub struct TextureStore {
-    textures: BTreeMap<TextureId, OwnedTexture>,
+    textures: BTreeMap<TextureId, (OwnedTexture, u64)>,
+    next_gen: u64,
 }
 
 impl TextureStore {
@@ -350,7 +398,7 @@ impl TextureStore {
         Self::default()
     }
 
-    /// Validate and register (or replace) a texture under `id`.
+    /// Validate and register (or replace) a texture under `id`, bumping its generation.
     pub fn insert(
         &mut self,
         id: TextureId,
@@ -361,19 +409,26 @@ impl TextureStore {
         pixels: Vec<u8>,
     ) -> Result<()> {
         let tex = OwnedTexture::new(width, height, stride, format, pixels)?;
-        self.textures.insert(id, tex);
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
+        self.textures.insert(id, (tex, self.next_gen));
         Ok(())
     }
 
     /// Borrow a texture by ID.
     #[inline]
     pub fn get(&self, id: TextureId) -> Option<TextureRef<'_>> {
-        self.textures.get(&id).map(OwnedTexture::as_ref)
+        self.textures.get(&id).map(|(t, _)| t.as_ref())
+    }
+
+    /// Return the monotonic mutation generation for `id`, if present.
+    #[inline]
+    pub fn generation(&self, id: TextureId) -> Option<u64> {
+        self.textures.get(&id).map(|(_, g)| *g)
     }
 
     /// Remove and return a texture by ID.
     pub fn remove(&mut self, id: TextureId) -> Option<OwnedTexture> {
-        self.textures.remove(&id)
+        self.textures.remove(&id).map(|(t, _)| t)
     }
 
     #[inline]
