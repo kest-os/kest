@@ -1,9 +1,9 @@
-# Executable Phase 4 completion gates & periodic audit cadence.
+# Executable Kest Core 0.1 completion gates & periodic audit cadence.
 # Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
 
 [phase]
-number = 4
-title = "Phase 4 — Reference Laptop Enablement (Dell Latitude 5420)"
+number = 1
+title = "Kest Core 0.1 — Bootable Developer OS"
 
 [audit]
 interval_landings = 10
@@ -32,6 +32,14 @@ tier = "tier0"
 metric = "self_tests.passed"
 op = "eq"
 target = true
+
+[[gates]]
+id = "core_workspace_crates_min"
+description = "Core workspace includes all 10 zero-dependency Core Rust crates"
+tier = "tier0"
+metric = "check.crates"
+op = "gte"
+target = 10
 
 [[gates]]
 id = "tier1_sim_pass"
@@ -168,75 +176,3 @@ tier = "ci"
 metric = "ci.verify_workflow_present"
 op = "eq"
 target = true
-
-[[gates]]
-id = "phase2_wcag_enforcement_pass"
-description = "Phase 2 automated WCAG 2.1 AA contrast validation passes in Tier 1 sim"
-tier = "tier1"
-metric = "sim.wcag_passed"
-op = "eq"
-target = true
-
-[[gates]]
-id = "phase2_desktop_boot_pass"
-description = "Phase 2 live KVM DRM/KMS desktop cold boot test passes"
-tier = "tier2"
-metric = "test.desktop_boot_passed"
-op = "eq"
-target = true
-
-[[gates]]
-id = "phase2_desktop_boot_under_1s"
-description = "Phase 2 live KVM DRM/KMS desktop cold boot completes in under 1000 ms"
-tier = "tier2"
-metric = "test.desktop_boot_ms"
-op = "lt"
-target = 1000.0
-
-[[gates]]
-id = "phase2_desktop_theme_switch_pass"
-description = "Phase 2 live KVM Dark-to-Light StateStore theme switch (0 restarts) and reboot persistence passes"
-tier = "tier2"
-metric = "test.desktop_theme_switch_passed"
-op = "eq"
-target = true
-
-[[gates]]
-id = "phase2_look_desktop_scenes_pass"
-description = "Phase 2 visual regression suite verifies at least 3 desktop scenes under KVM"
-tier = "tier2"
-metric = "look.desktop_scenes_passed"
-op = "gte"
-target = 3
-
-[[gates]]
-id = "phase3_workspace_crates_min"
-description = "Phase 3 workspace includes all 16 core, desktop, networking, audio, app, and CLI crates"
-tier = "tier0"
-metric = "check.crates"
-op = "gte"
-target = 16
-
-[[gates]]
-id = "phase3_sim_tests_min"
-description = "Phase 3 deterministic simulation executes at least 250 tests across all crates"
-tier = "tier1"
-metric = "sim.passed_tests"
-op = "gte"
-target = 250
-
-[[gates]]
-id = "phase3_apps_audio_data_preservation_pass"
-description = "Phase 3 live KVM virtio-net DHCPv4, LinuxPty /bin/kest, external Wayland client (/run/wayland-0), 440 Hz audio tone, and persistent /data survival across reboot"
-tier = "tier2"
-metric = "test.apps_ab_preservation_passed"
-op = "eq"
-target = true
-
-[[gates]]
-id = "phase4_workspace_crates_min"
-description = "Phase 4 workspace includes kest-installer (17 zero-dependency Rust crates)"
-tier = "tier0"
-metric = "check.crates"
-op = "gte"
-target = 17

@@ -12,7 +12,6 @@ import common
 import image
 import land
 import look
-import run_desktop
 import sim
 import status
 import tier2
@@ -90,7 +89,6 @@ def build_parser() -> argparse.ArgumentParser:
     look.add_subparser(sub)
 
     # ./kest run
-    run_desktop.add_subparser(sub)
 
     # ./kest image
     image.add_subparser(sub)
@@ -177,20 +175,6 @@ def main(argv: list[str] | None = None) -> int:
             as_json=args.as_json,
             plant_pixel_bug=args.plant_pixel_bug,
             plant_audio_bug=args.plant_audio_bug,
-        )
-
-    if args.command == "run":
-        return run_desktop.cmd_run(
-            args.root.resolve(),
-            display=args.display,
-            width=args.width,
-            height=args.height,
-            memory_mb=args.memory_mb,
-            data_disk=args.data_disk,
-            ephemeral=args.ephemeral,
-            smoke_test=args.smoke_test,
-            dry_run=args.dry_run,
-            as_json=args.as_json,
         )
 
     if args.command == "image":

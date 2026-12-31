@@ -648,18 +648,7 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         self.assertEqual((p_args.command, p_args.target, p_args.runs, p_args.as_json), ("profile", "boot", 2, True))
 
         sample_report["kest"]["guest_mem_used_mb"] = bench.compute_stats([21.5, 21.9, 22.1])
-        sample_report["desktop"] = {
-            "desktop_boot_ms": 145.0,
-            "host_rss_mb": 150.9,
-            "frames": 60,
-            "p50_us": 15868,
-            "p95_us": 16639,
-            "p99_us": 16769,
-            "max_us": 16843,
-            "theme_switch_us": 16083,
-            "raster_p50_us": 1820,
-            "raster_p99_us": 2150,
-            "damage_p50_us": 340,
+        sample_report["core_bench"] = {
             "core": {
                 "ipc_iters": 200,
                 "ipc_p50_ns": 3200,
@@ -682,18 +671,13 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         tbl2 = bench.format_bench_table(sample_report)
         self.assertIn("21.9 MB", tbl2)
         self.assertIn("6.8x smaller", tbl2)
-        self.assertIn("Desktop & Compositor (Kest KVM, virtio-gpu-pci):", tbl2)
-        self.assertIn("p50=15868 us", tbl2)
-        self.assertIn("cpu_raster_us (n=60):    p50=1820 us | p99=2150 us", tbl2)
-        self.assertIn("damage_frame_us (n=60):  p50=340 us", tbl2)
-        self.assertIn("live_theme_switch_us:   16083 us", tbl2)
         self.assertIn("Core OS Latency (Kest KVM, IPC / StateStore / sched_ext):", tbl2)
         self.assertIn("p50=3200 ns (3.20 us)", tbl2)
         self.assertIn("sched_ext=disabled", tbl2)
         self.assertIn("sched_ext Contended Interactive Jitter (interactive burst vs CPU hogs, enabled:kest_scx):", tbl2)
         self.assertIn("kest_scx (BPF DSQ):     p50=50 us | p99=52 us (73.1x lower p99)", tbl2)
 
-        sample_report["desktop"]["scx"] = {
+        sample_report["core_bench"]["scx"] = {
             "sched_ext": "enabled:kest_scx",
             "eevdf_p50_us": 50,
             "eevdf_p99_us": 50,
@@ -704,7 +688,7 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         self.assertIn("(4.0x higher p99)", tbl_reg)
         self.assertNotIn("lower p99", tbl_reg)
 
-        sample_report["desktop"]["scx"]["scx_p99_us"] = 50
+        sample_report["core_bench"]["scx"]["scx_p99_us"] = 50
         tbl_eq = bench.format_bench_table(sample_report)
         self.assertIn("(equal p99)", tbl_eq)
 

@@ -1046,49 +1046,30 @@ def run_kest_cold_boot(
         }
 
 
-def run_kest_desktop_bench(
+def run_kest_core_bench(
     root: Path,
     vmlinuz: Path,
     slot_pool: tier2.MemorySlotPool,
     *,
-    frames: int = 60,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Boot Kest desktop in KVM (virtio-gpu-pci) and measure cold boot + p50/p95/p99 frame latency."""
-    desktop_bin, _ = tier2.build_kest_desktop(root)
+    """Boot Kest Core PID 1 (`kest-init`) in KVM and measure IPC, StateStore, and `kest_scx` latency."""
+    init_bin, _ = tier2.build_kest_init(root)
     cache_dir = tier2.workspace_cache_root(root)
-    desktop_initrd = tier2.pack_initrd(desktop_bin, cache_dir / "initrds", compress="zstd")
+    initrd = tier2.pack_initrd(init_bin, cache_dir / "initrds", compress="zstd")
     with contextlib.ExitStack() as stack:
         stack.enter_context(slot_pool.acquire())
         extra = [
             "-kernel", str(vmlinuz),
-            "-initrd", str(desktop_initrd["path"]),
+            "-initrd", str(initrd["path"]),
             "-append", KEST_BENCH_APPEND,
-            "-device", "virtio-gpu-pci",
         ]
-        proc, serial, qmp, cmd, _t0 = _launch_bench_vm(stack, extra, prefix="kest-desktop-bench-")
-        ready_wall_ms, _ = serial.wait_for_line(
-            lambda ln: _KEST_DESKTOP_READY_RE.search(_ANSI_ESC_RE.sub("", ln).strip()) is not None,
-            timeout_s=timeout_s,
-            proc=proc,
-        )
+        proc, serial, qmp, cmd, _t0 = _launch_bench_vm(stack, extra, prefix="kest-core-bench-")
         serial.wait_for_line(
             lambda ln: _KEST_READY_RE.match(ln.strip()) is not None,
             timeout_s=timeout_s,
             proc=proc,
         )
-        mem_kb = sample_proc_memory_kb(proc.pid)
-        serial.send_line(f"BENCH_FRAMES {frames}")
-        _, bench_line = serial.wait_for_line(
-            lambda ln: _BENCH_FRAMES_RE.match(ln.strip()) is not None
-            or ln.strip().startswith("ERR bench:"),
-            timeout_s=timeout_s,
-            proc=proc,
-        )
-        m = _BENCH_FRAMES_RE.match(bench_line.strip())
-        if m is None:
-            raise RuntimeError(f"Kest desktop frame benchmark failed: {bench_line.strip()}")
-
         serial.send_line("BENCH_CORE 200")
         _, core_line = serial.wait_for_line(
             lambda ln: _BENCH_CORE_RE.match(ln.strip()) is not None
@@ -1111,19 +1092,8 @@ def run_kest_desktop_bench(
         sm = _BENCH_SCX_RE.match(scx_line.strip())
         if sm is None or sm.group(1) != "enabled:kest_scx":
             raise RuntimeError(f"Kest sched_ext benchmark failed: {scx_line.strip()}")
-        _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="KestDesktop")
+        _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="KestCore")
         return {
-            "desktop_boot_ms": round(ready_wall_ms, 2),
-            "host_rss_mb": round(mem_kb["VmRSS"] / 1024.0, 2),
-            "frames": int(m.group(1)),
-            "p50_us": int(m.group(2)),
-            "p95_us": int(m.group(3)),
-            "p99_us": int(m.group(4)),
-            "max_us": int(m.group(5)),
-            "theme_switch_us": int(m.group(6)),
-            "raster_p50_us": int(m.group(7)) if m.group(7) is not None else None,
-            "raster_p99_us": int(m.group(8)) if m.group(8) is not None else None,
-            "damage_p50_us": int(m.group(9)) if m.group(9) is not None else None,
             "core": {
                 "ipc_iters": int(cm.group(1)),
                 "ipc_p50_ns": int(cm.group(2)),
@@ -1143,7 +1113,6 @@ def run_kest_desktop_bench(
                 "scx_p99_us": int(sm.group(5)),
             },
         }
-
 
 def run_ubuntu_cold_boot(
     base_qcow2: Path,
@@ -1608,39 +1577,9 @@ def format_bench_table(report: dict[str, Any]) -> str:
         f"  total_kest_loc:         {ws['total_kest_loc']} LOC across {ws['crate_count']} crate(s)",
         f"  dependencies:           {ws['direct_crate_count']} direct / {ws['transitive_crate_count']} transitive",
     ]
-    desk = report.get("desktop")
-    if isinstance(desk, dict):
-        lines.extend(
-            [
-                "",
-                "Desktop & Compositor (Kest KVM, virtio-gpu-pci):",
-                f"  desktop_cold_boot_ms:   {desk['desktop_boot_ms']:.1f} ms  (KEST_DESKTOP_READY)",
-                f"  desktop_host_rss_mb:    {desk['host_rss_mb']:.1f} MB",
-                f"  frame_latency_us (n={desk['frames']}): "
-                f"p50={desk['p50_us']} us | p95={desk['p95_us']} us | "
-                f"p99={desk['p99_us']} us | max={desk['max_us']} us",
-                *(
-                    [
-                        f"  cpu_raster_us (n={desk['frames']}):    "
-                        f"p50={desk['raster_p50_us']} us | p99={desk['raster_p99_us']} us  "
-                        f"(pure 1280x800 CPU raster, no DRM vblank)"
-                    ]
-                    if desk.get("raster_p50_us") is not None
-                    and desk.get("raster_p99_us") is not None
-                    else []
-                ),
-                *(
-                    [
-                        f"  damage_frame_us (n={desk['frames']}):  "
-                        f"p50={desk['damage_p50_us']} us  (160x32 partial damage + DRM scanout)"
-                    ]
-                    if desk.get("damage_p50_us") is not None
-                    else []
-                ),
-                f"  live_theme_switch_us:   {desk['theme_switch_us']} us  (0 restarts, StateStore + render)",
-            ]
-        )
-        core = desk.get("core")
+    cb = report.get("core_bench") or report.get("desktop")
+    if isinstance(cb, dict):
+        core = cb.get("core")
         if isinstance(core, dict):
             lines.extend(
                 [
@@ -1656,11 +1595,11 @@ def format_bench_table(report: dict[str, Any]) -> str:
                     f"(sched_ext={core['sched_ext']})",
                 ]
             )
-        scx = desk.get("scx")
+        scx = cb.get("scx")
         if isinstance(scx, dict):
-            scx_p99 = scx["scx_p99_us"]
-            eevdf_p99 = scx["eevdf_p99_us"]
-            if eevdf_p99 > scx_p99 > 0:
+            eevdf_p99 = int(scx["eevdf_p99_us"])
+            scx_p99 = int(scx["scx_p99_us"])
+            if scx_p99 < eevdf_p99 and scx_p99 > 0:
                 gain = f" ({eevdf_p99 / scx_p99:.1f}x lower p99)"
             elif scx_p99 > eevdf_p99 > 0:
                 gain = f" ({scx_p99 / eevdf_p99:.1f}x higher p99)"
@@ -1814,7 +1753,7 @@ def cmd_bench(
             (r["guest_mem_total_mb"] for r in kest_runs if r.get("guest_mem_total_mb") is not None),
             None,
         )
-        desktop_metrics = run_kest_desktop_bench(root, vmlinuz, slot_pool)
+        core_metrics = run_kest_core_bench(root, vmlinuz, slot_pool)
 
         ubuntu_boot_stats = compute_stats([r["boot_ms"] for r in ubuntu_runs])
         ubuntu_uptime_stats = compute_stats([r["kernel_uptime_ms"] for r in ubuntu_runs])
@@ -1853,7 +1792,7 @@ def cmd_bench(
                 "guest_mem_used_mb": kest_guest_used_stats,
                 "guest_mem_total_mb": kest_guest_total_mb,
             },
-            "desktop": desktop_metrics,
+            "core_bench": core_metrics,
             "ubuntu": {
                 "release": lock["release"],
                 "build": lock["build"],

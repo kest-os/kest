@@ -678,7 +678,6 @@ def verify_uefi_boot(
         )
         assert proc.stdout is not None and proc.stdin is not None
         buf = bytearray()
-        saw_desktop = False
         saw_init = False
         sched_ext = ""
         try:
@@ -692,11 +691,9 @@ def verify_uefi_boot(
                         break
                     buf.extend(chunk)
                     text = buf.decode("utf-8", errors="replace")
-                    if "KEST_DESKTOP_READY" in text:
-                        saw_desktop = True
-                        m = re.search(r"sched_ext=(\S+)", text)
-                        if m:
-                            sched_ext = m.group(1)
+                    m = re.search(r"sched_ext=(\S+)", text)
+                    if m:
+                        sched_ext = m.group(1)
                     if "KEST_INIT_READY" in text:
                         saw_init = True
                         break
@@ -704,10 +701,10 @@ def verify_uefi_boot(
                     break
 
             boot_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            if saw_desktop and saw_init:
+            if saw_init:
                 # Request clean poweroff over serial.
                 try:
-                    proc.stdin.write(b"POWEROFF\n")
+                    proc.stdin.write(b"poweroff\n")
                     proc.stdin.flush()
                     proc.wait(timeout=5.0)
                 except Exception:
@@ -717,7 +714,6 @@ def verify_uefi_boot(
                     "passed": True,
                     "boot_ms": boot_ms,
                     "ovmf_code": str(code_fd),
-                    "saw_desktop_ready": True,
                     "saw_init_ready": True,
                     "sched_ext": sched_ext,
                 }
@@ -725,7 +721,7 @@ def verify_uefi_boot(
             transcript = buf.decode("utf-8", errors="replace")[-1200:]
             raise RuntimeError(
                 f"OVMF UEFI boot timed out after {timeout_s:.1f}s "
-                f"(desktop={saw_desktop}, init={saw_init}); serial tail:\n{transcript}"
+                f"(init={saw_init}); serial tail:\n{transcript}"
             )
         finally:
             if proc.poll() is None:
@@ -837,7 +833,7 @@ def verify_uefi_install(
                 raise RuntimeError(f"OVMF live install did not complete; serial tail:\n{tail}")
 
             try:
-                proc.stdin.write(b"POWEROFF\n")
+                proc.stdin.write(b"poweroff\n")
                 proc.stdin.flush()
                 proc.wait(timeout=5.0)
             except Exception:
@@ -1043,18 +1039,16 @@ def cmd_image(
         return 0
 
     kernel_info = tier2.query_kernel_info(root)
-    desktop_bin, _ = tier2.build_kest_desktop(root)
+    init_bin, _ = tier2.build_kest_init(root)
     cli_bin, _ = tier2.build_kest_cli(root)
     install_bin, _ = tier2.build_kest_installer(root)
-    wl_client_bin, _ = tier2.build_kest_wl_client(root)
     cache_dir = tier2.workspace_cache_root(root)
     initrd_info = look.pack_look_initrd(
-        desktop_bin,
+        init_bin,
         cache_dir / "initrds",
         extra_bins={
             "kest": cli_bin,
             "kest-install": install_bin,
-            "kest-wl-client": wl_client_bin,
         },
     )
 
@@ -1070,10 +1064,9 @@ def cmd_image(
             modules_dir=modules_dir,
             manifest_path=manifest_path if profile == "latitude5420" else None,
             binaries={
-                "kest-desktop": desktop_bin,
+                "kest-init": init_bin,
                 "kest": cli_bin,
                 "kest-install": install_bin,
-                "kest-wl-client": wl_client_bin,
             },
         )
         data_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=16)
@@ -1111,7 +1104,7 @@ def cmd_image(
             scx_info = result["uefi_boot"].get("sched_ext") or "unknown"
             print(
                 f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> "
-                f"KEST_DESKTOP_READY, sched_ext={scx_info})"
+                f"KEST_INIT_READY, sched_ext={scx_info})"
             )
         if "uefi_install" in result:
             inst = result["uefi_install"]

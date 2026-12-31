@@ -313,19 +313,9 @@ def build_kest_init(root: Path) -> tuple[Path, float]:
     return build_musl_bin(root, "kest-init", "kest-init")
 
 
-def build_kest_desktop(root: Path) -> tuple[Path, float]:
-    """Build static `kest-desktop` (musl) and resolve executable path from Cargo JSON output."""
-    return build_musl_bin(root, "kest-desktop", "kest-desktop")
-
-
 def build_kest_cli(root: Path) -> tuple[Path, float]:
     """Build static `kest` CLI (musl) and resolve executable path from Cargo JSON output."""
     return build_musl_bin(root, "kest-cli", "kest")
-
-
-def build_kest_wl_client(root: Path) -> tuple[Path, float]:
-    """Build static `kest-wl-client` (musl) standalone Wayland client binary."""
-    return build_musl_bin(root, "kest-desktop", "kest-wl-client")
 
 
 def build_kest_installer(root: Path) -> tuple[Path, float]:
@@ -1114,7 +1104,6 @@ class SnapshotInfo:
     size_bytes: int
     base_qemu_cmd: list[str]
     release: str
-    desktop_initrd_path: Path | None = None
 
 
 def query_kernel_info(root: Path) -> dict[str, Any]:
@@ -1791,8 +1780,6 @@ def _test_initrd_fs_check(snapshot: SnapshotInfo, slot_pool: MemorySlotPool) -> 
 
 
 import tier2_phase1  # noqa: E402
-import tier2_phase2  # noqa: E402
-import tier2_phase3  # noqa: E402
 
 KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResult]]] = [
     ("boot_ping", _test_boot_ping),
@@ -1800,8 +1787,6 @@ KVM_TESTS: list[tuple[str, Callable[[SnapshotInfo, MemorySlotPool], KvmTestResul
     ("entropy_freshness", _test_entropy_freshness),
     ("initrd_fs_check", _test_initrd_fs_check),
     *tier2_phase1.PHASE1_KVM_TESTS,
-    *tier2_phase2.PHASE2_KVM_TESTS,
-    *tier2_phase3.PHASE3_KVM_TESTS,
 ]
 
 
@@ -1963,37 +1948,6 @@ def cmd_test(
 
         slot_pool = MemorySlotPool()
         snapshot = ensure_snapshot(root, kernel_info=kernel_info, initrd_info=initrd_info, slot_pool=slot_pool, sym_map=sym_map)
-
-        desktop_test_names = {n for n, _ in tier2_phase2.PHASE2_KVM_TESTS} | {
-            n for n, _ in tier2_phase3.PHASE3_KVM_TESTS
-        }
-        if not plant_panic and any(n in desktop_test_names for n, _ in selected):
-            import look as _look
-
-            desktop_bin, _ = build_kest_desktop(root)
-            cli_bin, _ = build_kest_cli(root)
-            wl_client_bin, _ = build_kest_wl_client(root)
-            install_bin, _ = build_kest_installer(root)
-            desktop_initrd_info = _look.pack_look_initrd(
-                desktop_bin,
-                cache_dir / "initrds",
-                extra_bins={
-                    "kest": cli_bin,
-                    "kest-install": install_bin,
-                    "kest-wl-client": wl_client_bin,
-                },
-            )
-            snapshot = SnapshotInfo(
-                key=snapshot.key,
-                path=snapshot.path,
-                cache_hit=snapshot.cache_hit,
-                cold_boot_ms=snapshot.cold_boot_ms,
-                save_ms=snapshot.save_ms,
-                size_bytes=snapshot.size_bytes,
-                base_qemu_cmd=snapshot.base_qemu_cmd,
-                release=snapshot.release,
-                desktop_initrd_path=Path(desktop_initrd_info["path"]),
-            )
 
         if plant_panic:
             try:

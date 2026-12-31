@@ -32,15 +32,14 @@ def _write_text(path: Path, content: str) -> None:
 
 def _all_passing_metrics() -> dict:
     return {
-        "check": {"passed": True, "elapsed_s": 0.45, "crates": 17},
+        "check": {"passed": True, "elapsed_s": 0.45, "crates": 10},
         "self_tests": {"passed": True, "elapsed_s": 0.25},
         "sim": {
             "passed": True,
             "elapsed_s": 0.65,
-            "passed_tests": 261,
+            "passed_tests": 160,
             "total_power_cuts": 21000,
             "total_crashes": 10000,
-            "wcag_passed": True,
         },
         "test": {
             "passed": True,
@@ -52,12 +51,8 @@ def _all_passing_metrics() -> dict:
             "sigkill_durability_passed": True,
             "ab_rollback_passed": True,
             "sandbox_escape_passed": True,
-            "desktop_boot_passed": True,
-            "desktop_boot_ms": 120.0,
-            "desktop_theme_switch_passed": True,
-            "apps_ab_preservation_passed": True,
         },
-        "look": {"passed": True, "scenes": 4, "desktop_scenes_passed": 3, "total_ms": 1800.0},
+        "look": {"passed": True, "scenes": 1, "total_ms": 600.0},
         "profile": {"passed": True, "total_boot_ms": 420.0},
         "bench": {"passed": True, "kest_boot_ms": 115.0, "ubuntu_boot_ms": 2000.0, "boot_speedup_x": 17.39},
         "ci": {"verify_workflow_present": True},
@@ -71,11 +66,11 @@ def _cp(cmd: list[str], rc: int = 0, stdout: str = "", stderr: str = "") -> subp
 class GatesConfigAndEvalTests(unittest.TestCase):
     def test_real_gates_toml_loads_and_uses_live_bench_cold_boot(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
-        self.assertEqual(cfg["phase"]["number"], 4)
-        self.assertEqual(cfg["phase"]["title"], "Phase 4 — Reference Laptop Enablement (Dell Latitude 5420)")
+        self.assertEqual(cfg["phase"]["number"], 1)
+        self.assertEqual(cfg["phase"]["title"], "Kest Core 0.1 — Bootable Developer OS")
         self.assertEqual(cfg["audit"]["interval_landings"], 10)
         self.assertEqual(cfg["audit"]["audit_commit_prefix"], "[audit]")
-        self.assertEqual(len(cfg["gates"]), 29)
+        self.assertEqual(len(cfg["gates"]), 21)
 
         by_id = {g["id"]: g for g in cfg["gates"]}
         # I8: cold boot gate uses fresh live bench.kest_boot_ms (<500ms for Phase 1).
@@ -93,22 +88,16 @@ class GatesConfigAndEvalTests(unittest.TestCase):
             "tier2_sigkill_durability_pass",
             "tier2_ab_rollback_pass",
             "tier2_sandbox_escape_pass",
-            "phase2_wcag_enforcement_pass",
-            "phase2_desktop_boot_pass",
-            "phase2_desktop_boot_under_1s",
-            "phase2_desktop_theme_switch_pass",
-            "phase2_look_desktop_scenes_pass",
+            "core_workspace_crates_min",
         ):
             self.assertIn(gid, by_id)
-        self.assertEqual(by_id["phase2_desktop_boot_under_1s"]["metric"], "test.desktop_boot_ms")
-        self.assertEqual(by_id["phase2_desktop_boot_under_1s"]["target"], 1000.0)
-        self.assertEqual(by_id["phase2_look_desktop_scenes_pass"]["target"], 3)
+        self.assertEqual(by_id["core_workspace_crates_min"]["target"], 10)
 
         rep = gates.evaluate_gates(cfg, _all_passing_metrics())
         self.assertTrue(rep["all_green"])
-        self.assertEqual(rep["passed_count"], 29)
-        self.assertEqual(rep["total_count"], 29)
-        self.assertEqual(rep["verdict"], "Phase 4: ALL GATES GREEN")
+        self.assertEqual(rep["passed_count"], 21)
+        self.assertEqual(rep["total_count"], 21)
+        self.assertEqual(rep["verdict"], "Phase 1: ALL GATES GREEN")
 
     def test_gates_toml_rejects_invalid_operator_missing_key_and_bad_target(self) -> None:
         cases = [
@@ -199,8 +188,8 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         slow["bench"]["kest_boot_ms"] = 650.0
         rep_slow = gates.evaluate_gates(cfg, slow)
         self.assertFalse(rep_slow["all_green"])
-        self.assertEqual(rep_slow["verdict"], "Phase 4: NOT READY")
-        self.assertEqual(rep_slow["passed_count"], 28)
+        self.assertEqual(rep_slow["verdict"], "Phase 1: NOT READY")
+        self.assertEqual(rep_slow["passed_count"], 20)
         by_id = {g["id"]: g for g in rep_slow["gates"]}
         self.assertFalse(by_id["tier2_cold_boot_under_500ms"]["passed"])
         self.assertEqual(by_id["tier2_cold_boot_under_500ms"]["status"], "FAIL")
@@ -221,7 +210,6 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         by_id_m = {g["id"]: g for g in rep_missing["gates"]}
         self.assertEqual(by_id_m["tier2_look_pass"]["status"], "MISSING")
         self.assertFalse(by_id_m["tier2_look_pass"]["passed"])
-        self.assertEqual(by_id_m["phase2_look_desktop_scenes_pass"]["status"], "MISSING")
 
         # Stale evidence invalidates all non-live gates
         rep_stale = gates.evaluate_gates(
@@ -239,8 +227,8 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         # Dirty working tree prevents ALL GATES GREEN even when all 25 metrics pass
         rep_dirty = gates.evaluate_gates(cfg, _all_passing_metrics(), working_tree_clean=False)
         self.assertFalse(rep_dirty["all_green"])
-        self.assertEqual(rep_dirty["passed_count"], 29)
-        self.assertEqual(rep_dirty["verdict"], "Phase 4: NOT READY")
+        self.assertEqual(rep_dirty["passed_count"], 21)
+        self.assertEqual(rep_dirty["verdict"], "Phase 1: NOT READY")
 
     def test_extract_phase1_test_metrics_strict_and_missing_test_fails_gates(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
@@ -349,64 +337,9 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         )
         self.assertIsNone(neg_boot["shell_boot_ms"])
 
-    def test_extract_phase2_test_metrics_strict_and_missing_test_fails_gates(self) -> None:
-        cfg = gates.load_gates_config(REPO_ROOT)
-
-        empty = gates.extract_phase2_test_metrics({"passed": True})
-        self.assertFalse(empty["desktop_boot_passed"])
-        self.assertIsNone(empty["desktop_boot_ms"])
-        self.assertFalse(empty["desktop_theme_switch_passed"])
-
-        full = gates.extract_phase2_test_metrics(
-            {
-                "passed": True,
-                "tests": [
-                    {
-                        "name": "desktop_cold_boot_under_1s",
-                        "passed": True,
-                        "metrics": {"desktop_boot_ms": 107.1},
-                    },
-                    {"name": "desktop_live_theme_switch_zero_restart", "passed": True},
-                ],
-            }
-        )
-        self.assertTrue(full["desktop_boot_passed"])
-        self.assertEqual(full["desktop_boot_ms"], 107.1)
-        self.assertTrue(full["desktop_theme_switch_passed"])
-
-        # Duplicate test names & non-positive desktop_boot_ms MUST be rejected.
-        bad = gates.extract_phase2_test_metrics(
-            {
-                "passed": True,
-                "tests": [
-                    {"name": "desktop_cold_boot_under_1s", "passed": True, "metrics": {"desktop_boot_ms": 0.0}},
-                    {"name": "desktop_live_theme_switch_zero_restart", "passed": False},
-                    {"name": "desktop_live_theme_switch_zero_restart", "passed": True},
-                ],
-            }
-        )
-        self.assertTrue(bad["desktop_boot_passed"])
-        self.assertIsNone(bad["desktop_boot_ms"])
-        self.assertFalse(bad["desktop_theme_switch_passed"])
-
-        # Failing WCAG, slow desktop boot, missing theme switch, or <3 desktop look scenes -> NOT READY.
-        m = _all_passing_metrics()
-        m["sim"]["wcag_passed"] = False
-        m["test"]["desktop_boot_ms"] = 1050.0
-        m["test"]["desktop_theme_switch_passed"] = False
-        m["look"]["desktop_scenes_passed"] = 2
-        rep = gates.evaluate_gates(cfg, m)
-        self.assertFalse(rep["all_green"])
-        by_id = {g["id"]: g for g in rep["gates"]}
-        self.assertFalse(by_id["phase2_wcag_enforcement_pass"]["passed"])
-        self.assertFalse(by_id["phase2_desktop_boot_under_1s"]["passed"])
-        self.assertFalse(by_id["phase2_desktop_theme_switch_pass"]["passed"])
-        self.assertFalse(by_id["phase2_look_desktop_scenes_pass"]["passed"])
-
-    def test_collect_and_save_evidence_wires_all_phase2_metrics_and_25_gates(self) -> None:
+    def test_collect_and_save_evidence_wires_all_core_metrics_and_21_gates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Copy real gates.toml and create non-empty verify.yml so live CI check passes.
             (root / "tools" / "kest").mkdir(parents=True, exist_ok=True)
             (root / "tools" / "kest" / "gates.toml").write_text(
                 (REPO_ROOT / "tools" / "kest" / "gates.toml").read_text(encoding="utf-8"),
@@ -428,11 +361,10 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                         json.dumps(
                             {
                                 "ok": True,
-                                "elapsed_s": 2.9,
-                                "passed": 261,
+                                "elapsed_s": 2.4,
+                                "passed": 160,
                                 "total_power_cuts": 21005,
                                 "total_crashes": 10000,
-                                "wcag_passed": True,
                             }
                         ),
                     )
@@ -444,7 +376,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                             {
                                 "passed": True,
                                 "avg_restore_ms": 58.0,
-                                "total_ms": 2200.0,
+                                "total_ms": 1800.0,
                                 "snapshot": {"cold_boot_ms": 115.0},
                                 "tests": [
                                     {
@@ -455,13 +387,6 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                                     {"name": "sigkill_powercut_durability", "passed": True},
                                     {"name": "ab_erofs_rollback", "passed": True},
                                     {"name": "sandbox_escape_negative", "passed": True},
-                                    {
-                                        "name": "desktop_cold_boot_under_1s",
-                                        "passed": True,
-                                        "metrics": {"desktop_boot_ms": 107.1},
-                                    },
-                                    {"name": "desktop_live_theme_switch_zero_restart", "passed": True},
-                                    {"name": "phase3_apps_audio_and_data_preservation", "passed": True},
                                 ],
                             }
                         ),
@@ -473,9 +398,8 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                         json.dumps(
                             {
                                 "passed": True,
-                                "desktop_scenes_passed": 3,
-                                "scenes": [{"name": "a"}, {"name": "b"}, {"name": "c"}, {"name": "d"}],
-                                "total_ms": 1500.0,
+                                "scenes": [{"name": "boot_pattern"}],
+                                "total_ms": 600.0,
                             }
                         ),
                     )
@@ -497,7 +421,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                 return _cp(cmd, 0, "")
 
             passing_checks = [gates.checks.CheckResult("cargo", True, "ok", [], 50.0)]
-            fake_crates = [root / "crates" / f"c{i}" for i in range(17)]
+            fake_crates = [root / "crates" / f"c{i}" for i in range(10)]
             with (
                 mock.patch.object(gates.checks, "run_all_checks", return_value=passing_checks),
                 mock.patch.object(common, "iter_crate_dirs", return_value=fake_crates),
@@ -506,20 +430,15 @@ class GatesConfigAndEvalTests(unittest.TestCase):
                 report = gates.collect_and_save_evidence(root)
 
             self.assertTrue(report["all_green"])
-            self.assertEqual(report["passed_count"], 29)
-            self.assertEqual(report["total_count"], 29)
+            self.assertEqual(report["passed_count"], 21)
+            self.assertEqual(report["total_count"], 21)
             self.assertEqual(report["metrics"]["sim"]["total_power_cuts"], 21005)
             self.assertEqual(report["metrics"]["sim"]["total_crashes"], 10000)
-            self.assertTrue(report["metrics"]["sim"]["wcag_passed"])
             self.assertTrue(report["metrics"]["test"]["shell_boot_passed"])
             self.assertEqual(report["metrics"]["test"]["shell_boot_ms"], 128.4)
             self.assertTrue(report["metrics"]["test"]["sigkill_durability_passed"])
             self.assertTrue(report["metrics"]["test"]["ab_rollback_passed"])
             self.assertTrue(report["metrics"]["test"]["sandbox_escape_passed"])
-            self.assertTrue(report["metrics"]["test"]["desktop_boot_passed"])
-            self.assertEqual(report["metrics"]["test"]["desktop_boot_ms"], 107.1)
-            self.assertTrue(report["metrics"]["test"]["desktop_theme_switch_passed"])
-            self.assertEqual(report["metrics"]["look"]["desktop_scenes_passed"], 3)
             self.assertTrue(gates.evidence_path(root).is_file())
 
     def test_detect_phase_prefers_gates_toml_over_roadmap(self) -> None:

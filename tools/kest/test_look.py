@@ -780,19 +780,19 @@ class TestEvaluationUpdateScreendumpAndErrorHandling(unittest.TestCase):
             self.assertIn("Failure #1: look:demo/b_kernel_panic", crash_text)
             self.assertIn("Failure #2: look:demo/a_pixel_fail", crash_text)
 
-    def test_desktop_scene_binary_expected_serial_and_dri_initrd(self) -> None:
+    def test_scene_binary_expected_serial_and_dri_initrd(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            scene_toml = root / "crates" / "kest-desktop" / "scenes" / "desk.toml"
+            scene_toml = root / "crates" / "kest-init" / "scenes" / "init_scene.toml"
             scene_toml.parent.mkdir(parents=True, exist_ok=True)
             scene_toml.write_text(
-                '[scene]\nname = "desk"\nbinary = "kest-desktop"\nwidth = 8\nheight = 6\n'
-                'golden = "desk.png"\nexpected_serial = "KEST_THEME_SWITCHED mode=light restarts=0"\n',
+                '[scene]\nname = "init_scene"\nbinary = "kest-init"\nwidth = 8\nheight = 6\n'
+                'golden = "init_scene.png"\nexpected_serial = "KEST_INIT_READY"\n',
                 encoding="utf-8",
             )
             spec = look.load_scene_spec(scene_toml)
-            self.assertEqual(spec.binary, "kest-desktop")
-            self.assertEqual(spec.expected_serial, "KEST_THEME_SWITCHED mode=light restarts=0")
+            self.assertEqual(spec.binary, "kest-init")
+            self.assertEqual(spec.expected_serial, "KEST_INIT_READY")
 
             # Missing expected_serial fails evaluation AND refuses --update golden write!
             img = _make_pattern_image(8, 6)
@@ -804,7 +804,7 @@ class TestEvaluationUpdateScreendumpAndErrorHandling(unittest.TestCase):
                 update=True,
                 elapsed_ms=5.0,
                 boot_ms=2.0,
-                serial_text="KEST_INIT_READY\n",
+                serial_text="BOOTING\n",
                 stderr_text="",
                 qemu_cmd=["qemu"],
             )
@@ -823,7 +823,7 @@ class TestEvaluationUpdateScreendumpAndErrorHandling(unittest.TestCase):
                 update=True,
                 elapsed_ms=5.0,
                 boot_ms=2.0,
-                serial_text="KEST_THEME_SWITCHED mode=light restarts=0\n",
+                serial_text="KEST_INIT_READY\n",
                 stderr_text="",
                 qemu_cmd=["qemu"],
             )
@@ -843,23 +843,13 @@ class TestEvaluationUpdateScreendumpAndErrorHandling(unittest.TestCase):
                 look.load_scene_spec(bad_es)
 
             # pack_look_initrd includes /dev/dri/card0 for virtio-gpu DRM/KMS scanout
-            fake_bin = root / "kest-desktop"
+            fake_bin = root / "kest-init"
             fake_bin.write_bytes(b"\x7fELFdesktop")
             initrd = look.pack_look_initrd(fake_bin, root / "initrds")
             raw_cpio = Path(initrd["path"]).read_bytes()
             self.assertIn(b"dev/dri/card0\x00", raw_cpio)
 
             # desktop_scenes_passed only counts the required Phase 2 scenes, not arbitrary scenes
-            self.assertEqual(
-                look.REQUIRED_DESKTOP_SCENES,
-                frozenset(
-                    {
-                        "desktop_dark_shell",
-                        "desktop_live_theme_switch",
-                        "desktop_launcher_and_tiling",
-                    }
-                ),
-            )
 
 
 if __name__ == "__main__":

@@ -598,7 +598,6 @@ def collect_and_save_evidence(
         "passed_tests": _nonbool_int(sim_data, "passed"),
         "total_power_cuts": _nonbool_int(sim_data, "total_power_cuts"),
         "total_crashes": _nonbool_int(sim_data, "total_crashes"),
-        "wcag_passed": sim_data.get("wcag_passed") is True,
     }
 
     # 4. Tier 2 direct-boot KVM tests
@@ -610,8 +609,6 @@ def collect_and_save_evidence(
     test_data = _parse_json_object(test_proc.stdout)
     snap_data = test_data.get("snapshot") if isinstance(test_data.get("snapshot"), dict) else {}
     phase1_test_metrics = extract_phase1_test_metrics(test_data)
-    phase2_test_metrics = extract_phase2_test_metrics(test_data)
-    phase3_test_metrics = extract_phase3_test_metrics(test_data)
     metrics["test"] = {
         "passed": test_proc.returncode == 0 and test_data.get("passed") is True,
         "cold_boot_ms": (
@@ -630,8 +627,6 @@ def collect_and_save_evidence(
             else None
         ),
         **phase1_test_metrics,
-        **phase2_test_metrics,
-        **phase3_test_metrics,
     }
 
     # 5. Tier 2 visual & audio scene tests
@@ -641,7 +636,6 @@ def collect_and_save_evidence(
     metrics["look"] = {
         "passed": look_proc.returncode == 0 and look_data.get("passed") is True,
         "scenes": len(scenes_val) if isinstance(scenes_val, list) else 0,
-        "desktop_scenes_passed": _nonbool_int(look_data, "desktop_scenes_passed"),
         "total_ms": (
             float(look_data["total_ms"])
             if _is_finite_number(look_data.get("total_ms"))
