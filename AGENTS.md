@@ -1,6 +1,6 @@
 # Working on Kest
 
-Read [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md),
+Read [README.md](README.md), [ARCHITECTURE.md](ARCHITECTURE.md),
 [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/VERIFICATION.md](docs/VERIFICATION.md) before
 making changes. Never alter core architecture or milestone ordering without a resolved
 `needs-decision` issue.

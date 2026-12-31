@@ -60,26 +60,21 @@ Head-to-head on identical KVM hardware (`2 vCPU, 512M RAM, virtio-blk + virtio-r
 | Workspace incremental / clean build | **0.028 s** / **1.65 s** | — | 10 crates, 0 third-party deps |
 | Reproducible Core 0.1 release tarball | **29 MiB** | — | Byte-for-byte identical SHA-256 |
 
-## What's Next — Standalone Core + Kest 0.2.0 Desktop (Niri)
+## Standalone Core & Desktop Direction
 
-**Kest Core stays standalone and open.** Core is strictly decoupled from any desktop
-environment — you can run it headless or install any zero-systemd Wayland compositor
-(Niri, Sway, Hyprland, labwc).
+**Kest Core stays standalone and decoupled.** You can run Core headless or pair it with any
+zero-systemd Wayland compositor (Niri, Sway, Hyprland, labwc). Our opinionated flagship
+desktop edition builds on top of Core with **Niri** (Rust scrollable-tiling Wayland
+compositor with built-in Overview, mainline `ext-background-effect` blur, and `$NIRI_SOCKET`
+IPC) plus Kest's unified `kest-state` design system and layer-shell chrome.
 
-On top of Core, **Kest 0.1.1** adds online `kest install` consuming signed Arch `core`/`extra`
-repos directly (no `pacman`, no Nix, no AUR) into isolated `/data/store` generations, and
-**Kest 0.1.2** adds live signed atomic A/B OS self-updates (`kest update --system`).
-
-**Kest 0.2.0 — Kest Desktop** is our opinionated flagship desktop edition built on top of
-Core with **Niri** (Rust Wayland compositor with scrollable tiling, built-in Overview,
-mainline `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Kest's unified `kest-state`
-design system & layer-shell chrome, PipeWire audio, Wi-Fi 6, `kest-cap` GUI app sandboxing,
-bare-metal **Dell Latitude 5420** enablement, and head-to-head benchmarks vs. Ubuntu Desktop
-and Omarchy.
+Upcoming releases and priorities live in
+[GitHub Milestones](https://github.com/kest-os/kest/milestones) and
+[Issues](https://github.com/kest-os/kest/issues).
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate contracts, vertical integration strategy, and 0.2.0 Niri desktop design.
-- [ROADMAP.md](ROADMAP.md) — Versioned milestones (`0.1.0 Core` -> `0.1.1` -> `0.1.2` -> `0.2.0 Niri Desktop` -> `0.2.x` -> `0.3.0`).
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate contracts, and vertical integration strategy.
 - [docs/VERIFICATION.md](docs/VERIFICATION.md) — `./kest` CLI, 4-tier verification ladder, Core release pipeline, and benchmarks.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — First-principles engineering standards and review policy.
+- [GitHub Milestones](https://github.com/kest-os/kest/milestones) — Live release tracking.
