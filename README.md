@@ -46,10 +46,10 @@ git clone https://github.com/kest-os/kest && cd kest
 
 ## Measured Performance (`./kest bench --runs 3`, rev `d8af6f426aff`)
 
-Head-to-head on identical KVM hardware (`2 vCPU, 512M RAM, virtio-blk + virtio-rng`) against
-pinned Ubuntu 24.04 LTS (`release-20261211`):
+Head-to-head on identical KVM hardware (`2 vCPU, 512M RAM, virtio-blk + virtio-rng`) comparing
+**Kest Core 0.1 vs. Ubuntu 24.04 LTS minimal VM** (`release-20261211`):
 
-| Metric | Kest Core 0.1 | Ubuntu 24.04 LTS | Delta |
+| Metric | Kest Core 0.1 | Ubuntu 24.04 LTS minimal VM | Delta |
 | --- | --- | --- | --- |
 | Cold boot to ready (direct `-kernel` KVM) | **115.6 ms** | 1,993.7 ms | **17.2× faster** (-94.2%) |
 | Cold boot via full OVMF UEFI (`./kest image`) | **540.4 ms** | — | Full UKI + GPT + `kest_scx` |
@@ -60,19 +60,26 @@ pinned Ubuntu 24.04 LTS (`release-20261211`):
 | Workspace incremental / clean build | **0.028 s** / **1.65 s** | — | 10 crates, 0 third-party deps |
 | Reproducible Core 0.1 release tarball | **29 MiB** | — | Byte-for-byte identical SHA-256 |
 
-## What's Next — Kest 0.2 (Opinionated Sway Desktop)
+## What's Next — Standalone Core + Kest 0.2.0 Desktop (Niri)
 
-Kest 0.2 builds a super coherent, opinionated, keyboard-first desktop environment on top of
-upstream **Sway + wlroots + Mesa/Vulkan** — giving real hardware GPU acceleration and
-unmodified Wayland applications (Firefox, editors, dev toolchains) on Day 1, while **Kest
-owns the coherence layer**: `kest-state` as the single transactional source of truth for
-themes, typography, bar, launcher, terminal, notifications, and keybindings (zero fragile
-dotfile-patching scripts), backed by A/B EROFS rollback, `kest-cap` app sandboxes,
-`kest_scx` latency scheduling, and bare-metal **Dell Latitude 5420** enablement.
+**Kest Core stays standalone and open.** Core is strictly decoupled from any desktop
+environment — you can run it headless or install any zero-systemd Wayland compositor
+(Niri, Sway, Hyprland, labwc).
+
+On top of Core, **Kest 0.1.1** adds online `kest install` consuming signed Arch `core`/`extra`
+repos directly (no `pacman`, no Nix, no AUR) into isolated `/data/store` generations, and
+**Kest 0.1.2** adds live signed atomic A/B OS self-updates (`kest update --system`).
+
+**Kest 0.2.0 — Kest Desktop** is our opinionated flagship desktop edition built on top of
+Core with **Niri** (Rust Wayland compositor with scrollable tiling, built-in Overview,
+mainline `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Kest's unified `kest-state`
+design system & layer-shell chrome, PipeWire audio, Wi-Fi 6, `kest-cap` GUI app sandboxing,
+bare-metal **Dell Latitude 5420** enablement, and head-to-head benchmarks vs. Ubuntu Desktop
+and Omarchy.
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate contracts, vertical integration strategy, and 0.2 desktop design.
-- [ROADMAP.md](ROADMAP.md) — Versioned milestones (`0.1 Core`, `0.2 Sway Desktop`, `0.3+ Vertical Integration & Kernel`).
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate contracts, vertical integration strategy, and 0.2.0 Niri desktop design.
+- [ROADMAP.md](ROADMAP.md) — Versioned milestones (`0.1.0 Core` -> `0.1.1` -> `0.1.2` -> `0.2.0 Niri Desktop` -> `0.2.x` -> `0.3.0`).
 - [docs/VERIFICATION.md](docs/VERIFICATION.md) — `./kest` CLI, 4-tier verification ladder, Core release pipeline, and benchmarks.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — First-principles engineering standards and review policy.

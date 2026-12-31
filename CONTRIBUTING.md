@@ -17,7 +17,7 @@ ship, keeping documentation accurate alongside the code.
    build/verification CLI (`./kest`). Any replacement deletes what it replaces in the same change.
 3. **Own the spine; pin commodities cleanly.** Kest Core stays small, auditable, and
    zero-dependency in Rust (`<=25` direct / `<=120` transitive third-party crate caps,
-   currently `0/0`). Upstream Linux userland and (in 0.2) Sway/Mesa are pinned declaratively
+   currently `0/0`). Upstream Linux userland and (in 0.2.0) Niri/Mesa are pinned declaratively
    with SHA-256 + GPG verification and replaced only when a Kest implementation beats them.
 4. **Respect the PAL boundary (`kest-pal`).** Only `crates/kest-pal` may call Linux
    syscalls, `ioctl`s, `libc`/`rustix`/`nix`, `/proc`, `/sys`, or contain audited `unsafe`.
