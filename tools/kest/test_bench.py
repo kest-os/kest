@@ -671,6 +671,13 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
                 "sched_jitter_p99_us": 88,
                 "sched_ext": "disabled",
             },
+            "scx": {
+                "sched_ext": "enabled:kest_scx",
+                "eevdf_p50_us": 55,
+                "eevdf_p99_us": 3800,
+                "scx_p50_us": 50,
+                "scx_p99_us": 52,
+            },
         }
         tbl2 = bench.format_bench_table(sample_report)
         self.assertIn("21.9 MB", tbl2)
@@ -683,6 +690,31 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         self.assertIn("Core OS Latency (Kest KVM, IPC / StateStore / sched_ext):", tbl2)
         self.assertIn("p50=3200 ns (3.20 us)", tbl2)
         self.assertIn("sched_ext=disabled", tbl2)
+        self.assertIn("sched_ext Contended Interactive Jitter (interactive burst vs CPU hogs, enabled:kest_scx):", tbl2)
+        self.assertIn("kest_scx (BPF DSQ):     p50=50 us | p99=52 us (73.1x lower p99)", tbl2)
+
+        sample_report["desktop"]["scx"] = {
+            "sched_ext": "enabled:kest_scx",
+            "eevdf_p50_us": 50,
+            "eevdf_p99_us": 50,
+            "scx_p50_us": 50,
+            "scx_p99_us": 200,
+        }
+        tbl_reg = bench.format_bench_table(sample_report)
+        self.assertIn("(4.0x higher p99)", tbl_reg)
+        self.assertNotIn("lower p99", tbl_reg)
+
+        sample_report["desktop"]["scx"]["scx_p99_us"] = 50
+        tbl_eq = bench.format_bench_table(sample_report)
+        self.assertIn("(equal p99)", tbl_eq)
+
+        m_scx = bench._BENCH_SCX_RE.match(
+            "BENCH_SCX_OK sched_ext=enabled:kest_scx eevdf_p50_us=51 eevdf_p99_us=3843 scx_p50_us=52 scx_p99_us=52"
+        )
+        self.assertIsNotNone(m_scx)
+        assert m_scx is not None
+        self.assertEqual(m_scx.group(1), "enabled:kest_scx")
+        self.assertEqual((int(m_scx.group(3)), int(m_scx.group(5))), (3843, 52))
 
         m_core = bench._BENCH_CORE_RE.match(
             "BENCH_CORE_OK ipc_iters=200 ipc_p50_ns=3200 ipc_p99_ns=6100 state_iters=100 "

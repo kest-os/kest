@@ -7,6 +7,7 @@
 #![deny(unsafe_code)]
 
 pub mod linux;
+pub mod scx;
 pub mod sim;
 #[allow(unsafe_code)]
 pub(crate) mod syscall;

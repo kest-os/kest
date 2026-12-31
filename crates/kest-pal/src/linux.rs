@@ -150,6 +150,7 @@ pub struct LinuxPal {
     input_fds: BTreeMap<String, OwnedFd>,
     input_scan_tick: u8,
     pending_input_err: Option<Error>,
+    scx_handle: Option<crate::scx::ScxHandle>,
 }
 
 impl LinuxPal {
@@ -171,6 +172,7 @@ impl LinuxPal {
             input_fds: BTreeMap::new(),
             input_scan_tick: 0,
             pending_input_err: None,
+            scx_handle: None,
         }
     }
 
@@ -1282,6 +1284,29 @@ impl Power for LinuxPal {
             }
         }
         Ok(st)
+    }
+
+    fn attach_sched_ext(&mut self) -> Result<String> {
+        self.check_sandbox_access(CapabilityKind::Power, "*", true)?;
+        if self.scx_handle.is_some() && self.sched_ext_state().as_deref() == Ok("enabled:kest_scx")
+        {
+            return Ok(String::from("enabled:kest_scx"));
+        }
+        self.scx_handle = None;
+        self.scx_handle = Some(crate::scx::attach_kest_scx()?);
+        match self.sched_ext_state() {
+            Ok(st) => Ok(st),
+            Err(e) => {
+                self.scx_handle = None;
+                Err(e)
+            }
+        }
+    }
+
+    fn detach_sched_ext(&mut self) -> Result<()> {
+        self.check_sandbox_access(CapabilityKind::Power, "*", true)?;
+        self.scx_handle = None;
+        Ok(())
     }
 
     fn request_power(&mut self, action: PowerAction) -> Result<()> {

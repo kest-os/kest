@@ -785,4 +785,40 @@ fn bench_core_serial_command_exercises_ipc_statestore_and_sched_ext() {
     assert!(line.starts_with("BENCH_CORE_OK ipc_iters=20 "), "{line}");
     assert!(line.contains("state_iters=10 "), "{line}");
     assert!(line.contains("sched_ext=disabled"), "{line}");
+
+    let att = handle_serial_command(
+        "SCX_ATTACH",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert_eq!(att.lines, vec!["SCX_OK state=enabled:kest_scx"]);
+
+    let det = handle_serial_command(
+        "SCX_DETACH",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert_eq!(det.lines, vec!["SCX_OK state=disabled"]);
+
+    let scx = handle_serial_command(
+        "BENCH_SCX",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert_eq!(scx.lines.len(), 1);
+    assert!(
+        scx.lines[0].starts_with("BENCH_SCX_OK sched_ext=enabled:kest_scx "),
+        "{}",
+        scx.lines[0]
+    );
+    assert_eq!(pal.sched_ext_state().unwrap(), "disabled");
 }

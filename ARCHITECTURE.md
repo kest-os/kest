@@ -93,7 +93,7 @@ single-purpose Rust crates:
 | Crate | Role | Initial LOC Ceiling |
 |---|---|---|
 | `kest-proto` | Shared wire types, IPC framing, state schema, error types (`no_std` core) | ~1,500 |
-| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal`) | ~4,100 |
+| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + `kest_scx` BPF loader) | ~4,750 |
 | `kest-state` | Transactional single source of truth for OS and user settings (atomic write + `fsync`, live subscriptions) | ~2,000 |
 | `kest-init` | PID 1: early mount, device bring-up, service supervisor, structured log ring, clean shutdown and power-button handling | ~2,500 |
 | `kest-cap` | Capability broker: mints and enforces per-app grants (paths, network, audio, camera, mic, clipboard, GPU) via Landlock, seccomp, and namespaces | ~2,500 |

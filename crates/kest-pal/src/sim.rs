@@ -149,6 +149,7 @@ pub struct SimPal {
     input_queue: VecDeque<InputEvent>,
     battery: BatteryStatus,
     last_power_action: Option<PowerAction>,
+    sched_ext_attached: bool,
     net_interfaces: BTreeMap<String, NetInterface>,
     trace: RefCell<Vec<TraceEntry>>,
 }
@@ -387,6 +388,7 @@ impl SimPal {
         self.channels.clear();
         self.processes.clear();
         self.input_queue.clear();
+        self.sched_ext_attached = false;
         self.outputs = Self::default_outputs();
         self.net_interfaces = Self::default_net_interfaces();
         self.boot_generation += 1;
@@ -1346,8 +1348,27 @@ impl Power for SimPal {
 
     fn sched_ext_state(&self) -> Result<String> {
         self.enforce_sandbox(CapabilityKind::Power, "*", false)?;
-        self.record("power.sched_ext", String::from("disabled"));
-        Ok(String::from("disabled"))
+        let st = if self.sched_ext_attached {
+            "enabled:kest_scx"
+        } else {
+            "disabled"
+        };
+        self.record("power.sched_ext", String::from(st));
+        Ok(String::from(st))
+    }
+
+    fn attach_sched_ext(&mut self) -> Result<String> {
+        self.enforce_sandbox(CapabilityKind::Power, "*", true)?;
+        self.sched_ext_attached = true;
+        self.record("power.sched_ext.attach", String::from("kest_scx"));
+        Ok(String::from("enabled:kest_scx"))
+    }
+
+    fn detach_sched_ext(&mut self) -> Result<()> {
+        self.enforce_sandbox(CapabilityKind::Power, "*", true)?;
+        self.sched_ext_attached = false;
+        self.record("power.sched_ext.detach", String::from("disabled"));
+        Ok(())
     }
 
     fn request_power(&mut self, action: PowerAction) -> Result<()> {
