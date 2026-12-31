@@ -289,7 +289,7 @@ pub fn run_core_console<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> Result<Pow
          PATH=/usr/bin:{CORE_HOME}/.local/share/kest/current/bin \
          HOME={CORE_HOME} USER=dev TERM=xterm-256color LC_ALL=C.UTF-8 \
          INPUTRC=/usr/share/kest/inputrc PAGER=less EDITOR=edit \
-         GIT_SSL_CAINFO=/usr/share/ca-bundle.crt"
+         GIT_SSL_CAINFO=/usr/share/ca-bundle.crt SSL_CERT_FILE=/usr/share/ca-bundle.crt"
     );
     spec.args = env_part
         .split_ascii_whitespace()

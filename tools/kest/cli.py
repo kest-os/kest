@@ -9,6 +9,7 @@ import sys
 import bench
 import checks
 import common
+import core
 import image
 import land
 import look
@@ -92,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ./kest image
     image.add_subparser(sub)
+    core.add_subparser(sub)
 
     # ./kest bench & ./kest profile
     bench.add_bench_subparser(sub)
@@ -175,6 +177,19 @@ def main(argv: list[str] | None = None) -> int:
             as_json=args.as_json,
             plant_pixel_bug=args.plant_pixel_bug,
             plant_audio_bug=args.plant_audio_bug,
+        )
+
+    if args.command == "core":
+        return core.cmd_core(args)
+
+    if args.command == "run":
+        return core.cmd_core_run(
+            args.root.resolve(),
+            fresh=args.fresh,
+            trial=args.trial,
+            offline=args.offline,
+            exec_cmd=args.exec_cmd,
+            rebuild=args.rebuild,
         )
 
     if args.command == "image":
