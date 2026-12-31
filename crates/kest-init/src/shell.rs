@@ -189,6 +189,32 @@ pub fn handle_pid1_command<P: Pal, E: SystemEnv>(
         "state" => handle_state(pal, rt, rest),
         "store" => handle_store(pal, rt, rest),
         "sandbox-check" => handle_sandbox_check_sync(pal, rt, rest),
+        "bench_core" => {
+            let iters = rest.parse::<usize>().unwrap_or(200).clamp(10, 1000);
+            match crate::bench::run_bench_core(iters, pal) {
+                Ok(msg) => msg,
+                Err(e) => format!("ERR bench: {e}"),
+            }
+        }
+        "bench_scx" => match crate::bench::run_bench_scx(pal) {
+            Ok(msg) => msg,
+            Err(e) => format!("ERR bench: {e}"),
+        },
+        "scx_status" => {
+            let s = pal
+                .sched_ext_state()
+                .unwrap_or_else(|_| String::from("unavailable"));
+            format!("SCX_STATUS sched_ext={s}")
+        }
+        "scx_attach" => match pal.attach_sched_ext() {
+            Ok(s) => format!("SCX_ATTACH_OK sched_ext={s}"),
+            Err(e) => format!("ERR scx: {e}"),
+        },
+        "scx_detach" => match pal.detach_sched_ext() {
+            Ok(()) => String::from("SCX_DETACH_OK sched_ext=disabled"),
+            Err(e) => format!("ERR scx: {e}"),
+        },
+        "pty_exec" | "exec" => handle_exec_command(rest),
         "poweroff" | "reboot" => {
             let (act, tag) = if cmd_raw.eq_ignore_ascii_case("poweroff") {
                 (PowerAction::PowerOff, "POWEROFF_BEGIN")
@@ -976,5 +1002,35 @@ pub fn run_pid1_main_loop<E: SystemEnv>(mut pal: LinuxPal, rt: InitRuntime, env:
 
     loop {
         thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn handle_exec_command(rest: &str) -> String {
+    let parts: Vec<&str> = rest.split_ascii_whitespace().collect();
+    let Some((prog, args)) = parts.split_first() else {
+        return String::from("ERR pty: missing program");
+    };
+    if !prog.starts_with('/') {
+        return String::from("ERR pty: program must be absolute path");
+    }
+    match std::process::Command::new(prog).args(args).output() {
+        Ok(out) => {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let single_line = combined.replace(['\r', '\n'], " ");
+            if out.status.success() {
+                format!("PTY_OK {}", single_line.trim())
+            } else {
+                format!(
+                    "ERR pty: exit={:?} {}",
+                    out.status.code(),
+                    single_line.trim()
+                )
+            }
+        }
+        Err(e) => format!("ERR pty: {e}"),
     }
 }

@@ -1,26 +1,29 @@
 # `kest-cli` Contract
 
 ## 1. Responsibility
-Provides Kest's unified user-facing `kest` command-line interface for live `kest-state` settings, sandboxed `kest-apps` management, `kest dev` workspaces, A/B `kest-store` update inspection, network/audio controls, and system diagnostics.
+Implements Kest's single unified user command (`kest`) covering transactional `kest-state` settings, data-driven content-addressed tool profiles with atomic generations/rollback, PID 1 control IPC (`/run/kest-init.sock`), and Core 0.1 login/editor dispatch.
 
 ## 2. Public Interface & Invariants
 - Public API:
-  - Parser (`args`): `Command`, `SchedMode`, `parse_args`, `USAGE_TEXT`
-  - Executor (`exec`): `CliOutput`, `CliContext`, `execute_command`, `run_argv`, `parse_state_value`, `format_state_value`
-  - Binary (`main.rs`): `kest` user command wired over `LinuxPal`
-- Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, `/sys`, `std::fs`, or `std::time::Instant` — all state, storage, process, and clock calls cross `kest-pal` and Kest core crates.
-- Invariant 2 (Deterministic exit codes & output): Usage/parse failures return exit code `2` with `USAGE_TEXT` on `stderr`; runtime/store/permission errors return exit code `1` with structured error diagnostics on `stderr`; successful commands return exit code `0` with deterministic, sorted `stdout`.
-- Invariant 3 (Transactional state mutations): Every `kest set`, `kest delete`, `kest audio volume`, `kest audio mute`, and `kest sched <scx|eevdf>` commits through `StateStore` atomically so desktop shell, audio, scheduler, and network subscribers observe updates on the next tick/frame without restarts.
+  - Command parser (`args`): `Command`, `SchedMode`, `USAGE_TEXT`, `parse_args`
+  - Library executor (`exec`): `CliContext`, `execute_command` (deterministic execution over `Pal`, `StateStore`, `AppManager`, `CapBroker`, `AbStore`)
+  - PID 1 control client (`control`): `DEFAULT_INIT_SOCK`, `socket_path`, `request`
+  - Tool profile engine (`profile`): `Catalog`, `CatalogPackage`, `CatalogEntry`, `ProfileStore`, `EMPTY_PROFILE`, `compare_versions`, `parse_profile_text`, `format_profile`, `lock_root`, `current_generation`, `generation_profile`, `generation_parent`, `list_history`
+  - User session & settings (`session`): `open_user_state`, `get_setting`, `set_setting`, `delete_setting`, `list_settings`, `run_login`, `run_edit`
+  - Binary (`kest`): static musl executable installed as `/usr/bin/kest` with `argv[0]` dispatch (`edit`, catalog tool symlinks) and full Core 0.1 subcommands.
+- Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, or `/sys`.
+- Invariant 2 (Data-driven transactional profiles): Catalog packages are loaded dynamically from `manifest.tsv` with SHA-256 verification before installation; generations stage verified hard-links from `kest-apps`/`kest-store` and switch `current` atomically after `fsync`, preserving prior generations for rollback and surviving damaged selections cleanly.
+- Invariant 3 (Transactional settings via `kest-state`): User settings (`editor`, etc.) commit atomically through `kest-state::StateStore` rather than ad-hoc flat files.
+- Invariant 4 (Unprivileged PID 1 control): Scheduler switching (`kest sched`), network/system diagnostics, logs, and clean `poweroff`/`reboot` communicate over `/run/kest-init.sock` without `sudo`, setuid root, or D-Bus.
 
 ## 3. Allowed Dependencies & PAL Traits Used
 - Internal crates: `kest-proto`, `kest-pal`, `kest-state`, `kest-store`, `kest-cap`, `kest-apps`
 - Third-party crates: none (`0` direct, `0` transitive)
-- PAL traits: `Clock`, `Storage`, `Process`, `Power`
+- PAL traits: `Clock`, `Process`, `Sandbox`, `Storage`, `Power`
 
 ## 4. Explicit Non-Goals
-- Direct Linux syscalls, network sockets, or filesystem I/O outside `kest-pal`.
-- Host build/test orchestration (owned by `./kest` in `tools/kest/`).
-- Interactive TUI frameworks or third-party CLI parsers (`clap`).
+- Direct Linux syscalls, `unsafe` code, setuid privilege escalation, or D-Bus/systemd dependencies.
+- Network package downloads or arbitrary dependency solving (0.1 uses a pinned, verified offline catalog).
 
 ## 5. LOC Budget
-LOC budget: 1500
+LOC budget: 1800

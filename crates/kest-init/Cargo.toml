@@ -11,6 +11,7 @@ kest-pal = { path = "../kest-pal" }
 kest-state = { path = "../kest-state" }
 kest-store = { path = "../kest-store" }
 kest-cap = { path = "../kest-cap" }
+kest-net = { path = "../kest-net" }
 
 [lints]
 workspace = true

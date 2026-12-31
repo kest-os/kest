@@ -38,6 +38,7 @@ name = "kest-init"
 version = "0.1.0"
 dependencies = [
  "kest-cap",
+ "kest-net",
  "kest-pal",
  "kest-proto",
  "kest-state",
