@@ -16,11 +16,14 @@ implementation measurably beats upstream on real usability and `./kest bench`:
    as a hardware-driver and syscall engine. Above `kest-pal`, Kest's Core OS is 10
    zero-dependency Rust crates (~20k LOC) paired with a single declarative, GPG+SHA-256
    verified POSIX/developer userland manifest (`packages/core.json`).
-2. **Stage 2 — Kest 0.2 Opinionated Sway Desktop (Next):**
-   Adds a cohesive, keyboard-first desktop environment built on upstream **Sway + wlroots +
-   Mesa/Vulkan** (immediate real GPU acceleration and unmodified Linux Wayland apps) where
-   `kest-state` compiles and live-reloads Sway, bar, launcher, terminal, notifications, and
-   themes from one transactional typed source of truth — zero dotfile-patching shell sprawl.
+2. **Stage 2 — Kest 0.2.0 Flagship Desktop (Niri, Optional Layer on Core):**
+   Kest Core stays standalone and decoupled — usable headless or with any zero-systemd
+   Wayland compositor (Niri, Sway, Hyprland, labwc). On top of Core, the flagship
+   **Kest Desktop (0.2.0)** builds a cohesive, keyboard-first environment around **Niri**
+   (Rust Wayland compositor with scrollable tiling, built-in Overview, mainline
+   `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Mesa/Vulkan, paired with Kest's
+   unified `kest-state` design system and layer-shell chrome compiled and live-reloaded from
+   one transactional typed source of truth — zero dotfile-patching shell sprawl.
 3. **Stage 3 — Progressive Ownership & Replaceable Kernel:**
    Because all OS syscalls, `ioctl`s, `/proc`, `/sys`, and `unsafe` operations are isolated strictly inside `kest-pal`, Kest can replace upstream subsystems one
    by one (and ultimately adopt a clean-slate memory-safe kernel with a Linux ABI lane)
@@ -35,9 +38,10 @@ intact in git tag `archive/custom-desktop-proto`.)*
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  0.2 DESKTOP LAYER (Planned — Optional, Kept Out of Core)                │
-│  Upstream Sway + wlroots + Mesa/Vulkan + PipeWire + Wayland Apps         │
-│  Driven transactionally from `kest-state` · Sandboxed by `kest-cap`      │
+│  0.2.0 DESKTOP LAYER (Optional — Core Stays Standalone & Decoupled)      │
+│  Flagship: Niri (Rust Wayland, scrollable tiling, Overview, blur, IPC)   │
+│  + Kest unified `kest-state` design system & layer-shell chrome          │
+│  + Mesa/Vulkan + PipeWire + Wayland Apps (or Sway/Hyprland/labwc)        │
 ├──────────────────────────────────────────────────────────────────────────┤
 │  PINNED POSIX / DEV USERLAND  (`packages/core.json`, GPG + SHA-256)      │
 │  bash · coreutils · git (HTTPS) · curl · make · tcc · diff · tar · gzip  │
@@ -150,8 +154,8 @@ Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already 
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Release staging (`#76`) | Ship Core 0.1 first; optional opinionated Sway Desktop in 0.2 | Deliver a real, usable, reproducible OS before graphics; keep Core graphics-free |
-| Desktop strategy (`#76`) | Upstream Sway + wlroots + Mesa/Vulkan driven by `kest-state` (0.2) | Real GPU acceleration & unmodified Wayland apps immediately, with Kest-owned transactional coherence instead of fragile dotfile scripts |
+| Release staging (`#76`) | Ship standalone Core 0.1.0 first; flagship Kest Desktop (Niri) in 0.2.0 | Deliver a real, usable, reproducible OS before graphics; keep Core decoupled (headless or any zero-systemd compositor: Niri, Sway, Hyprland, labwc) |
+| Desktop strategy (`#76`) | Flagship Niri (Rust Wayland) + Mesa/Vulkan + Kest `kest-state` design system & layer-shell chrome (0.2.0) | Scrollable tiling, built-in Overview, mainline `ext-background-effect` blur, `$NIRI_SOCKET` IPC, real GPU acceleration & unmodified Wayland apps, driven transactionally with zero dotfile scripts |
 | Core language & deps | 10 strict zero-dependency Rust crates; `unsafe` confined strictly to `kest-pal` | Sub-second checks, auditable safety boundary, ~20k LOC total |
 | Kernel strategy | External pinned minimal Linux 6.18.71 + pure-Rust BPF `kest_scx` behind `kest-pal` | Immediate hardware & Linux ELF compatibility without sacrificing long-term kernel ownership |
 | Userland packaging | Single declarative GPG+SHA-256 manifest (`packages/core.json`) + ELF closure audit | Zero external patch-stacks, byte-for-byte reproducible builds, clean GPL provenance |
