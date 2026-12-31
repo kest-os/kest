@@ -660,6 +660,17 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
             "raster_p50_us": 1820,
             "raster_p99_us": 2150,
             "damage_p50_us": 340,
+            "core": {
+                "ipc_iters": 200,
+                "ipc_p50_ns": 3200,
+                "ipc_p99_ns": 6100,
+                "state_iters": 100,
+                "state_p50_us": 48,
+                "state_p99_us": 92,
+                "sched_jitter_p50_us": 35,
+                "sched_jitter_p99_us": 88,
+                "sched_ext": "disabled",
+            },
         }
         tbl2 = bench.format_bench_table(sample_report)
         self.assertIn("21.9 MB", tbl2)
@@ -669,6 +680,17 @@ class TestWorkspaceErrorsValidationAndFormatting(unittest.TestCase):
         self.assertIn("cpu_raster_us (n=60):    p50=1820 us | p99=2150 us", tbl2)
         self.assertIn("damage_frame_us (n=60):  p50=340 us", tbl2)
         self.assertIn("live_theme_switch_us:   16083 us", tbl2)
+        self.assertIn("Core OS Latency (Kest KVM, IPC / StateStore / sched_ext):", tbl2)
+        self.assertIn("p50=3200 ns (3.20 us)", tbl2)
+        self.assertIn("sched_ext=disabled", tbl2)
+
+        m_core = bench._BENCH_CORE_RE.match(
+            "BENCH_CORE_OK ipc_iters=200 ipc_p50_ns=3200 ipc_p99_ns=6100 state_iters=100 "
+            "state_p50_us=48 state_p99_us=92 sched_jitter_p50_us=35 sched_jitter_p99_us=88 sched_ext=enabled:kest_scx"
+        )
+        self.assertIsNotNone(m_core)
+        assert m_core is not None
+        self.assertEqual(m_core.group(9), "enabled:kest_scx")
 
         m_mem = bench._KEST_MEMINFO_RE.match("KEST_MEMINFO mem_total_kb=500000 mem_avail_kb=478000 mem_used_kb=22000")
         self.assertIsNotNone(m_mem)

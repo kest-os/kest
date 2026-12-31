@@ -88,6 +88,18 @@ _BENCH_FRAMES_RE = re.compile(
     r"(?:\s+raster_p50_us=(\d+)\s+raster_p99_us=(\d+))?"
     r"(?:\s+damage_p50_us=(\d+))?(?:\s|$)"
 )
+_BENCH_CORE_RE = re.compile(
+    r"^BENCH_CORE_OK\s+"
+    r"ipc_iters=(\d+)\s+"
+    r"ipc_p50_ns=(\d+)\s+"
+    r"ipc_p99_ns=(\d+)\s+"
+    r"state_iters=(\d+)\s+"
+    r"state_p50_us=(\d+)\s+"
+    r"state_p99_us=(\d+)\s+"
+    r"sched_jitter_p50_us=(\d+)\s+"
+    r"sched_jitter_p99_us=(\d+)\s+"
+    r"sched_ext=(\S+)(?:\s|$)"
+)
 _UBUNTU_PROVISION_RE = re.compile(r"^UBUNTU_PROVISION_COMPLETE(?:\s|$)")
 _UBUNTU_READY_RE = re.compile(
     r"^UBUNTU_BENCH_READY\s+"
@@ -1068,6 +1080,17 @@ def run_kest_desktop_bench(
         m = _BENCH_FRAMES_RE.match(bench_line.strip())
         if m is None:
             raise RuntimeError(f"Kest desktop frame benchmark failed: {bench_line.strip()}")
+
+        serial.send_line("BENCH_CORE 200")
+        _, core_line = serial.wait_for_line(
+            lambda ln: _BENCH_CORE_RE.match(ln.strip()) is not None
+            or ln.strip().startswith("ERR bench:"),
+            timeout_s=timeout_s,
+            proc=proc,
+        )
+        cm = _BENCH_CORE_RE.match(core_line.strip())
+        if cm is None:
+            raise RuntimeError(f"Kest core latency benchmark failed: {core_line.strip()}")
         _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="KestDesktop")
         return {
             "desktop_boot_ms": round(ready_wall_ms, 2),
@@ -1081,6 +1104,17 @@ def run_kest_desktop_bench(
             "raster_p50_us": int(m.group(7)) if m.group(7) is not None else None,
             "raster_p99_us": int(m.group(8)) if m.group(8) is not None else None,
             "damage_p50_us": int(m.group(9)) if m.group(9) is not None else None,
+            "core": {
+                "ipc_iters": int(cm.group(1)),
+                "ipc_p50_ns": int(cm.group(2)),
+                "ipc_p99_ns": int(cm.group(3)),
+                "state_iters": int(cm.group(4)),
+                "state_p50_us": int(cm.group(5)),
+                "state_p99_us": int(cm.group(6)),
+                "sched_jitter_p50_us": int(cm.group(7)),
+                "sched_jitter_p99_us": int(cm.group(8)),
+                "sched_ext": cm.group(9),
+            },
         }
 
 
@@ -1579,6 +1613,22 @@ def format_bench_table(report: dict[str, Any]) -> str:
                 f"  live_theme_switch_us:   {desk['theme_switch_us']} us  (0 restarts, StateStore + render)",
             ]
         )
+        core = desk.get("core")
+        if isinstance(core, dict):
+            lines.extend(
+                [
+                    "",
+                    "Core OS Latency (Kest KVM, IPC / StateStore / sched_ext):",
+                    f"  ipc_rtt_ns (n={core['ipc_iters']}):     "
+                    f"p50={core['ipc_p50_ns']} ns ({core['ipc_p50_ns'] / 1000.0:.2f} us) | "
+                    f"p99={core['ipc_p99_ns']} ns ({core['ipc_p99_ns'] / 1000.0:.2f} us)",
+                    f"  statestore_commit_us (n={core['state_iters']}): "
+                    f"p50={core['state_p50_us']} us | p99={core['state_p99_us']} us  (CRC32 + A/B atomic fsync)",
+                    f"  sched_1ms_jitter_us:    "
+                    f"p50={core['sched_jitter_p50_us']} us | p99={core['sched_jitter_p99_us']} us  "
+                    f"(sched_ext={core['sched_ext']})",
+                ]
+            )
     return "\n".join(lines)
 
 

@@ -764,3 +764,25 @@ fn renderer_incremental_damage_matches_full_render_bit_for_bit() {
     session.render_to_renderer(&mut renderer, &pal).unwrap();
     assert_eq!(renderer.framebuffer().diff_pixels(&fb_ref), Some(0));
 }
+
+#[test]
+fn bench_core_serial_command_exercises_ipc_statestore_and_sched_ext() {
+    let mut pal = SimPal::new(606);
+    let mut session = DesktopSession::boot(&mut pal, "/data/state/core.kdb", 320, 240).unwrap();
+    let mut renderer = kest_gfx::Renderer::headless(320, 240).unwrap();
+    let mut input = kest_desktop::EvdevReader::default();
+
+    let out = handle_serial_command(
+        "BENCH_CORE 20",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert_eq!(out.lines.len(), 1);
+    let line = &out.lines[0];
+    assert!(line.starts_with("BENCH_CORE_OK ipc_iters=20 "), "{line}");
+    assert!(line.contains("state_iters=10 "), "{line}");
+    assert!(line.contains("sched_ext=disabled"), "{line}");
+}

@@ -13,8 +13,8 @@ use kest_net::{
     DEFAULT_RESOLV_CONF_PATH, DhcpAction, DhcpClient, DhcpConfig, DnsConfig, LinuxNetBackend,
     NetBackend, RouteEntry,
 };
-use kest_pal::{Clock, MountFlags, Net, Power, PowerAction, Storage};
-use kest_state::OwnedStateValue;
+use kest_pal::{Clock, Ipc, MountFlags, Net, Power, PowerAction, Storage};
+use kest_state::{OwnedStateValue, StateStore};
 use kest_term::{LinuxPty, PtyBackend};
 use kest_wayland::WaylandSocketServer;
 
@@ -273,7 +273,7 @@ impl CommandOutcome {
 
 /// Process a single serial protocol line against `session` and `renderer` (allowing blocking
 /// `WAIT_KEY` for deterministic scene/test mode).
-pub fn handle_serial_command<P: Storage + Clock + Net>(
+pub fn handle_serial_command<P: Storage + Clock + Net + Ipc + Power>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -285,7 +285,7 @@ pub fn handle_serial_command<P: Storage + Clock + Net>(
 
 /// Process a single serial protocol line in interactive desktop mode (rejects blocking `WAIT_KEY`
 /// so serial commands cannot freeze the interactive event loop).
-pub fn handle_serial_command_interactive<P: Storage + Clock + Net>(
+pub fn handle_serial_command_interactive<P: Storage + Clock + Net + Ipc + Power>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -295,7 +295,7 @@ pub fn handle_serial_command_interactive<P: Storage + Clock + Net>(
     handle_serial_command_inner(raw_line, session, renderer, input, pal, false)
 }
 
-fn handle_serial_command_inner<P: Storage + Clock + Net>(
+fn handle_serial_command_inner<P: Storage + Clock + Net + Ipc + Power>(
     raw_line: &str,
     session: &mut DesktopSession,
     renderer: &mut Renderer,
@@ -484,6 +484,14 @@ fn handle_serial_command_inner<P: Storage + Clock + Net>(
     if let Some(rest) = trimmed.strip_prefix("BENCH_FRAMES ") {
         let count = rest.trim().parse::<usize>().unwrap_or(0).clamp(1, 240);
         return Some(match run_bench_frames(count, session, renderer, pal) {
+            Ok(msg) => CommandOutcome::single(msg),
+            Err(e) => CommandOutcome::single(format!("ERR bench: {e}")),
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("BENCH_CORE ") {
+        let iters = rest.trim().parse::<usize>().unwrap_or(200).clamp(10, 1000);
+        return Some(match run_bench_core(iters, pal) {
             Ok(msg) => CommandOutcome::single(msg),
             Err(e) => CommandOutcome::single(format!("ERR bench: {e}")),
         });
@@ -732,6 +740,97 @@ fn run_bench_frames<P: Storage + Clock>(
         pct_of(&raster_us, 50),
         pct_of(&raster_us, 99),
         pct_of(&damage_us, 50),
+    ))
+}
+
+fn run_bench_core<P: Storage + Clock + Ipc + Power>(
+    iters: usize,
+    pal: &mut P,
+) -> kest_proto::Result<String> {
+    let pct_of = |v: &[u64], p: usize| {
+        v.get((v.len().saturating_sub(1) * p) / 100)
+            .copied()
+            .unwrap_or(0)
+    };
+
+    // 1. Kernel IPC framed ping-pong round-trip latency (ns).
+    let (ch_a, ch_b) = pal.create_channel()?;
+    let mut ipc_ns = Vec::with_capacity(iters);
+    let payload = [0x4Bu8; 64];
+    let mut buf = [0u8; 128];
+    let ipc_res: kest_proto::Result<()> = (|| {
+        for _ in 0..iters {
+            let t0 = pal.now_monotonic_ns();
+            pal.send(ch_a, &payload)?;
+            let n1 = pal.recv(ch_b, &mut buf)?;
+            pal.send(ch_b, &buf[..n1])?;
+            let n2 = pal.recv(ch_a, &mut buf)?;
+            if n1 != payload.len() || n2 != payload.len() || buf[..n2] != payload {
+                return Err(kest_proto::Error::CorruptFrame);
+            }
+            ipc_ns.push(pal.now_monotonic_ns().saturating_sub(t0));
+        }
+        Ok(())
+    })();
+    let _ = pal.close_channel(ch_a);
+    let _ = pal.close_channel(ch_b);
+    ipc_res?;
+    ipc_ns.sort_unstable();
+
+    // 2. Transactional StateStore durable atomic commit latency (us).
+    let state_iters = (iters / 2).clamp(10, 200);
+    let bench_path = "/tmp/kest-bench.kdb";
+    let mut store = StateStore::open(pal, bench_path)?;
+    let (slot_a, slot_b) = {
+        let (a, b) = store.slot_paths();
+        (a.to_owned(), b.to_owned())
+    };
+    let mut state_us = Vec::with_capacity(state_iters);
+    let state_res: kest_proto::Result<()> = (|| {
+        for i in 0..state_iters {
+            let t0 = pal.now_monotonic_ns();
+            let mut tx = store.begin();
+            tx.set("bench.seq", OwnedStateValue::Int(i as i64))?;
+            let _ = store.commit(pal, tx)?;
+            state_us.push(pal.now_monotonic_ns().saturating_sub(t0) / 1_000);
+        }
+        Ok(())
+    })();
+    let _ = pal.remove_file(&slot_a);
+    let _ = pal.remove_file(&slot_b);
+    state_res?;
+    state_us.sort_unstable();
+
+    // 3. Kernel scheduler 1ms timer wakeup dispatch jitter (us) + sched_ext status.
+    let sched_iters = 40usize;
+    let mut jitter_us = Vec::with_capacity(sched_iters);
+    for _ in 0..sched_iters {
+        let t0 = pal.now_monotonic_ns();
+        pal.sleep_ns(1_000_000);
+        let elapsed_ns = pal.now_monotonic_ns().saturating_sub(t0);
+        jitter_us.push(elapsed_ns.saturating_sub(1_000_000) / 1_000);
+    }
+    jitter_us.sort_unstable();
+    let sched_ext = pal
+        .sched_ext_state()
+        .unwrap_or_else(|_| String::from("unavailable"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_");
+    let sched_ext = if sched_ext.is_empty() {
+        String::from("unavailable")
+    } else {
+        sched_ext
+    };
+
+    Ok(format!(
+        "BENCH_CORE_OK ipc_iters={iters} ipc_p50_ns={} ipc_p99_ns={} state_iters={state_iters} state_p50_us={} state_p99_us={} sched_jitter_p50_us={} sched_jitter_p99_us={} sched_ext={sched_ext}",
+        pct_of(&ipc_ns, 50),
+        pct_of(&ipc_ns, 99),
+        pct_of(&state_us, 50),
+        pct_of(&state_us, 99),
+        pct_of(&jitter_us, 50),
+        pct_of(&jitter_us, 99),
     ))
 }
 

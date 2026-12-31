@@ -610,4 +610,5 @@ fn linux_and_sim_power_memory_stats() {
     let sm = sim.memory_stats().unwrap();
     assert_eq!(sm.total_kb, 524_288);
     assert_eq!(sm.used_kb(), 24_288);
+    assert_eq!(sim.sched_ext_state().unwrap(), "disabled");
 }

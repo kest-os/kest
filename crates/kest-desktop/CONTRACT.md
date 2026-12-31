@@ -15,7 +15,7 @@ Integrates Kest's desktop stack (`kest-state`, `kest-store`, `kest-cap`, `kest-a
 ## 3. Allowed Dependencies & PAL Traits Used
 - Internal crates: `kest-proto`, `kest-pal`, `kest-state`, `kest-store`, `kest-cap`, `kest-net`, `kest-apps`, `kest-cli`, `kest-gfx`, `kest-wayland`, `kest-compositor`, `kest-shell`, `kest-term`
 - Third-party crates: none (`0` direct, `0` transitive)
-- PAL traits: `Clock`, `Storage`, `Power` (plus `LinuxPal` / `SimPal`)
+- PAL traits: `Clock`, `Storage`, `Power`, `Net`, `Ipc` (plus `LinuxPal` / `SimPal`)
 
 ## 4. Explicit Non-Goals & Runtime Scope Disclosures
 - Low-level DRM/KMS ioctls, Wayland wire encoding, VT100 parsing, or shell widget layout (owned by `kest-gfx`, `kest-wayland`, `kest-term`, `kest-compositor`, and `kest-shell`).
