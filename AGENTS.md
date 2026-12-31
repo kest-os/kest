@@ -16,7 +16,7 @@ making changes. Never alter core architecture or milestone ordering without a re
   `CONTRACT.md` (<=80 lines) and stays within its declared LOC budget. No runtime shell scripts
   in `crates/`.
 - **Declarative userland only:** All pinned upstream binary packages live in `packages/core.json`
-  with SHA-256 + GPG verification — never bolt on external patch-stacks.
+  with SHA-256 and GPG verification; never bolt on external patch-stacks.
 - **Zero silent skips:** Never swallow errors or retry flaky tests; fix the underlying cause.
 - **Measured claims only:** Cite exact command, git revision, and numbers for any speed,
   memory, or size claim.
