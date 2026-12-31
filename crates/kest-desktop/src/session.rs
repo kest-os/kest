@@ -14,7 +14,8 @@ use kest_compositor::{
 };
 use kest_gfx::{
     Color, DrawCmd, DrawList, Framebuffer, GpuProbeReport, PixelFormat, Rect, Renderer, TextureId,
-    TextureStore, probe_gpu_capabilities, render_full,
+    TextureStore, collect_texture_generations, diff_draw_lists, probe_gpu_capabilities,
+    render_full,
 };
 use kest_pal::{BatteryState, Clock, Power, Process, Storage};
 use kest_proto::{Error, Result};
@@ -180,6 +181,13 @@ struct TermTexKey {
     alt_screen: bool,
 }
 
+struct PresentedFrame {
+    list: DrawList,
+    tex_gens: Vec<(TextureId, Option<u64>)>,
+    dims: (u32, u32),
+    renderer_tag: u64,
+}
+
 /// Complete integrated Kest OS desktop session.
 pub struct DesktopSession {
     session_id: u64,
@@ -190,6 +198,7 @@ pub struct DesktopSession {
     shell: DesktopShell,
     terminals: BTreeMap<WindowId, Terminal>,
     term_tex_cache: BTreeMap<WindowId, TermTexKey>,
+    last_presented: Option<PresentedFrame>,
     line_buffers: BTreeMap<WindowId, String>,
     apps: Option<AppManager>,
     cursor_x: i32,
@@ -266,6 +275,7 @@ impl DesktopSession {
             shell,
             terminals: BTreeMap::new(),
             term_tex_cache: BTreeMap::new(),
+            last_presented: None,
             line_buffers: BTreeMap::new(),
             apps,
             cursor_x: (width / 2) as i32,
@@ -811,13 +821,14 @@ impl DesktopSession {
             let mut tfb = Framebuffer::new(tw, th)?;
             render_full(&mut tfb, &tlist, &empty_textures)?;
 
+            let stride = tfb.stride();
             self.compositor.textures_mut().insert(
                 tid,
                 tw,
                 th,
-                tfb.stride(),
+                stride,
                 PixelFormat::Xrgb8888,
-                tfb.as_bytes().to_vec(),
+                tfb.into_bytes(),
             )?;
             self.compositor.set_window_texture(wid, Some(tid))?;
             if let Some(term) = self.terminals.get_mut(&wid) {
@@ -883,15 +894,40 @@ impl DesktopSession {
     }
 
     /// Render and present the complete desktop frame through a `kest-gfx` [`Renderer`]
-    /// (DRM/KMS dumb scanout, `/dev/fb0`, or headless framebuffer).
+    /// (DRM/KMS dumb scanout, `/dev/fb0`, or headless framebuffer), using conservative
+    /// `DrawList` + texture-generation damage diffing to skip unchanged regions.
     pub fn render_to_renderer(
         &mut self,
         renderer: &mut Renderer,
         clock: &dyn Clock,
     ) -> Result<DrawList> {
         let list = self.compose_frame_draw_list(clock)?;
-        renderer.damage_mut().invalidate_all();
+        let bounds = renderer.framebuffer().bounds();
+        let dims = (bounds.width, bounds.height);
+        let rtag = renderer.state_tag();
+        if !renderer.damage_mut().is_full() {
+            match &self.last_presented {
+                Some(prev) if prev.dims == dims && prev.renderer_tag == rtag => {
+                    let dirty = diff_draw_lists(
+                        bounds,
+                        &prev.list,
+                        &prev.tex_gens,
+                        &list,
+                        self.compositor.textures(),
+                    );
+                    renderer.damage_mut().add_rects(&dirty);
+                }
+                _ => renderer.damage_mut().invalidate_all(),
+            }
+        }
         let _ = renderer.render_and_present(&list, self.compositor.textures())?;
+        let tex_gens = collect_texture_generations(&list, self.compositor.textures());
+        self.last_presented = Some(PresentedFrame {
+            list: list.clone(),
+            tex_gens,
+            dims,
+            renderer_tag: renderer.state_tag(),
+        });
         self.frame_count = self.frame_count.saturating_add(1);
         Ok(list)
     }

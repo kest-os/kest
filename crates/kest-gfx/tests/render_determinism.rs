@@ -736,3 +736,112 @@ fn span_fast_paths_match_clipped_reference_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn opaque_occlusion_and_shadow_edges_match_unoccluded_tiles_bit_for_bit() {
+    use kest_gfx::{collect_texture_generations, diff_draw_lists};
+
+    let (w, h) = (320u32, 240u32);
+    let mut textures = TextureStore::new();
+    let tid = TextureId(90);
+    let (tw, th) = (260u32, 160u32);
+    let mut px = vec![0u8; (tw * th * 4) as usize];
+    for y in 0..th {
+        for x in 0..tw {
+            let o = ((y * tw + x) * 4) as usize;
+            px[o] = ((x + y * 3) & 0xFF) as u8;
+            px[o + 1] = ((x * 2 + y) & 0xFF) as u8;
+            px[o + 2] = ((x * 5 + y * 7) & 0xFF) as u8;
+            px[o + 3] = 0xFF;
+        }
+    }
+    textures
+        .insert(tid, tw, th, tw * 4, PixelFormat::Xrgb8888, px.clone())
+        .unwrap();
+
+    let mut list = DrawList::new();
+    list.clear(Color::rgb(11, 16, 27)).unwrap();
+    list.linear_gradient(
+        Rect::new(0, 0, w, h),
+        Color::rgb(11, 16, 27),
+        Color::rgb(30, 50, 80),
+    )
+    .unwrap();
+    list.shadow(
+        Rect::new(20, 36, 280, 188),
+        10,
+        2,
+        12,
+        0,
+        4,
+        Color::rgba(0, 0, 0, 140),
+    )
+    .unwrap();
+    list.rounded_rect(
+        Rect::new(20, 36, 280, 188),
+        10,
+        Color::rgb(22, 30, 44),
+        2,
+        Color::rgb(99, 179, 255),
+    )
+    .unwrap();
+    list.texture_blit(Rect::new(30, 56, tw, th), 0, 0, tid, 255, 6)
+        .unwrap();
+    list.fill_rect(Rect::new(0, 0, w, 28), Color::rgb(13, 19, 31))
+        .unwrap();
+
+    let mut fb_full = Framebuffer::new(w, h).unwrap();
+    render_full(&mut fb_full, &list, &textures).unwrap();
+
+    // 32x32 tiles have area 1024 (< MIN_OCCLUDER_AREA 16384), disabling occlusion culling
+    // completely so this proves 100% bit-exact equivalence between occluded and unoccluded paths.
+    let mut fb_tiles = Framebuffer::new(w, h).unwrap();
+    for ty in (0..h as i32).step_by(32) {
+        for tx in (0..w as i32).step_by(32) {
+            render_damaged(
+                &mut fb_tiles,
+                &list,
+                &textures,
+                &[Rect::new(tx, ty, 32, 32)],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(fb_full.diff_pixels(&fb_tiles), Some(0));
+
+    // Verify diff_draw_lists: unchanged -> empty; texture update -> dst rect; small rect edit -> union.
+    let bounds = Rect::new(0, 0, w, h);
+    let gens = collect_texture_generations(&list, &textures);
+    assert!(diff_draw_lists(bounds, &list, &gens, &list, &textures).is_empty());
+
+    textures
+        .insert(tid, tw, th, tw * 4, PixelFormat::Xrgb8888, px)
+        .unwrap();
+    let tex_dirty = diff_draw_lists(bounds, &list, &gens, &list, &textures);
+    assert_eq!(tex_dirty, vec![Rect::new(30, 56, tw, th)]);
+
+    let gens2 = collect_texture_generations(&list, &textures);
+    let mut list2 = list.clone();
+    list2
+        .fill_rect(Rect::new(4, 4, 24, 18), Color::rgb(255, 255, 255))
+        .unwrap();
+    let tail_dirty = diff_draw_lists(bounds, &list, &gens2, &list2, &textures);
+    assert_eq!(tail_dirty, vec![Rect::new(4, 4, 24, 18)]);
+
+    // Incomplete prev_tex_gens must still detect TextureBlit generation mismatch on identical lists.
+    let missing_gen_dirty = diff_draw_lists(bounds, &list, &[], &list, &textures);
+    assert_eq!(missing_gen_dirty, vec![Rect::new(30, 56, tw, th)]);
+
+    // Non-zero-origin bounds must preserve offset coordinates instead of clipping to (0, 0).
+    let off_bounds = Rect::new(100, 50, 80, 60);
+    let mut off_a = DrawList::new();
+    let mut off_b = DrawList::new();
+    off_b
+        .fill_rect(Rect::new(110, 60, 20, 15), Color::WHITE)
+        .unwrap();
+    assert_eq!(
+        diff_draw_lists(off_bounds, &off_a, &[], &off_b, &textures),
+        vec![Rect::new(110, 60, 20, 15)]
+    );
+    let _ = &mut off_a;
+}

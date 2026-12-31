@@ -15,7 +15,7 @@ pub mod types;
 #[allow(unsafe_code)]
 pub mod vulkan;
 
-pub use damage::{DamageTracker, MAX_DAMAGE_RECTS};
+pub use damage::{DamageTracker, MAX_DAMAGE_RECTS, collect_texture_generations, diff_draw_lists};
 pub use drm::{DrmOps, DrmOutput, FbdevOutput, GemHandle, RealDrmOps};
 pub use ffi::{GbmGlesBackend, GbmGlesCapabilities};
 pub use font::{GLYPH_HEIGHT, GLYPH_WIDTH, glyph_pixel, lookup_glyph, measure_text};
@@ -27,7 +27,15 @@ pub use types::{
 };
 pub use vulkan::{VulkanBackend, VulkanCapabilities, VulkanDeviceInfo, VulkanDeviceKind};
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use kest_proto::{Error, Result};
+
+static NEXT_RENDERER_TAG: AtomicU64 = AtomicU64::new(1);
+
+fn next_renderer_tag() -> u64 {
+    NEXT_RENDERER_TAG.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Active presentation/rendering backend actually executing frames for an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +75,7 @@ pub struct Renderer {
     damage: DamageTracker,
     drm_out: Option<DrmOutput>,
     fbdev_out: Option<FbdevOutput>,
+    state_tag: u64,
 }
 
 impl Renderer {
@@ -78,6 +87,7 @@ impl Renderer {
             damage: DamageTracker::new(width, height),
             drm_out: None,
             fbdev_out: None,
+            state_tag: next_renderer_tag(),
         })
     }
 
@@ -101,6 +111,7 @@ impl Renderer {
                     damage: DamageTracker::new(w, h),
                     drm_out: Some(drm_out),
                     fbdev_out: None,
+                    state_tag: next_renderer_tag(),
                 });
             }
         }
@@ -113,6 +124,7 @@ impl Renderer {
                 damage: DamageTracker::new(w, h),
                 drm_out: None,
                 fbdev_out: Some(fbdev_out),
+                state_tag: next_renderer_tag(),
             });
         }
         Self::headless(fallback_width, fallback_height)
@@ -126,6 +138,11 @@ impl Renderer {
     #[inline]
     pub const fn framebuffer(&self) -> &Framebuffer {
         &self.fb
+    }
+
+    #[inline]
+    pub const fn state_tag(&self) -> u64 {
+        self.state_tag
     }
 
     #[inline]
@@ -149,6 +166,7 @@ impl Renderer {
         }
         self.fb = Framebuffer::new(width, height)?;
         self.damage.resize(width, height);
+        self.state_tag = next_renderer_tag();
         Ok(())
     }
 
@@ -170,6 +188,7 @@ impl Renderer {
             fbdev.present(&self.fb)?;
         }
         self.damage.clear();
+        self.state_tag = next_renderer_tag();
         Ok(dirty)
     }
 }
