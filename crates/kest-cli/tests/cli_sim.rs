@@ -305,3 +305,74 @@ fn catalog_rejects_path_traversal_in_pkg_and_bin_names() {
         );
     }
 }
+
+#[test]
+fn repo_cmd_url_validation_search_args_and_bounded_gzip() {
+    use kest_cli::repo_cmd::{decompress_gzip_bounded, is_repo_url_allowed, parse_search_args};
+    use kest_proto::Error;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    assert!(is_repo_url_allowed(
+        "https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db",
+        false
+    ));
+    assert!(!is_repo_url_allowed(
+        "http://geo.mirror.pkgbuild.com/core.db",
+        false
+    ));
+    assert!(!is_repo_url_allowed("http://127.0.0.1:8080/core.db", false));
+    assert!(is_repo_url_allowed("http://127.0.0.1:8080/core.db", true));
+    assert!(is_repo_url_allowed("http://localhost:9000/extra.db", true));
+    // Reject authority spoofing & control chars
+    assert!(!is_repo_url_allowed(
+        "http://localhost:@evil.com/core.db",
+        true
+    ));
+    assert!(!is_repo_url_allowed(
+        "http://127.0.0.1:80@evil.com/core.db",
+        true
+    ));
+    assert!(!is_repo_url_allowed("https://user@evil.com/core.db", false));
+    assert!(!is_repo_url_allowed("https://example.com/core.db\n", false));
+
+    assert_eq!(
+        parse_search_args(&["jq"]).unwrap(),
+        (String::from("jq"), false, false)
+    );
+    assert_eq!(
+        parse_search_args(&["--offline", "json", "processor"]).unwrap(),
+        (String::from("json processor"), true, false)
+    );
+    assert_eq!(
+        parse_search_args(&["--sync", "ripgrep"]).unwrap(),
+        (String::from("ripgrep"), false, true)
+    );
+    assert!(parse_search_args(&["--offline"]).is_err());
+    assert!(parse_search_args(&["--offline", "--sync", "jq"]).is_err());
+    assert!(parse_search_args(&["--bogus", "jq"]).is_err());
+
+    // Stream >128 KiB through gzip (exceeding 64 KiB Linux pipe buffer) without deadlock,
+    // and verify hard cap kills oversized/bomb streams cleanly.
+    if std::path::Path::new("/usr/bin/gzip").is_file() {
+        let payload: Vec<u8> = (0..196_608u32)
+            .map(|i| ((i.wrapping_mul(31)) & 0xFF) as u8)
+            .collect();
+        let mut gz = Command::new("/usr/bin/gzip")
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        gz.stdin.take().unwrap().write_all(&payload).unwrap();
+        let compressed = gz.wait_with_output().unwrap().stdout;
+        assert_eq!(
+            decompress_gzip_bounded(&compressed, 262_144).unwrap(),
+            payload
+        );
+        assert_eq!(
+            decompress_gzip_bounded(&compressed, 65_536),
+            Err(Error::CorruptFrame)
+        );
+    }
+}

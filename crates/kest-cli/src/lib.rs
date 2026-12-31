@@ -7,6 +7,7 @@ pub mod args;
 pub mod control;
 pub mod exec;
 pub mod profile;
+pub mod repo_cmd;
 pub mod session;
 
 pub use args::{Command, SchedMode, USAGE_TEXT, parse_args};
