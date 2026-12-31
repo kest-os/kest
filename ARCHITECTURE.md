@@ -22,7 +22,7 @@ implementation measurably beats upstream on real usability and `./kest bench`:
    `kest-state` compiles and live-reloads Sway, bar, launcher, terminal, notifications, and
    themes from one transactional typed source of truth — zero dotfile-patching shell sprawl.
 3. **Stage 3 — Progressive Ownership & Replaceable Kernel:**
-   Because every Kest subsystem crosses `kest-pal`, Kest can replace upstream subsystems one
+   Because all OS syscalls, `ioctl`s, `/proc`, `/sys`, and `unsafe` operations are isolated strictly inside `kest-pal`, Kest can replace upstream subsystems one
    by one (and ultimately adopt a clean-slate memory-safe kernel with a Linux ABI lane)
    strictly where measured benchmarks prove a clear win.
 

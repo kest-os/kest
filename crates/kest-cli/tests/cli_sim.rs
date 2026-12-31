@@ -286,3 +286,22 @@ fn user_settings_use_transactional_kest_state() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn catalog_rejects_path_traversal_in_pkg_and_bin_names() {
+    use kest_cli::profile::Catalog;
+    use std::path::PathBuf;
+
+    let h = "a".repeat(64);
+    for bad in [
+        format!("nano@9.3\t/tmp/pwn\tnano\t{h}\t1\n"),
+        format!("nano@9.3\t../pwn\tnano\t{h}\t1\n"),
+        format!("../evil@1.0\tevil\tevil\t{h}\t1\n"),
+        format!("evil@1.0\tevil\t../evil\t{h}\t1\n"),
+    ] {
+        assert!(
+            Catalog::parse(PathBuf::from("/cat"), &bad).is_err(),
+            "should reject: {bad}"
+        );
+    }
+}

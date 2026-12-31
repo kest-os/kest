@@ -20,8 +20,7 @@ narrow Platform Abstraction Layer (`kest-pal`).
   configuration, and a content-addressed offline tool catalog (`kest install/update/rollback/verify`).
 - **Declarative, verified userland (`packages/core.json`):** 51 pinned upstream POSIX and
   developer packages verified by SHA-256 + Arch Linux maintainer GPG signatures and audited
-  for complete ELF `DT_NEEDED` closure at build time — assembled into a **28 MiB**
-  byte-for-byte reproducible KVM release and an OVMF-verified bootable UEFI GPT disk image.
+  for complete ELF `DT_NEEDED` closure at build time — assembled into a **29 MiB** byte-for-byte reproducible KVM release (alongside an OVMF-verified UEFI GPT + `kest-install` disk-installer proof via `./kest image`).
 - **No systemd, no D-Bus, no `sudo`:** Unprivileged `dev` communicates cleanly with PID 1
   over `/run/kest-init.sock` (`kest diag`, `kest sched`, `kest net`, `kest logs`, `kest poweroff`).
 
@@ -59,7 +58,7 @@ pinned Ubuntu 24.04 LTS (`release-20261211`):
 | `StateStore` durable commit (`n=100`) | **5 µs** p50 (`10 µs` p99) | — | CRC-32 + A/B atomic `fsync` |
 | Contended wakeup p99 (`kest_scx` vs EEVDF) | **52 µs** (`kest_scx`) | 12,147 µs (EEVDF) | **233.6× lower p99** |
 | Workspace incremental / clean build | **0.028 s** / **1.65 s** | — | 10 crates, 0 third-party deps |
-| Reproducible Core 0.1 release tarball | **28 MiB** | — | Byte-for-byte identical SHA-256 |
+| Reproducible Core 0.1 release tarball | **29 MiB** | — | Byte-for-byte identical SHA-256 |
 
 ## What's Next — Kest 0.2 (Opinionated Sway Desktop)
 

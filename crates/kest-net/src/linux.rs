@@ -238,7 +238,7 @@ pub enum GuestNetReport {
     Unavailable { iface: String, reason: String },
 }
 
-/// Persist live guest network telemetry into `StateStore` (best-effort; never panics).
+/// Persist live guest network telemetry into `StateStore`.
 fn publish_guest_net_state<P: kest_pal::Pal>(
     pal: &mut P,
     state: &mut kest_state::StateStore,
@@ -258,8 +258,10 @@ fn publish_guest_net_state<P: kest_pal::Pal>(
         tx.set("net.dns", OwnedStateValue::Text(dns.to_owned()))?;
         Ok(())
     })();
-    if ok.is_ok() {
-        let _ = state.commit(pal, tx);
+    if ok.is_ok()
+        && let Err(err) = state.commit(pal, tx)
+    {
+        eprintln!("kest-net: failed to persist net state: {err}");
     }
 }
 
@@ -267,8 +269,8 @@ fn publish_guest_net_state<P: kest_pal::Pal>(
 ///
 /// A missing NIC is treated as an intentional offline session (zero delay). When a NIC is
 /// present, `DhcpClient` runs a bounded DHCPv4 handshake, installs the leased IPv4 CIDR +
-/// default route via RTNETLINK, writes `/etc/resolv.conf` atomically, and publishes live
-/// telemetry to `kest-state` if supplied.
+/// default route via RTNETLINK, writes `/etc/resolv.conf` atomically (rolling back kernel
+/// addr/route on error), and publishes live telemetry to `kest-state` if supplied.
 pub fn configure_guest_net<P: kest_pal::Pal>(
     pal: &mut P,
     state: Option<&mut kest_state::StateStore>,
@@ -279,7 +281,7 @@ pub fn configure_guest_net<P: kest_pal::Pal>(
             Ok(links) => links.into_iter().find(|l| l.name != "lo"),
             Err(err) => {
                 if let Some(st) = state {
-                    publish_guest_net_state(pal, st, "offline", "none", "none", "none", "none");
+                    publish_guest_net_state(pal, st, "unavailable", "none", "none", "none", "none");
                 }
                 return GuestNetReport::Unavailable {
                     iface: String::from("none"),
@@ -333,6 +335,14 @@ pub fn configure_guest_net<P: kest_pal::Pal>(
     }
 }
 
+fn random_dhcp_xid(now_ns: u64) -> u32 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(now_ns);
+    ((h.finish() as u32) ^ (now_ns as u32)) | 1
+}
+
 fn acquire_dhcp_lease<P: kest_pal::Pal>(
     pal: &mut P,
     link: &LinkInfo,
@@ -346,11 +356,10 @@ fn acquire_dhcp_lease<P: kest_pal::Pal>(
         max_retry_ns: 1_000_000_000,
         max_request_retries: 8,
     };
-    let xid = ((now as u32) ^ 0x4B45_5354) | 1;
-    let mut client = DhcpClient::new(link.mac, xid, cfg);
-    let mut action = client.start(now);
+    let mut client = DhcpClient::new(link.mac, random_dhcp_xid(now), cfg);
+    let mut pending = client.start(now);
     for _ in 0..240 {
-        match action {
+        match pending {
             DhcpAction::Send(packet) => net.send_dhcp(&link.name, &packet)?,
             DhcpAction::LeaseAcquired(lease) => {
                 let gateway = lease.router.ok_or(Error::Unavailable)?;
@@ -362,19 +371,43 @@ fn acquire_dhcp_lease<P: kest_pal::Pal>(
                     dns.add_server(*server)?;
                 }
                 net.set_ipv4(&link.name, Some(lease.cidr))?;
-                net.set_default_route(Some(RouteEntry::default_via(gateway, &link.name, 100)?))?;
-                net.pal
-                    .write_atomic("/etc/resolv.conf", dns.render_resolv_conf().as_bytes())?;
+                if let Err(err) =
+                    net.set_default_route(Some(RouteEntry::default_via(gateway, &link.name, 100)?))
+                {
+                    let _ = net.set_ipv4(&link.name, None);
+                    return Err(err);
+                }
+                if let Err(err) = net
+                    .pal
+                    .write_atomic("/etc/resolv.conf", dns.render_resolv_conf().as_bytes())
+                {
+                    let _ = net.set_default_route(None);
+                    let _ = net.set_ipv4(&link.name, None);
+                    return Err(err);
+                }
                 return Ok((lease.cidr, gateway, lease.dns_servers));
             }
             _ => {}
         }
         net.pal.sleep_ns(15_000_000);
         let now = net.pal.now_monotonic_ns();
-        action = match net.recv_dhcp(&link.name)? {
-            Some(packet) => client.handle_packet(&packet, now),
-            None => client.tick(now),
-        };
+        pending = DhcpAction::None;
+        // Drain all queued UDP packets so broadcast traffic from other LAN hosts never starves retries.
+        for _ in 0..32 {
+            match net.recv_dhcp(&link.name)? {
+                Some(packet) => {
+                    let act = client.handle_packet(&packet, now);
+                    if !matches!(act, DhcpAction::None) {
+                        pending = act;
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        if matches!(pending, DhcpAction::None) {
+            pending = client.tick(now);
+        }
     }
     Err(Error::TimedOut)
 }

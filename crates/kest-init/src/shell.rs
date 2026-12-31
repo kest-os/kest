@@ -1006,6 +1006,13 @@ pub fn run_pid1_main_loop<E: SystemEnv>(mut pal: LinuxPal, rt: InitRuntime, env:
 }
 
 fn handle_exec_command(rest: &str) -> String {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const MAX_EXEC_OUTPUT_BYTES: usize = 800;
+    const EXEC_TIMEOUT_SECS: u64 = 15;
+
     let parts: Vec<&str> = rest.split_ascii_whitespace().collect();
     let Some((prog, args)) = parts.split_first() else {
         return String::from("ERR pty: missing program");
@@ -1013,24 +1020,48 @@ fn handle_exec_command(rest: &str) -> String {
     if !prog.starts_with('/') {
         return String::from("ERR pty: program must be absolute path");
     }
-    match std::process::Command::new(prog).args(args).output() {
-        Ok(out) => {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let single_line = combined.replace(['\r', '\n'], " ");
-            if out.status.success() {
-                format!("PTY_OK {}", single_line.trim())
-            } else {
-                format!(
-                    "ERR pty: exit={:?} {}",
-                    out.status.code(),
-                    single_line.trim()
-                )
+    let mut child = match Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("ERR pty: {e}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(EXEC_TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return String::from("ERR pty: timed out");
+                }
+                thread::sleep(Duration::from_millis(10));
             }
+            Err(e) => return format!("ERR pty: {e}"),
         }
-        Err(e) => format!("ERR pty: {e}"),
+    };
+    let mut out_bytes = Vec::with_capacity(MAX_EXEC_OUTPUT_BYTES);
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout
+            .take(MAX_EXEC_OUTPUT_BYTES as u64)
+            .read_to_end(&mut out_bytes);
+    }
+    let remaining = MAX_EXEC_OUTPUT_BYTES.saturating_sub(out_bytes.len());
+    if remaining > 0
+        && let Some(stderr) = child.stderr.take()
+    {
+        let _ = stderr.take(remaining as u64).read_to_end(&mut out_bytes);
+    }
+    let single_line = String::from_utf8_lossy(&out_bytes).replace(['\r', '\n'], " ");
+    let trimmed = single_line.trim();
+    if status.success() {
+        format!("PTY_OK {trimmed}")
+    } else {
+        format!("ERR pty: exit={:?} {trimmed}", status.code())
     }
 }

@@ -68,6 +68,20 @@ pub fn launcher_bin() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(DEFAULT_LAUNCHER_BIN))
 }
 
+fn validate_token_name(kind: &str, name: &str) -> CliResult<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+    {
+        return Err(format!("invalid catalog {kind} '{name}'"));
+    }
+    Ok(())
+}
+
 fn validate_rel_path(rel: &str) -> CliResult<()> {
     if rel.is_empty() || rel.starts_with('/') || rel.contains('\0') {
         return Err(format!("invalid catalog relative path: {rel}"));
@@ -133,13 +147,11 @@ impl Catalog {
             let Some((pkg_name, version)) = release.split_once('@') else {
                 return Err(format!("invalid release pin '{release}'"));
             };
-            if pkg_name.is_empty()
-                || version.is_empty()
-                || bin_name.is_empty()
-                || sha256.len() != 64
-                || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Err(format!("invalid catalog fields at line {}", idx + 1));
+            validate_token_name("package", pkg_name)?;
+            validate_token_name("version", version)?;
+            validate_token_name("binary", bin_name)?;
+            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("invalid catalog digest at line {}", idx + 1));
             }
             validate_rel_path(rel_path)?;
             let entry = CatalogEntry {
@@ -356,7 +368,11 @@ impl ProfileStore {
             let entry_rel = pkg
                 .files
                 .iter()
-                .find(|f| f.executable && f.rel_path.ends_with(&pkg.bin_name))
+                .find(|f| {
+                    f.executable
+                        && Path::new(&f.rel_path).file_name().and_then(|s| s.to_str())
+                            == Some(pkg.bin_name.as_str())
+                })
                 .or_else(|| pkg.files.iter().find(|f| f.executable))
                 .ok_or_else(|| format!("package {} has no executable", pkg.release))?
                 .rel_path
@@ -463,10 +479,9 @@ impl ProfileStore {
                 if let Some(p) = dst.parent() {
                     fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
                 }
-                if entry.executable {
-                    fs::set_permissions(&src, Permissions::from_mode(0o700))
-                        .map_err(|e| format!("chmod {}: {e}", entry.rel_path))?;
-                }
+                let mode = if entry.executable { 0o500 } else { 0o400 };
+                fs::set_permissions(&src, Permissions::from_mode(mode))
+                    .map_err(|e| format!("chmod {}: {e}", entry.rel_path))?;
                 fs::hard_link(&src, &dst).map_err(|e| format!("link {}: {e}", entry.rel_path))?;
             }
             symlink(&self.launcher, gen_dir.join("bin").join(&pkg.bin_name))
@@ -494,6 +509,12 @@ impl ProfileStore {
                 fs::remove_file(&active).map_err(|e| format!("remove current: {e}"))?;
             }
         } else {
+            if let Ok(meta) = fs::symlink_metadata(&active)
+                && meta.is_dir()
+            {
+                fs::remove_dir_all(&active)
+                    .map_err(|e| format!("remove corrupt current dir: {e}"))?;
+            }
             if fs::symlink_metadata(&temp).is_ok() {
                 fs::remove_file(&temp).map_err(|e| format!("remove temp link: {e}"))?;
             }
@@ -524,8 +545,14 @@ impl ProfileStore {
             self.prepare_package(catalog, pkg, refresh)?;
         }
         let next = self.stage_generation(catalog, parent_id, releases)?;
-        self.verify_generation(catalog, next, releases)?;
-        self.switch_generation(next)?;
+        if let Err(err) = self.verify_generation(catalog, next, releases) {
+            let _ = fs::remove_dir_all(self.root.join(format!("g/{next}")));
+            return Err(err);
+        }
+        if let Err(err) = self.switch_generation(next) {
+            let _ = fs::remove_dir_all(self.root.join(format!("g/{next}")));
+            return Err(err);
+        }
         Ok(next)
     }
 
@@ -550,7 +577,10 @@ impl ProfileStore {
         let entry = pkg
             .files
             .iter()
-            .find(|f| f.executable && f.rel_path.ends_with(bin_name))
+            .find(|f| {
+                f.executable
+                    && Path::new(&f.rel_path).file_name().and_then(|s| s.to_str()) == Some(bin_name)
+            })
             .or_else(|| pkg.files.iter().find(|f| f.executable))
             .ok_or_else(|| format!("{bin_name} executable missing"))?;
         let mut cmd = Command::new(pkg_dir.join(&entry.rel_path));

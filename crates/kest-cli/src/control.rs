@@ -16,6 +16,9 @@ pub fn socket_path() -> String {
 
 /// Send one bounded command line to PID 1 and return the trimmed response.
 pub fn request(command: &str) -> std::result::Result<String, String> {
+    if command.is_empty() || command.bytes().any(|b| b == b'\n' || b == b'\r' || b == 0) {
+        return Err(String::from("invalid control command"));
+    }
     let path = socket_path();
     let mut stream = UnixStream::connect(&path)
         .map_err(|e| format!("cannot connect to PID 1 control socket ({path}): {e}"))?;

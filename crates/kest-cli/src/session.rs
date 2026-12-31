@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use kest_pal::LinuxPal;
+use kest_pal::{LinuxPal, Storage};
 use kest_state::{OwnedStateValue, StateStore};
 
 use crate::profile::{
@@ -121,7 +121,11 @@ fn prepare_login() -> CliResult<()> {
             let target = vec![default_nano.release.clone()];
             let _ = store.activate(&catalog, current, &target, false)?;
         }
-        fs::write(&initialized, b"1\n").map_err(|e| format!("write initialized: {e}"))?;
+        let mut pal = LinuxPal::default();
+        if let Some(p) = initialized.to_str() {
+            pal.write_atomic(p, b"1\n")
+                .map_err(|e| format!("write initialized: {e}"))?;
+        }
     } else {
         store.verify_generation(&catalog, current, &active)?;
     }
@@ -158,14 +162,45 @@ pub fn run_edit(skip: usize) -> CliResult<()> {
     for _ in 0..skip {
         args.next();
     }
+    struct ReadyNano {
+        catalog: Catalog,
+        current: u64,
+        active: Vec<String>,
+        store: ProfileStore,
+    }
     if pref == "nano" {
-        let _guard = lock_root(&root)?;
-        let catalog = Catalog::load(&catalog_dir())?;
-        let current = current_generation(&root)?;
-        let active = generation_profile(&root, &catalog, current)?;
-        if active.iter().any(|r| r.starts_with("nano@")) {
-            let store = ProfileStore::open(root, launcher_bin())?;
-            return store.exec_tool(&catalog, current, &active, "nano", args);
+        let try_nano = (|| -> CliResult<Option<ReadyNano>> {
+            let _guard = lock_root(&root)?;
+            let catalog = Catalog::load(&catalog_dir())?;
+            let current = current_generation(&root)?;
+            let active = generation_profile(&root, &catalog, current)?;
+            if active.iter().any(|r| r.starts_with("nano@")) {
+                let store = ProfileStore::open(root.clone(), launcher_bin())?;
+                store.verify_generation(&catalog, current, &active)?;
+                Ok(Some(ReadyNano {
+                    catalog,
+                    current,
+                    active,
+                    store,
+                }))
+            } else {
+                Ok(None)
+            }
+        })();
+        match try_nano {
+            Ok(Some(ready)) => {
+                return ready.store.exec_tool(
+                    &ready.catalog,
+                    ready.current,
+                    &ready.active,
+                    "nano",
+                    args,
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("kest edit: nano unavailable ({err}), falling back to ed");
+            }
         }
     }
     Err(format!(

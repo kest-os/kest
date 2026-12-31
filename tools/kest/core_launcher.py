@@ -31,6 +31,18 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def sha256_stream(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def qemu_escape(value):
+    return str(value).replace(",", ",,")
+
+
 def preflight():
     sums = json.loads((ROOT / "checksums.json").read_text(encoding="utf-8"))
     required = {
@@ -47,11 +59,18 @@ def preflight():
         isinstance(sums, dict) and required.issubset(sums),
         "Incomplete checksums. Extract a fresh copy.",
     )
+    root_resolved = ROOT.resolve()
     for name, expected in sums.items():
+        check(
+            isinstance(name, str) and not Path(name).is_absolute() and ".." not in Path(name).parts,
+            f"Invalid checksum path: {name!r}",
+        )
         path = ROOT / name
         check(
-            path.is_file()
-            and hashlib.sha256(path.read_bytes()).hexdigest() == expected,
+            not path.is_symlink()
+            and path.is_file()
+            and path.resolve().is_relative_to(root_resolved)
+            and sha256_stream(path) == expected,
             f"{name} is missing or damaged. Extract a fresh copy of the release.",
         )
     check(
@@ -110,11 +129,17 @@ def sync_dir(path):
 
 
 def remember_home(marker):
-    if marker.exists():
+    if disk_identity(marker) is not None:
         return
-    marker.write_bytes(b"1\n")
-    with marker.open("rb") as f:
-        os.fsync(f.fileno())
+    marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".core-0.1.saved.", dir=str(marker.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, b"1\n")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp_name, marker)
     sync_dir(marker.parent)
 
 
@@ -148,12 +173,18 @@ def batch(serial, proc, command):
     while True:
         chunk = serial.recv(8192)
         if not chunk:
-            if proc.poll() == 0:
+            # Wait cleanly for QEMU exit (e.g., when the command invoked `kest poweroff`
+            # and closed the serial socket slightly before QEMU terminated).
+            try:
+                rc = proc.wait(timeout=12.0)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("Guest disconnected during command.") from None
+            if rc == 0:
                 if started and buf:
                     sys.stdout.buffer.write(buf)
                     sys.stdout.buffer.flush()
                 return 0
-            raise RuntimeError("Guest disconnected during command.")
+            raise RuntimeError(f"Guest disconnected during command (rc={rc}).")
         buf += chunk
         if not started:
             if begin not in buf:
@@ -195,12 +226,10 @@ def relay(serial, proc, command, qmp_path):
     if command is not None:
         return batch(serial, proc, command)
 
-    # Sync host terminal dimensions into the guest serial console.
     try:
         cols, rows = os.get_terminal_size(sys.stdout.fileno())
         if rows > 0 and cols > 0:
             serial.sendall(f" stty rows {rows} cols {cols}\n".encode())
-            # Drain the quiet stty echo up to the next prompt.
             sync_deadline = time.monotonic() + 2.0
             drained = b""
             while PROMPT not in drained and time.monotonic() < sync_deadline:
@@ -225,7 +254,6 @@ def relay(serial, proc, command, qmp_path):
             if serial in r:
                 chunk = serial.recv(4096)
                 if not chunk:
-                    # Guest powered off (e.g. `kest poweroff`) or disconnected.
                     break
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
@@ -252,6 +280,7 @@ def boot(binary, disk, network, command):
         td_path = Path(td)
         serial_sock = td_path / "serial.sock"
         qmp_sock = td_path / "qmp.sock"
+        stderr_path = td_path / "qemu.stderr"
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(serial_sock))
         srv.listen(1)
@@ -260,23 +289,24 @@ def boot(binary, disk, network, command):
             *qemu_args,
             *network,
             "-drive",
-            f"file={disk},format=raw,if=none,id=data",
+            f"file={qemu_escape(disk)},format=raw,if=none,id=data",
             "-device",
             "virtio-blk-pci,drive=data",
             "-chardev",
-            f"socket,id=con,path={serial_sock}",
+            f"socket,id=con,path={qemu_escape(serial_sock)}",
             "-serial",
             "chardev:con",
             "-qmp",
-            f"unix:{qmp_sock},server=on,wait=off",
+            f"unix:{qemu_escape(qmp_sock)},server=on,wait=off",
         ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=PAYLOAD,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
+        with stderr_path.open("wb") as stderr_file:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=PAYLOAD,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+            )
         conn = None
         try:
             srv.settimeout(10.0)
@@ -287,10 +317,10 @@ def boot(binary, disk, network, command):
                 proc.wait(timeout=12.0)
             else:
                 proc.wait(timeout=5.0)
+            err_tail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
             check(
                 proc.returncode == 0,
-                f"Guest exited unexpectedly (rc={proc.returncode}): "
-                + (proc.stderr.read().decode(errors="replace").strip() if proc.stderr else ""),
+                f"Guest exited unexpectedly (rc={proc.returncode}): {err_tail}",
             )
             validate(disk)
             return status
@@ -307,8 +337,6 @@ def boot(binary, disk, network, command):
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     pass
-            if proc.stderr is not None:
-                proc.stderr.close()
 
 
 def run():
@@ -361,12 +389,10 @@ def run():
     network = [] if args.offline else json.loads((PAYLOAD / "network.json").read_text(encoding="utf-8"))
     if args.fresh:
         with tempfile.TemporaryDirectory() as tmp:
-            status = boot(
-                binary,
-                Path(shutil.copyfile(SEED, Path(tmp) / "home.ext4")),
-                network,
-                command,
-            )
+            work = Path(tmp) / "home.ext4"
+            shutil.copyfile(SEED, work)
+            work.chmod(0o600)
+            status = boot(binary, work, network, command)
         if command is None:
             print("Powered off. Temporary home discarded.")
         return status
@@ -380,26 +406,16 @@ def run():
         check(disk_identity(marker) is None, missing)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock_path = folder / "session.lock"
-    try:
-        lock = lock_path.open("x+b")
-        new_lock = True
-    except FileExistsError:
-        lock = lock_path.open("r+b")
-        new_lock = False
-
-    with lock:
+    with lock_path.open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("This home is already in use. Try --fresh.") from None
+        # `marker` is written atomically only AFTER the first clean save of `home.ext4`,
+        # so an aborted first boot or concurrent launch never locks out a fresh user.
         original = disk_identity(disk)
         if original is None:
             check(disk_identity(marker) is None, missing)
-            if new_lock:
-                lock.write(b"pending")
-                lock.flush()
-            else:
-                check(lock.read(8) == b"pending", missing)
             check(not args.trial, "No saved home to try. Use --fresh.")
             source = SEED
         else:
@@ -410,6 +426,7 @@ def run():
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             work = Path(tmp) / "home.ext4"
             shutil.copyfile(source, work)
+            work.chmod(0o600)
             status = boot(binary, work, network, command)
             if not args.trial:
                 with work.open("rb") as f:
@@ -421,8 +438,6 @@ def run():
                 os.replace(work, disk)
                 sync_dir(folder)
                 if original is None:
-                    lock.truncate(0)
-                    os.fsync(lock.fileno())
                     remember_home(marker)
         if command is None:
             print("Trial changes discarded." if args.trial else f"Home saved to {disk}")

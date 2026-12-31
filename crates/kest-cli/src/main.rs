@@ -272,6 +272,15 @@ fn run() -> CliResult<()> {
             }
             Ok(())
         }
+        ["get", "sched.mode"] => {
+            let reply = control::request("SCHED_STATUS")?;
+            let policy = reply
+                .split_ascii_whitespace()
+                .find_map(|tok| tok.strip_prefix("policy="))
+                .unwrap_or("scx");
+            println!("{policy}");
+            Ok(())
+        }
         ["get", key] => {
             let val = session::get_setting(&user_root(), key)?;
             println!("{val}");

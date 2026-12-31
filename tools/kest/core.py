@@ -219,43 +219,59 @@ def resolve_verified_package(
 
 
 def _extract_ca_bundle(usr_dir: Path) -> None:
-    """Build `/usr/share/ca-bundle.crt` hermetically from the pinned Mozilla trust policy."""
-    policy_dir = usr_dir / "share/ca-certificates/trust-source"
-    if not (policy_dir / "mozilla.trust.p11-kit").is_file():
-        raise RuntimeError("Missing pinned mozilla.trust.p11-kit")
-    bwrap = shutil.which("bwrap")
-    trust = shutil.which("trust")
-    if not (bwrap and trust):
-        raise RuntimeError("`bwrap` and `trust` (p11-kit) are required to build Mozilla CA bundle hermetically")
+    """Build `/usr/share/ca-bundle.crt` deterministically from pinned `mozilla.trust.p11-kit`.
 
-    subprocess.run(
-        [
-            bwrap,
-            "--unshare-all",
-            "--clearenv",
-            "--setenv", "HOME", "/tmp",
-            "--setenv", "PATH", "/usr/bin",
-            "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/lib", "/lib64",
-            "--symlink", "usr/lib", "/lib",
-            "--dev", "/dev",
-            "--proc", "/proc",
-            "--tmpfs", "/tmp",
-            "--tmpfs", "/etc",
-            "--ro-bind", str(policy_dir), "/usr/share/ca-certificates/trust-source",
-            "--bind", str(usr_dir / "share"), "/out",
-            trust,
-            "extract",
-            "--format=pem-bundle",
-            "--filter=ca-anchors",
-            "--purpose=server-auth",
-            "/out/ca-bundle.crt",
-        ],
-        check=True,
-    )
-    bundle = (usr_dir / "share/ca-bundle.crt").read_bytes()
-    if b"BEGIN CERTIFICATE" not in bundle:
-        raise RuntimeError("Generated ca-bundle.crt contains no certificates")
+    Parses `[p11-kit-object-v1]` objects directly in pure Python so extraction is
+    100% host-distro-independent and never reads host CA trust directories.
+    """
+    policy_path = usr_dir / "share/ca-certificates/trust-source/mozilla.trust.p11-kit"
+    if not policy_path.is_file():
+        raise RuntimeError("Missing pinned mozilla.trust.p11-kit")
+
+    text = policy_path.read_text(encoding="utf-8")
+    # DER-encoded OID 1.3.6.1.5.5.7.3.1 (id-kp-serverAuth) inside p11-kit percent-encoded value.
+    server_auth_oid = "%06%08%2b%06%01%05%05%07%03%01"
+    certs: list[tuple[str, dict[str, str], str]] = []
+    eku_server_auth: dict[str, bool] = {}
+
+    for block in text.split("[p11-kit-object-v1]")[1:]:
+        kv: dict[str, str] = {}
+        pem_lines: list[str] = []
+        in_pem = False
+        for raw in block.splitlines():
+            ln = raw.strip()
+            if not ln:
+                continue
+            if ln.startswith("-----BEGIN "):
+                in_pem = True
+                pem_lines.append(ln)
+            elif in_pem:
+                pem_lines.append(ln)
+                if ln.startswith("-----END "):
+                    in_pem = False
+            elif not ln.startswith("#") and ":" in ln:
+                k, v = ln.split(":", 1)
+                kv[k.strip()] = v.strip()
+        label = kv.get("label", "")
+        pem = "\n".join(pem_lines)
+        if "BEGIN CERTIFICATE" in pem:
+            certs.append((label, kv, pem))
+        elif kv.get("class") == "x-certificate-extension" and kv.get("object-id") == "2.5.29.37":
+            eku_server_auth[label] = server_auth_oid in kv.get("value", "").lower()
+
+    out_chunks: list[str] = []
+    for label, kv, pem in certs:
+        if kv.get("x-distrusted") == "true" or kv.get("trusted") != "true":
+            continue
+        if label in eku_server_auth and not eku_server_auth[label]:
+            continue
+        clean_label = label.strip('"')
+        out_chunks.append(f"# {clean_label}\n{pem}\n")
+
+    if len(out_chunks) < 50:
+        raise RuntimeError(f"Generated ca-bundle.crt has unexpectedly few certs: {len(out_chunks)}")
+    bundle_path = usr_dir / "share/ca-bundle.crt"
+    bundle_path.write_text("\n".join(out_chunks), encoding="utf-8")
     shutil.rmtree(usr_dir / "share/ca-certificates")
 
 
@@ -285,7 +301,7 @@ def verify_elf_closure(
     checked_base = 0
     missing: list[str] = []
 
-    for sub in ("bin", "lib", "lib/git-core"):
+    for sub in ("bin", "lib", "lib/git-core", "lib/tcc"):
         d = usr_dir / sub
         if not d.is_dir():
             continue
@@ -454,11 +470,12 @@ def _collect_licenses_and_notices(
     lic_root = source_dir / "licenses"
     lic_root.mkdir(parents=True, exist_ok=True)
 
-    # Include SPDX texts for core licenses when available on host.
-    for spdx in ("MIT.txt", "Apache-2.0.txt", "GPL-2.0-only.txt", "GPL-3.0-only.txt", "LGPL-2.0-only.txt", "LGPL-2.1-only.txt"):
-        p = Path("/usr/share/licenses/spdx") / spdx
-        if p.is_file():
-            shutil.copyfile(p, lic_root / spdx)
+    # Copy complete canonical SPDX license texts vendored in-repo (zero host-distro drift).
+    vendored_lic = root / "packages/licenses"
+    if not vendored_lic.is_dir():
+        raise RuntimeError(f"Missing vendored SPDX license directory: {vendored_lic}")
+    for spdx_file in sorted(vendored_lic.glob("*.txt")):
+        shutil.copyfile(spdx_file, lic_root / spdx_file.name)
 
     inputs_inventory: list[dict[str, Any]] = []
     for name, pin in sorted(manifest["packages"].items()):
@@ -496,8 +513,10 @@ def _collect_licenses_and_notices(
         encoding="utf-8",
     )
     shutil.copyfile(root / MANIFEST_REL, source_dir / "core.json")
-    if kernel_info.get("config_path") and Path(kernel_info["config_path"]).is_file():
-        shutil.copyfile(kernel_info["config_path"], source_dir / "kernel.config")
+    kcfg = kernel_info.get("config") or kernel_info.get("config_path")
+    if not kcfg or not Path(kcfg).is_file():
+        raise RuntimeError(f"Pinned kernel .config missing from kernel_info: {kcfg!r}")
+    shutil.copyfile(kcfg, source_dir / "kernel.config")
 
     version = manifest["version"]
     kver = kernel_info["version"]
@@ -509,24 +528,29 @@ def _collect_licenses_and_notices(
         f"- **Linux Kernel `{kver}`** (`GPL-2.0-only`, Kest cache key `{khash}`): "
         f"Configured via `kernel/Kconfig.kest` and `kernel/kernel.lock`.",
         "",
-        "## GPL Corresponding Source Offer",
+        "## GPL / LGPL / MPL Corresponding Source",
         "",
-        "This release includes GPLv2/GPLv3/LGPL binaries (Linux kernel and pinned upstream POSIX/developer",
-        "tools listed below). Complete build scripts, pinned package manifests, kernel Kconfig/lockfile,",
-        "and Kest sources are distributed in the companion `kest-core-" + version + "-sources.tar.gz` release",
-        "asset alongside this binary release on https://github.com/kest-os/kest/releases/tag/v" + version + ".",
-        "Exact upstream source archives and Arch Linux packaging recipes (`PKGBUILD`) for every pinned",
-        "package are inventoried in `source/inputs.json`. Kest maintainers also honor written requests",
-        "for corresponding source code for at least three years via https://github.com/kest-os/kest/issues.",
+        "This release includes GPLv2/GPLv3/LGPL/MPL binaries (Linux kernel and pinned upstream POSIX/developer",
+        "tools listed below). Complete corresponding source code is hosted directly alongside this binary",
+        "release on https://github.com/kest-os/kest/releases/tag/v" + version + ":",
+        "",
+        f"- `kest-core-{version}-sources.tar.gz` — Kest userspace Rust sources, build scripts, `packages/core.json`, `kernel/Kconfig.kest`, `kernel.config`, and license texts.",
+        f"- `linux-{kver}.tar.xz` — exact pinned Linux kernel upstream source archive.",
+        f"- `kest-core-{version}-copyleft-sources.tar.gz` — pinned upstream source archives, patches, and exact Arch Linux tagged packaging recipes (`PKGBUILD` + `.SRCINFO`) for all copyleft userland packages.",
+        "",
+        "Exact per-package provenance is inventoried in `source/inputs.json`. Kest maintainers also honor",
+        "written requests for corresponding source code for at least three years via https://github.com/kest-os/kest/issues.",
         "",
         "## Pinned Upstream Packages",
         "",
     ]
     for item in inputs_inventory:
         lic = ", ".join(item["licenses"]) or "see notices"
+        tag = item["pkgver"].replace(":", "-")
+        pinned_recipe = f"{item['recipe']}/-/tree/{tag}" if item["recipe"] else ""
         lines.append(
             f"- **{item['name']}** (`{item['pkgver']}`, `{lic}`): "
-            f"{item['url']} · recipe: {item['recipe']} · sha256: `{item['sha256'][:16]}...`"
+            f"{item['url']} · recipe: {pinned_recipe} · sha256: `{item['sha256'][:16]}...`"
         )
     (source_dir / "NOTICES.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -566,20 +590,25 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
         (usr / "lib").mkdir(parents=True)
         (usr / "share/kest/catalog").mkdir(parents=True)
 
-        # 1. Extract verified base POSIX + developer files into /system/usr
-        for pkg_name, members in sorted(manifest["base_files"].items()):
-            pkg_path = verified_pkgs[pkg_name]
-            subprocess.run(
-                [
-                    "bsdtar",
-                    "-xf",
-                    str(pkg_path),
-                    "-C",
-                    str(stage),
-                    *["usr/" + m for m in members],
-                ],
-                check=True,
-            )
+        # Enforce deterministic umask so host umask (e.g. 0077) can never leak into EROFS modes.
+        prev_umask = os.umask(0o022)
+        try:
+            # 1. Extract verified base POSIX + developer files into /system/usr
+            for pkg_name, members in sorted(manifest["base_files"].items()):
+                pkg_path = verified_pkgs[pkg_name]
+                subprocess.run(
+                    [
+                        "bsdtar",
+                        "-xpf",
+                        str(pkg_path),
+                        "-C",
+                        str(stage),
+                        *["usr/" + m for m in members],
+                    ],
+                    check=True,
+                )
+        finally:
+            os.umask(prev_umask)
 
         # 2. Library soname symlinks & convenience symlinks
         for soname, target in sorted(manifest["lib_symlinks"].items()):
@@ -641,7 +670,8 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
                 dest_rel = fdef["dest"]
                 exec_flag = "1" if fdef.get("exec") else "0"
                 manifest_rows.append(f"{rel_name}\t{bin_name}\t{dest_rel}\t{digest}\t{exec_flag}")
-                check_file = pkg_tmp / Path(dest_rel).name
+                check_file = pkg_tmp / dest_rel
+                check_file.parent.mkdir(parents=True, exist_ok=True)
                 check_file.write_bytes(data)
                 local_names.add(Path(dest_rel).name)
                 if data.startswith(b"\x7fELF"):
@@ -653,10 +683,19 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
         # 6. Strict ELF DT_NEEDED audit across EVERY staged binary/library & catalog package!
         elf_stats = verify_elf_closure(usr, catalog_audit_items)
 
-        # 7. Assemble final deterministic bundle directory
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        boot_dir = out_dir / "boot"
+        # Normalize all staged directory and file permissions explicitly for cross-host reproducibility.
+        for item in sorted(stage.rglob("*")):
+            if item.is_symlink():
+                continue
+            if item.is_dir():
+                item.chmod(0o755)
+            elif item.is_file():
+                is_exec = bool(item.stat().st_mode & 0o111)
+                item.chmod(0o755 if is_exec else 0o644)
+
+        # 7. Assemble final deterministic bundle directory into a temp staging dir, then swap atomically
+        staged_out = work / "bundle-out"
+        boot_dir = staged_out / "boot"
         boot_dir.mkdir(parents=True)
 
         shutil.copyfile(vmlinuz_src, boot_dir / "vmlinuz")
@@ -723,27 +762,42 @@ def build_core_bundle(root: Path, out_dir: Path) -> dict[str, Any]:
             encoding="utf-8",
         )
 
-        launcher_dst = out_dir / "kest"
+        launcher_dst = staged_out / "kest"
         shutil.copyfile(root / LAUNCHER_REL, launcher_dst)
         launcher_dst.chmod(0o755)
-        (out_dir / "README.md").write_text(
+        (staged_out / "README.md").write_text(
             _RELEASE_README_TEMPLATE.format(version=version, kernel_version=kernel_info["version"]),
             encoding="utf-8",
         )
 
         _collect_licenses_and_notices(
-            root, out_dir / "source", manifest, verified_pkgs, kernel_info, git_rev
+            root, staged_out / "source", manifest, verified_pkgs, kernel_info, git_rev
         )
 
         checksums = {
-            str(p.relative_to(out_dir)): sha256_file(p)
-            for p in sorted(out_dir.rglob("*"))
+            str(p.relative_to(staged_out)): sha256_file(p)
+            for p in sorted(staged_out.rglob("*"))
             if p.is_file()
         }
-        (out_dir / "checksums.json").write_text(
+        (staged_out / "checksums.json").write_text(
             json.dumps(checksums, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        swap_tmp = out_dir.parent / f".{out_dir.name}.{os.getpid()}.new"
+        if swap_tmp.exists():
+            shutil.rmtree(swap_tmp)
+        shutil.copytree(staged_out, swap_tmp, symlinks=True)
+        if out_dir.exists():
+            old_dir = out_dir.parent / f".{out_dir.name}.{os.getpid()}.old"
+            if old_dir.exists():
+                shutil.rmtree(old_dir)
+            out_dir.rename(old_dir)
+            swap_tmp.rename(out_dir)
+            shutil.rmtree(old_dir)
+        else:
+            swap_tmp.rename(out_dir)
 
         return {
             "version": version,
@@ -792,9 +846,20 @@ def _write_deterministic_targz(src_dir: Path, arc_prefix: str, out_tar_gz: Path,
     return digest
 
 
-def build_core_release(root: Path, dist_dir: Path) -> dict[str, Any]:
+def build_core_release(
+    root: Path, dist_dir: Path, *, allow_dirty: bool = False
+) -> dict[str, Any]:
     """Build deterministic `kest-core-<ver>-x86_64.tar.gz` and GPL source provenance bundle."""
     root = root.resolve()
+    if not allow_dirty:
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=root, text=True
+        ).strip()
+        if dirty:
+            raise RuntimeError(
+                "Refusing to package release from dirty git working tree "
+                "(commit changes first or pass --allow-dirty)."
+            )
     dist_dir = dist_dir.resolve()
     dist_dir.mkdir(parents=True, exist_ok=True)
     manifest = load_manifest(root)
@@ -857,19 +922,19 @@ def run_core_release_tests(
     with tempfile.TemporaryDirectory(prefix="kest-core-test-") as td:
         td_path = Path(td)
         dist1 = td_path / "dist1"
-        rel1 = build_core_release(root, dist1)
+        rel1 = build_core_release(root, dist1, allow_dirty=True)
         record(
             "build_and_elf_audit",
             True,
-            f"erofs={rel1['system_erofs_bytes'] // (1024*1024)}MiB, "
-            f"tar={rel1['tarball_bytes'] // (1024*1024)}MiB, "
+            f"erofs={rel1['system_erofs_bytes'] / (1024*1024):.1f}MiB, "
+            f"tar={rel1['tarball_bytes'] / (1024*1024):.1f}MiB, "
             f"pkgs={rel1['packages_verified']}, "
             f"elfs={rel1['elf_audit']['base_elfs']}+{rel1['elf_audit']['catalog_elfs']}",
         )
 
         if verify_repro:
             dist2 = td_path / "dist2"
-            rel2 = build_core_release(root, dist2)
+            rel2 = build_core_release(root, dist2, allow_dirty=True)
             same = rel1["tarball_sha256"] == rel2["tarball_sha256"]
             record(
                 "reproducible_tarball_sha256",
@@ -1056,6 +1121,7 @@ def add_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser
 
     p_rel = csub.add_parser("release", help="Build deterministic release tarball & GPL source bundle.")
     p_rel.add_argument("--out-dir", type=Path, default=None, help="Destination dist directory.")
+    p_rel.add_argument("--allow-dirty", action="store_true", help="Allow building release from a dirty git tree.")
     p_rel.add_argument("--json", action="store_true", help="Emit JSON summary.")
     p_rel.add_argument("--root", type=Path, default=common.REPO_ROOT)
 
@@ -1135,7 +1201,7 @@ def cmd_core(args: argparse.Namespace) -> int:
         return 0
     if action == "release":
         dist = args.out_dir or (root / "dist")
-        info = build_core_release(root, dist)
+        info = build_core_release(root, dist, allow_dirty=getattr(args, 'allow_dirty', False))
         if args.json:
             print(json.dumps(info, indent=2))
         else:

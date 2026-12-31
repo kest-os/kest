@@ -1,22 +1,21 @@
-//! Native Kest Core 0.1 PID 1 runtime: `kest_scx` policy sync, `/run/kest-init.sock` control IPC,
-//! real DHCPv4 guest networking, and unprivileged interactive login supervision.
+//! Native Kest Core 0.1 PID 1 runtime: `kest_scx` policy sync, non-blocking `/run/kest-init.sock`
+//! control IPC, real DHCPv4 guest networking, and unprivileged interactive login supervision.
 
 use std::fs::{self, Permissions};
-use std::io::{BufReader, ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kest_net::linux::{GuestNetReport, configure_guest_net};
 use kest_pal::{Pal, PowerAction, Signal};
 use kest_proto::{Error, Result, ServiceId};
 use kest_state::OwnedStateValue;
 
+use crate::READY_BANNER;
 use crate::boot::{InitRuntime, clean_shutdown, poll_power_button};
 use crate::supervisor::{ServiceRuntimeStatus, ServiceSpec};
-use crate::{READY_BANNER, ReadFrame, read_bounded_line};
 
 /// Default Unix control socket exposed by PID 1 for unprivileged `kest` CLI queries & actions.
 pub const INIT_CONTROL_SOCKET: &str = "/run/kest-init.sock";
@@ -25,12 +24,16 @@ const CORE_HOME: &str = "/data/home/dev";
 const CORE_UID: u32 = 1000;
 const CORE_GID: u32 = 1000;
 const CONTROL_MAX_BYTES: usize = 512;
+const CONTROL_DEADLINE_MS: u64 = 20;
 const CORE_TICK_MS: u64 = 50;
 
 /// Sync the live kernel scheduler (`kest_scx` vs EEVDF) from `sched.mode` in `StateStore`.
 /// Defaults to `"scx"` and falls back safely to EEVDF if `sched_ext` is unavailable.
 pub fn sync_scheduler_policy<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> String {
-    let want_scx = !matches!(rt.state.get("sched.mode"), Some(OwnedStateValue::Text(s)) if s.eq_ignore_ascii_case("eevdf"));
+    let want_scx = !matches!(
+        rt.state.get("sched.mode"),
+        Some(OwnedStateValue::Text(s)) if s.eq_ignore_ascii_case("eevdf")
+    );
     let live = if want_scx {
         match pal.attach_sched_ext() {
             Ok(st) => st,
@@ -204,43 +207,80 @@ pub fn handle_control_request<P: Pal>(
 }
 
 fn bind_control_socket<P: Pal>(pal: &mut P, path: &str) -> Result<UnixListener> {
-    if Path::new(path).exists() {
-        let _ = fs::remove_file(path);
+    if fs::symlink_metadata(path).is_ok() {
+        fs::remove_file(path).map_err(|_| Error::Io)?;
     }
     let listener = UnixListener::bind(path).map_err(|_| Error::Io)?;
     fs::set_permissions(path, Permissions::from_mode(0o660)).map_err(|_| Error::Io)?;
-    let _ = pal.set_owner(path, 0, CORE_GID);
+    pal.set_owner(path, 0, CORE_GID)?;
     listener.set_nonblocking(true).map_err(|_| Error::Io)?;
     Ok(listener)
+}
+
+/// Read one bounded line from a non-blocking stream within a strict total wall deadline so
+/// a trickling or stalled client can never starve PID 1 supervision, flushing, or shutdown.
+fn read_line_with_deadline(
+    stream: &mut UnixStream,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Option<String> {
+    let mut buf = Vec::with_capacity(128);
+    let mut chunk = [0u8; 128];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\n' {
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                        return Some(String::from_utf8_lossy(&buf).into_owned());
+                    }
+                    if buf.len() >= max_bytes {
+                        return None;
+                    }
+                    buf.push(b);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return None,
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
 }
 
 fn serve_control_once<P: Pal>(
     pal: &mut P,
     rt: &mut InitRuntime,
-    stream: UnixStream,
+    mut stream: UnixStream,
 ) -> Option<PowerAction> {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let mut reader = BufReader::new(&stream);
-    let mut buf = Vec::with_capacity(128);
-    let line = match read_bounded_line(&mut reader, &mut buf, CONTROL_MAX_BYTES) {
-        Ok(ReadFrame::Line) => String::from_utf8_lossy(&buf).into_owned(),
-        _ => return None,
-    };
+    let _ = stream.set_nonblocking(true);
+    let deadline = Instant::now() + Duration::from_millis(CONTROL_DEADLINE_MS);
+    let line = read_line_with_deadline(&mut stream, CONTROL_MAX_BYTES, deadline)?;
     let (reply, power) = handle_control_request(pal, rt, &line);
-    let mut writer = &stream;
-    let _ = writeln!(writer, "{reply}");
-    let _ = writer.flush();
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(CONTROL_DEADLINE_MS)));
+    let _ = writeln!(stream, "{reply}");
+    let _ = stream.flush();
     power
 }
 
 fn poll_control_socket<P: Pal>(
     pal: &mut P,
     rt: &mut InitRuntime,
-    listener: Option<&UnixListener>,
+    listener: &UnixListener,
 ) -> Option<PowerAction> {
-    let listener = listener?;
-    for _ in 0..8 {
+    for _ in 0..4 {
         match listener.accept() {
             Ok((stream, _)) => {
                 if let Some(action) = serve_control_once(pal, rt, stream) {
@@ -254,13 +294,38 @@ fn poll_control_socket<P: Pal>(
     None
 }
 
+fn make_login_spec(id: ServiceId) -> ServiceSpec {
+    let mut spec = ServiceSpec::new(id, "/usr/bin/setsid");
+    spec.uid_gid = Some((CORE_UID, CORE_GID));
+    // Interactive shell exits with non-zero status whenever the last command failed before Ctrl-D;
+    // keep crash-loop threshold high and handle explicit respawn cleanly.
+    spec.max_crashes_in_window = 1000;
+    spec.backoff_initial_ns = 10_000_000;
+    spec.backoff_max_ns = 250_000_000;
+    let env_part = format!(
+        "-c /usr/bin/env -i -C {CORE_HOME} \
+         PATH=/usr/bin:{CORE_HOME}/.local/share/kest/current/bin \
+         HOME={CORE_HOME} USER=dev TERM=xterm-256color LC_ALL=C.UTF-8 \
+         INPUTRC=/usr/share/kest/inputrc PAGER=less EDITOR=edit \
+         GIT_SSL_CAINFO=/usr/share/ca-bundle.crt SSL_CERT_FILE=/usr/share/ca-bundle.crt"
+    );
+    spec.args = env_part
+        .split_ascii_whitespace()
+        .chain(["PS1=kest $ "])
+        .chain(["/usr/bin/kest", "login"])
+        .map(String::from)
+        .collect();
+    spec
+}
+
 /// Run the native Kest Core 0.1 supervised unprivileged console session (PID 1).
 pub fn run_core_console<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> Result<PowerAction> {
     if !rt.summary.mounted_system_ro || !rt.summary.mounted_data_blk {
         return Err(Error::InvalidInput);
     }
 
-    // Ensure /tmp is world-writable with sticky bit for unprivileged compilers & editors.
+    // Harden /run (root-owned 0755) and make /tmp world-writable sticky (1777) for dev compilers.
+    let _ = fs::set_permissions("/run", Permissions::from_mode(0o755));
     let _ = fs::set_permissions("/tmp", Permissions::from_mode(0o1777));
 
     // Attach pure-Rust BPF kest_scx scheduler (safe fallback to EEVDF if unsupported).
@@ -279,25 +344,10 @@ pub fn run_core_console<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> Result<Pow
     pal.create_dir(CORE_HOME)?;
     pal.set_owner(CORE_HOME, CORE_UID, CORE_GID)?;
 
-    let control = bind_control_socket(pal, INIT_CONTROL_SOCKET).ok();
+    let control = bind_control_socket(pal, INIT_CONTROL_SOCKET)?;
 
     let id = ServiceId(1);
-    let mut spec = ServiceSpec::new(id, "/usr/bin/setsid");
-    spec.uid_gid = Some((CORE_UID, CORE_GID));
-    let env_part = format!(
-        "-c /usr/bin/env -i -C {CORE_HOME} \
-         PATH=/usr/bin:{CORE_HOME}/.local/share/kest/current/bin \
-         HOME={CORE_HOME} USER=dev TERM=xterm-256color LC_ALL=C.UTF-8 \
-         INPUTRC=/usr/share/kest/inputrc PAGER=less EDITOR=edit \
-         GIT_SSL_CAINFO=/usr/share/ca-bundle.crt SSL_CERT_FILE=/usr/share/ca-bundle.crt"
-    );
-    spec.args = env_part
-        .split_ascii_whitespace()
-        .chain(["PS1=kest $ "])
-        .chain(["/usr/bin/kest", "login"])
-        .map(String::from)
-        .collect();
-    rt.supervisor.register(spec)?;
+    rt.supervisor.register(make_login_spec(id))?;
 
     let _ = poll_power_button(pal);
     rt.supervisor.start_all(pal, &mut rt.broker, &mut rt.logs)?;
@@ -310,16 +360,17 @@ pub fn run_core_console<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> Result<Pow
             requested_action = Some(PowerAction::PowerOff);
             break;
         }
-        if let Some(act) = poll_control_socket(pal, rt, control.as_ref()) {
+        if let Some(act) = poll_control_socket(pal, rt, &control) {
             requested_action = Some(act);
             break;
         }
         rt.data.tick_flush(pal)?;
         rt.supervisor.tick(pal, &mut rt.broker, &mut rt.logs)?;
         match rt.supervisor.status(id) {
-            Some(ServiceRuntimeStatus::Stopped) => {
-                rt.supervisor
-                    .restart_service(pal, &mut rt.broker, &mut rt.logs, id, 0)?;
+            Some(ServiceRuntimeStatus::Stopped | ServiceRuntimeStatus::CrashLoop { .. }) => {
+                let _ = rt
+                    .supervisor
+                    .restart_service(pal, &mut rt.broker, &mut rt.logs, id, 0);
             }
             Some(ServiceRuntimeStatus::Running { .. } | ServiceRuntimeStatus::Backoff { .. }) => {}
             _ => return Err(Error::InvalidInput),
@@ -327,7 +378,6 @@ pub fn run_core_console<P: Pal>(pal: &mut P, rt: &mut InitRuntime) -> Result<Pow
         thread::sleep(Duration::from_millis(CORE_TICK_MS));
     }
 
-    // Let interactive Bash hang up its foreground/background jobs cleanly before SIGTERM.
     if let Some(ServiceRuntimeStatus::Running { pid }) = rt.supervisor.status(id) {
         let _ = pal.signal(pid, Signal::Hup);
     }

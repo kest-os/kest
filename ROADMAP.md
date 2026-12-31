@@ -24,7 +24,7 @@ graphics in Core:
   with `nano@9.2`, `nano@9.3`, `jq@1.8.2`), and unprivileged PID 1 controls (`diag`, `sched`,
   `net`, `services`, `logs`, `poweroff`, `reboot`).
 - **Reproducible release & UEFI installer:** Single declarative GPG+SHA-256 package manifest
-  (`packages/core.json`), byte-for-byte reproducible 28 MiB KVM release tarball (`./kest core release`),
+  (`packages/core.json`), byte-for-byte reproducible 29 MiB KVM release tarball (`./kest core release`),
   GPL source provenance archive, and OVMF-verified bootable UEFI GPT A/B disk image + live
   `kest-install` (`./kest image --verify-uefi --verify-install`).
 
