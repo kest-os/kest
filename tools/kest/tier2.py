@@ -1062,7 +1062,10 @@ def _vm_config(mem_mb: int = DEFAULT_VM_MEM_MB) -> dict[str, Any]:
         "accel": "kvm",
         "cpu": "host",
         "mem_mb": mem_mb,
-        "append": "console=ttyS0 loglevel=5 panic_on_warn=1 panic=-1 rdinit=/init",
+        "append": (
+            "console=ttyS0 loglevel=5 no_timer_check random.trust_cpu=on "
+            "8250.nr_uarts=1 panic_on_warn=1 panic=-1 rdinit=/init"
+        ),
         "devices": ["isa-serial", "rng-random:/dev/urandom", "virtio-rng-pci"],
     }
 

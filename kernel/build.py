@@ -861,19 +861,24 @@ def verify_boot(vmlinuz_path: Path, max_boot_ms: float = 500.0) -> dict:
 
         qemu_cmd = [
             "qemu-system-x86_64",
-            "-enable-kvm",
+            "-machine",
+            "pc,accel=kvm",
             "-cpu",
             "host",
             "-m",
             "256M",
+            "-nodefaults",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-no-reboot",
             "-kernel",
             str(vmlinuz_path),
             "-initrd",
             str(initrd),
             "-append",
-            "console=ttyS0 loglevel=5 panic_on_warn=1 panic=-1 rdinit=/init",
-            "-nographic",
-            "-no-reboot",
+            "console=ttyS0 loglevel=5 no_timer_check random.trust_cpu=on 8250.nr_uarts=1 panic_on_warn=1 panic=-1 rdinit=/init",
         ]
 
         t0 = time.monotonic()
