@@ -1,9 +1,9 @@
-# Executable Kest Core 0.1 completion gates & periodic audit cadence.
-# Zero manual checkboxes — every gate is evaluated from live/verified tool metrics.
+# Executable Kest Core completion gates & periodic audit cadence.
+# Zero manual checkboxes: every gate is evaluated from live/verified tool metrics.
 
 [phase]
 number = 1
-title = "Kest Core 0.1 — Bootable Developer OS"
+title = "Kest Core 0.1"
 
 [audit]
 interval_landings = 10

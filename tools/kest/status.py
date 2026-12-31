@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import sys
 import tomllib
 from typing import Any
@@ -11,6 +12,25 @@ from typing import Any
 import common
 import gates
 import work
+
+_SEMVER_PREFIX_RE = re.compile(r"^\s*v?(\d+)\.(\d+)(?:\.(\d+|[xX]))?\b")
+
+
+def milestone_sort_key(number: int, title: str | None) -> tuple[int, int, int, int, int]:
+    """Order release milestones by semantic version (v0.1.1 < v0.2.0 < v0.2.x < v0.3.0), then ID."""
+    m = _SEMVER_PREFIX_RE.match(title or "")
+    if m:
+        major = int(m.group(1))
+        minor = int(m.group(2))
+        patch_raw = m.group(3)
+        if patch_raw is None:
+            patch = 0
+        elif patch_raw.lower() == "x":
+            patch = 999_999
+        else:
+            patch = int(patch_raw)
+        return (0, major, minor, patch, number)
+    return (1, 0, 0, 0, number)
 
 
 def detect_phase_from_roadmap(root: Path) -> str:
@@ -105,7 +125,10 @@ def build_status(
     phase_title: str | None = None
     phase_ms_num: int | None = None
     if open_milestones:
-        ordered = sorted(open_milestones, key=lambda m: int(m.get("number", 9999)))
+        ordered = sorted(
+            open_milestones,
+            key=lambda m: milestone_sort_key(int(m.get("number", 9999)), str(m.get("title", ""))),
+        )
         phase_ms_num = int(ordered[0]["number"])
         phase_title = str(ordered[0]["title"])
     else:
@@ -115,7 +138,7 @@ def build_status(
             if i.milestone_number is not None and i.milestone_title
         ]
         if open_ms:
-            phase_ms_num, phase_title = min(open_ms, key=lambda x: x[0])
+            phase_ms_num, phase_title = min(open_ms, key=lambda x: milestone_sort_key(x[0], x[1]))
 
     if phase_title is None:
         phase_title = detect_phase_from_roadmap(root)
