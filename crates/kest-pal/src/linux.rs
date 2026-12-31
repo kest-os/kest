@@ -1264,6 +1264,26 @@ impl Power for LinuxPal {
         })
     }
 
+    fn sched_ext_state(&self) -> Result<String> {
+        self.check_sandbox_access(CapabilityKind::Power, "*", false)?;
+        let st = fs::read_to_string("/sys/kernel/sched_ext/state")
+            .map_err(|_| Error::Unavailable)?
+            .trim()
+            .to_owned();
+        if st.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        if st == "enabled"
+            && let Ok(ops) = fs::read_to_string("/sys/kernel/sched_ext/root/ops")
+        {
+            let ops = ops.trim();
+            if !ops.is_empty() {
+                return Ok(format!("enabled:{ops}"));
+            }
+        }
+        Ok(st)
+    }
+
     fn request_power(&mut self, action: PowerAction) -> Result<()> {
         self.check_sandbox_access(CapabilityKind::Power, "*", true)?;
         let restart = match action {

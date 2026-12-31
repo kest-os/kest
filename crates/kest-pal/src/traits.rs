@@ -97,10 +97,13 @@ pub trait Storage {
     fn umount(&mut self, target: &str) -> Result<()>;
 }
 
-/// System battery inspection, memory telemetry, and power transitions.
+/// System battery inspection, memory/scheduler telemetry, and power transitions.
 pub trait Power {
     fn battery_status(&self) -> Result<BatteryStatus>;
     fn memory_stats(&self) -> Result<MemoryStats> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    fn sched_ext_state(&self) -> Result<String> {
         Err(kest_proto::Error::Unavailable)
     }
     fn request_power(&mut self, action: PowerAction) -> Result<()>;

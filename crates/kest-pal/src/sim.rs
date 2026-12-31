@@ -1344,6 +1344,12 @@ impl Power for SimPal {
         Ok(stats)
     }
 
+    fn sched_ext_state(&self) -> Result<String> {
+        self.enforce_sandbox(CapabilityKind::Power, "*", false)?;
+        self.record("power.sched_ext", String::from("disabled"));
+        Ok(String::from("disabled"))
+    }
+
     fn request_power(&mut self, action: PowerAction) -> Result<()> {
         self.enforce_sandbox(CapabilityKind::Power, "*", true)?;
         self.last_power_action = Some(action);
