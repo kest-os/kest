@@ -1,17 +1,19 @@
 //! Online signed Arch repository sync (`kest repo sync`) and search (`kest search`).
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
 use kest_apps::{
-    DEFAULT_INDEX_MAX_AGE_S, Keyring, MAX_DB_TAR_BYTES, RepoCache, RepoIndex, RepoSource,
-    RepoTransport, search_packages,
+    DEFAULT_INDEX_MAX_AGE_S, ImportRequest, ImportedPackage, Keyring, MAX_DB_TAR_BYTES, RepoCache,
+    RepoIndex, RepoSource, RepoTransport, default_core_base_packages, import_online_package,
+    resolve_dependencies, search_packages,
 };
-use kest_pal::LinuxPal;
+use kest_pal::{LinuxPal, Storage};
 use kest_proto::{Error, Result};
 
 use crate::profile::{Catalog, CliResult, catalog_dir, user_root};
@@ -44,17 +46,14 @@ pub fn is_repo_url_allowed(url: &str, allow_localhost_http: bool) -> bool {
     !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Decompress gzip bytes via `/usr/bin/gzip -dc` with a writer thread (preventing 64 KB pipe
-/// deadlock) and a hard `max_bytes` read cap (preventing gzip-bomb OOM).
-pub fn decompress_gzip_bounded(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
-    if raw.len() > max_bytes {
-        return Err(Error::CorruptFrame);
-    }
-    if !raw.starts_with(&[0x1f, 0x8b]) {
-        return Ok(raw.to_vec());
-    }
-    let mut child = Command::new("/usr/bin/gzip")
-        .arg("-dc")
+fn pipe_decompress_bounded(
+    bin: &str,
+    args: &[&str],
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let mut child = Command::new(bin)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -62,27 +61,51 @@ pub fn decompress_gzip_bounded(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>> 
         .map_err(|_| Error::Unavailable)?;
     let mut stdin = child.stdin.take().ok_or(Error::Io)?;
     let stdout = child.stdout.take().ok_or(Error::Io)?;
-    let input = raw.to_vec();
-    let writer = thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
 
     let mut out = Vec::new();
-    let read_res = stdout
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut out);
-    if read_res.is_err() || out.len() > max_bytes {
-        let _ = child.kill();
-        let _ = child.wait();
+    let read_res = thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let _ = stdin.write_all(raw);
+        });
+        let res = stdout
+            .take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut out);
+        if res.is_err() || out.len() > max_bytes {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = writer.join();
+            return Err(Error::CorruptFrame);
+        }
+        let status = child.wait().map_err(|_| Error::Io)?;
         let _ = writer.join();
-        return Err(Error::CorruptFrame);
-    }
-    let status = child.wait().map_err(|_| Error::Io)?;
-    let _ = writer.join();
-    if !status.success() {
-        return Err(Error::CorruptFrame);
-    }
+        if !status.success() {
+            return Err(Error::CorruptFrame);
+        }
+        Ok(())
+    });
+    read_res?;
     Ok(out)
+}
+
+/// Decompress `.tar.gz`, `.tar.zst`, `.tar.xz`, or raw `.tar` bytes with a writer thread
+/// (preventing 64 KB pipe deadlock) and a hard `max_bytes` read cap (preventing bomb OOM).
+pub fn decompress_archive_bounded(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    if raw.len() > max_bytes {
+        return Err(Error::CorruptFrame);
+    }
+    if raw.starts_with(&[0x1f, 0x8b]) {
+        pipe_decompress_bounded("/usr/bin/gzip", &["-dc"], raw, max_bytes)
+    } else if raw.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        pipe_decompress_bounded("/usr/bin/zstd", &["-dc"], raw, max_bytes)
+    } else if raw.starts_with(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) {
+        pipe_decompress_bounded("/usr/bin/xz", &["-dc", "--memlimit=128MiB"], raw, max_bytes)
+    } else {
+        Ok(raw.to_vec())
+    }
+}
+
+pub fn decompress_gzip_bounded(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    decompress_archive_bounded(raw, max_bytes)
 }
 
 struct CurlTransport {
@@ -166,8 +189,175 @@ impl RepoTransport for CurlTransport {
     }
 
     fn decompress_db(&mut self, raw: &[u8]) -> Result<Vec<u8>> {
-        decompress_gzip_bounded(raw, MAX_DB_TAR_BYTES)
+        decompress_archive_bounded(raw, MAX_DB_TAR_BYTES)
     }
+}
+
+/// Collect shared-library sonames already provided by `/system/usr/lib` (or `/usr/lib`).
+pub fn discover_base_sonames() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for dir in ["/system/usr/lib", "/usr/lib", "/lib64", "/lib"] {
+        let Ok(rd) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            if let Some(s) = name.to_str()
+                && (s.ends_with(".so") || s.contains(".so."))
+            {
+                out.insert(s.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Snapshot `<root>/imported/manifest.tsv` so failed multi-package imports or activations
+/// can restore it atomically without leaving partial or broken entries behind.
+pub fn snapshot_imported_manifest(root: &Path) -> CliResult<Option<Vec<u8>>> {
+    let path = root.join("imported/manifest.tsv");
+    match fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+/// Restore a previously captured `imported/manifest.tsv` snapshot atomically.
+pub fn restore_imported_manifest(root: &Path, snapshot: &Option<Vec<u8>>) {
+    let path = root.join("imported/manifest.tsv");
+    match snapshot {
+        Some(bytes) => {
+            if let Some(p) = path.to_str() {
+                let mut pal = LinuxPal::default();
+                let _ = pal.write_atomic(p, bytes);
+            }
+        }
+        None => {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Fetch, cryptographically verify, extract, ELF-audit, and import an online Arch package
+/// into `<root>/store/sha256` and `<root>/imported/manifest.tsv`.
+pub fn import_from_online_repo(
+    target_spec: &str,
+    root: &Path,
+    preloaded_indices: Option<&[RepoIndex]>,
+) -> CliResult<ImportedPackage> {
+    let keyring = load_keyring()?;
+    let mirror = env::var("KEST_REPO_MIRROR").unwrap_or_else(|_| String::from(DEFAULT_MIRROR));
+    let store_str = root
+        .to_str()
+        .ok_or_else(|| String::from("non-UTF8 profile root"))?;
+    let mut pal = LinuxPal::default();
+
+    let owned_indices: Vec<RepoIndex>;
+    let indices: &[RepoIndex] = if let Some(pre) = preloaded_indices {
+        pre
+    } else {
+        let cache_root = repo_cache_root();
+        let cache_str = cache_root
+            .to_str()
+            .ok_or_else(|| String::from("non-UTF8 repo cache path"))?;
+        let cache = RepoCache::new(cache_str);
+        let mut loaded = Vec::new();
+        let mut need_sync = false;
+        for name in REPO_NAMES {
+            match cache.load(&pal, name, false) {
+                Ok(idx) => loaded.push(idx),
+                Err(Error::NotFound | Error::TimedOut) => need_sync = true,
+                Err(e) => return Err(format!("cached index '{name}' invalid: {e}")),
+            }
+        }
+        owned_indices = if need_sync || loaded.is_empty() {
+            run_repo_sync()?
+        } else {
+            loaded
+        };
+        &owned_indices
+    };
+
+    let base_pkgs = default_core_base_packages();
+    let closure = resolve_dependencies(indices, target_spec, &base_pkgs)
+        .map_err(|e| format!("resolve '{target_spec}': {e}"))?;
+    if let Some(target_pkg) = closure.last() {
+        let rel = format!("{}@{}", target_pkg.name, target_pkg.version);
+        let sys_dir = catalog_dir();
+        if sys_dir.join("manifest.tsv").exists()
+            && let Ok(sys_cat) = Catalog::load(&sys_dir)
+            && sys_cat.get(&rel).is_some()
+        {
+            return Err(format!(
+                "release '{rel}' is already provided by the immutable system catalog"
+            ));
+        }
+    }
+
+    let base_sonames = discover_base_sonames();
+    let mut transport = CurlTransport::from_env();
+    let req = ImportRequest {
+        indices,
+        mirror_base: &mirror,
+        store_root: store_str,
+        target_spec,
+        base_packages: &base_pkgs,
+        base_sonames: &base_sonames,
+    };
+    import_online_package(&mut pal, &mut transport, &keyring, &req)
+        .map_err(|e| format!("online install '{target_spec}': {e}"))
+}
+
+/// If `indices` contain a version of `pkg_name` strictly newer than `current_ver`,
+/// import that release and return its `<name>@<version>` pin (never downgrading).
+pub fn maybe_import_newer_from_indices(
+    indices: &[RepoIndex],
+    pkg_name: &str,
+    current_ver: &str,
+    root: &Path,
+) -> CliResult<Option<String>> {
+    let mut best: Option<String> = None;
+    for idx in indices {
+        for p in &idx.packages {
+            if p.name == pkg_name
+                && crate::profile::compare_versions(&p.version, current_ver)
+                    == std::cmp::Ordering::Greater
+                && best.as_deref().is_none_or(|b| {
+                    crate::profile::compare_versions(&p.version, b) == std::cmp::Ordering::Greater
+                })
+            {
+                best = Some(p.version.clone());
+            }
+        }
+    }
+    if let Some(ver) = best {
+        let imported = import_from_online_repo(&format!("{pkg_name}@{ver}"), root, Some(indices))?;
+        return Ok(Some(imported.release));
+    }
+    Ok(None)
+}
+
+/// If cached synced repo indexes contain a version of `pkg_name` newer than `current_ver`,
+/// import that release and return its `<name>@<version>` pin.
+pub fn maybe_import_newer_online(
+    pkg_name: &str,
+    current_ver: &str,
+    root: &Path,
+) -> CliResult<Option<String>> {
+    let cache_root = repo_cache_root();
+    let Some(cache_str) = cache_root.to_str() else {
+        return Ok(None);
+    };
+    let cache = RepoCache::new(cache_str);
+    let pal = LinuxPal::default();
+    let mut indices = Vec::new();
+    for name in REPO_NAMES {
+        if let Ok(idx) = cache.load(&pal, name, false) {
+            indices.push(idx);
+        }
+    }
+    maybe_import_newer_from_indices(&indices, pkg_name, current_ver, root)
 }
 
 pub fn repo_cache_root() -> PathBuf {

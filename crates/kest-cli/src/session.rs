@@ -109,7 +109,10 @@ fn format_value(val: &OwnedStateValue) -> String {
 fn prepare_login() -> CliResult<()> {
     let root = user_root();
     let _guard = lock_root(&root)?;
-    let catalog = Catalog::load(&catalog_dir())?;
+    let (catalog, warn) = Catalog::load_combined_recoverable(&catalog_dir(), &root)?;
+    if let Some(err) = warn {
+        eprintln!("kest login: warning: ignoring corrupt imported/manifest.tsv ({err})");
+    }
     let current = current_generation(&root)?;
     let active = generation_profile(&root, &catalog, current)?;
     let mut store = ProfileStore::open(root.clone(), launcher_bin())?;
@@ -171,7 +174,7 @@ pub fn run_edit(skip: usize) -> CliResult<()> {
     if pref == "nano" {
         let try_nano = (|| -> CliResult<Option<ReadyNano>> {
             let _guard = lock_root(&root)?;
-            let catalog = Catalog::load(&catalog_dir())?;
+            let (catalog, _) = Catalog::load_combined_recoverable(&catalog_dir(), &root)?;
             let current = current_generation(&root)?;
             let active = generation_profile(&root, &catalog, current)?;
             if active.iter().any(|r| r.starts_with("nano@")) {

@@ -481,15 +481,16 @@ fn parse_pax_path(body: &[u8]) -> Result<Option<String>> {
             .ok_or(Error::CorruptFrame)?;
         let len_str = std::str::from_utf8(&body[pos..pos + sp]).map_err(|_| Error::CorruptFrame)?;
         let rec_len: usize = len_str.parse().map_err(|_| Error::CorruptFrame)?;
-        if rec_len <= sp + 2 || pos + rec_len > body.len() || body[pos + rec_len - 1] != b'\n' {
+        let end = pos.checked_add(rec_len).ok_or(Error::CorruptFrame)?;
+        if rec_len <= sp + 2 || end > body.len() || body[end - 1] != b'\n' {
             return Err(Error::CorruptFrame);
         }
-        let kv = &body[pos + sp + 1..pos + rec_len - 1];
+        let kv = &body[pos + sp + 1..end - 1];
         if let Some(val) = kv.strip_prefix(b"path=") {
             let p = std::str::from_utf8(val).map_err(|_| Error::CorruptFrame)?;
             found = Some(p.to_owned());
         }
-        pos += rec_len;
+        pos = end;
     }
     Ok(found)
 }
@@ -750,6 +751,12 @@ pub fn decode_repo_index(raw: &[u8]) -> Result<RepoIndex> {
         let name = take_str(body, &mut pos)?;
         validate_pkg_name(&name)?;
         let version = take_str(body, &mut pos)?;
+        if version.is_empty()
+            || version.len() > 96
+            || version.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        {
+            return Err(Error::CorruptFrame);
+        }
         let base = take_str(body, &mut pos)?;
         let desc = take_str(body, &mut pos)?;
         let filename = take_str(body, &mut pos)?;

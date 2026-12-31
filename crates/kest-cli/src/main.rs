@@ -44,8 +44,8 @@ Transactional Tool Profiles (content-addressed generations):
   kest search [--offline|--sync] <query>  Search verified repo indexes and offline catalog
   kest repo sync                   Fetch and verify signed Arch core/extra repo indexes
   kest list | export               Show active tool profile
-  kest install <pkg[@ver]>         Install or repair a tool (atomic generation switch)
-  kest update [pkg]                Upgrade installed tool(s) to latest catalog version
+  kest install [--online] <pkg[@ver]>  Install or repair a tool (catalog or signed Arch repo)
+  kest update [--online] [pkg]     Upgrade installed tool(s) to latest catalog/repo version
   kest remove <pkg>                Remove tool from active profile (retains rollback blobs)
   kest rollback                    Roll back to previous generation (preserves /data & state)
   kest history                     Show generation ancestry chain
@@ -77,35 +77,99 @@ fn with_pkg_set(
 fn run_profile_command(words: &[&str]) -> CliResult<()> {
     let root = user_root();
     let _guard = lock_root(&root)?;
-    let catalog = Catalog::load(&catalog_dir())?;
+    let allow_recovery = matches!(
+        words,
+        ["rollback"] | ["install", _] | ["install", "--online", _]
+    );
+    let mut catalog = if allow_recovery {
+        let (cat, warn) = Catalog::load_combined_recoverable(&catalog_dir(), &root)?;
+        if let Some(err) = warn {
+            eprintln!("kest: warning: ignoring corrupt imported/manifest.tsv ({err})");
+        }
+        cat
+    } else {
+        Catalog::load_combined(&catalog_dir(), &root)?
+    };
     let mut store = ProfileStore::open(root.clone(), launcher_bin())?;
+    let mut manifest_snapshot: Option<Option<Vec<u8>>> = None;
+
+    let mut ensure_snapshot = || -> CliResult<()> {
+        if manifest_snapshot.is_none() {
+            manifest_snapshot = Some(repo_cmd::snapshot_imported_manifest(&root)?);
+        }
+        Ok(())
+    };
+
+    let resolve_or_import = |cat: &mut Catalog,
+                             spec: &str,
+                             force_online: bool,
+                             snap: &mut Option<Option<Vec<u8>>>|
+     -> CliResult<String> {
+        if !force_online && let Ok(pkg) = cat.resolve_pin(spec) {
+            return Ok(pkg.release.clone());
+        }
+        if snap.is_none() {
+            *snap = Some(repo_cmd::snapshot_imported_manifest(&root)?);
+        }
+        let imported = repo_cmd::import_from_online_repo(spec, &root, None)?;
+        *cat = Catalog::load_combined(&catalog_dir(), &root)?;
+        Ok(imported.release)
+    };
 
     let current = match current_generation(&root) {
         Ok(id) => id,
-        Err(err) => {
-            if let ["install", spec] = words {
-                let pkg = catalog.resolve_pin(spec)?;
-                let target = vec![pkg.release.clone()];
-                let next = store.activate(&catalog, 0, &target, true)?;
-                println!("Generation {next}  {}", format_profile(&target));
-                return Ok(());
+        Err(err) => match words {
+            ["install", spec] | ["install", "--online", spec] => {
+                let force_online = words.len() == 3;
+                let res = (|| -> CliResult<()> {
+                    let rel = resolve_or_import(
+                        &mut catalog,
+                        spec,
+                        force_online,
+                        &mut manifest_snapshot,
+                    )?;
+                    let target = vec![rel];
+                    let next = store.activate(&catalog, 0, &target, true)?;
+                    println!("Generation {next}  {}", format_profile(&target));
+                    Ok(())
+                })();
+                if res.is_err()
+                    && let Some(snap) = &manifest_snapshot
+                {
+                    repo_cmd::restore_imported_manifest(&root, snap);
+                }
+                return res;
             }
-            return Err(format!("invalid profile: {err}. Run kest install <pkg>"));
-        }
+            _ => return Err(format!("invalid profile: {err}. Run kest install <pkg>")),
+        },
     };
 
     let active = match generation_profile(&root, &catalog, current) {
         Ok(prof) => prof,
-        Err(err) => {
-            if let ["install", spec] = words {
-                let pkg = catalog.resolve_pin(spec)?;
-                let target = vec![pkg.release.clone()];
-                let next = store.activate(&catalog, 0, &target, true)?;
-                println!("Generation {next}  {}", format_profile(&target));
-                return Ok(());
+        Err(err) => match words {
+            ["install", spec] | ["install", "--online", spec] => {
+                let force_online = words.len() == 3;
+                let res = (|| -> CliResult<()> {
+                    let rel = resolve_or_import(
+                        &mut catalog,
+                        spec,
+                        force_online,
+                        &mut manifest_snapshot,
+                    )?;
+                    let target = vec![rel];
+                    let next = store.activate(&catalog, 0, &target, true)?;
+                    println!("Generation {next}  {}", format_profile(&target));
+                    Ok(())
+                })();
+                if res.is_err()
+                    && let Some(snap) = &manifest_snapshot
+                {
+                    repo_cmd::restore_imported_manifest(&root, snap);
+                }
+                return res;
             }
-            return Err(format!("invalid profile: {err}. Run kest install <pkg>"));
-        }
+            _ => return Err(format!("invalid profile: {err}. Run kest install <pkg>")),
+        },
     };
 
     match words {
@@ -158,80 +222,171 @@ fn run_profile_command(words: &[&str]) -> CliResult<()> {
 
     let mut explicit_install = false;
     let mut is_plan = false;
-    let target = match words {
+    let target_res: CliResult<Vec<String>> = match words {
         ["install", spec] => {
             explicit_install = true;
-            let pkg = catalog.resolve_pin(spec)?;
-            with_pkg_set(&catalog, &active, |m| {
-                m.insert(pkg.pkg_name.clone(), pkg.release.clone());
-                Ok(())
-            })?
+            (|| -> CliResult<Vec<String>> {
+                let rel = resolve_or_import(&mut catalog, spec, false, &mut manifest_snapshot)?;
+                let pkg_name = catalog
+                    .get(&rel)
+                    .map(|p| p.pkg_name.clone())
+                    .ok_or_else(|| format!("missing release '{rel}'"))?;
+                with_pkg_set(&catalog, &active, |m| {
+                    m.insert(pkg_name, rel);
+                    Ok(())
+                })
+            })()
         }
-        ["update"] => {
-            if active.is_empty() {
-                return Err(String::from("no packages installed"));
-            }
-            with_pkg_set(&catalog, &active, |m| {
-                let names: Vec<String> = m.keys().cloned().collect();
-                for name in names {
-                    if let Some(latest) = catalog.latest_for(&name) {
-                        m.insert(name, latest.release.clone());
+        ["install", "--online", spec] => {
+            explicit_install = true;
+            (|| -> CliResult<Vec<String>> {
+                let rel = resolve_or_import(&mut catalog, spec, true, &mut manifest_snapshot)?;
+                let pkg_name = catalog
+                    .get(&rel)
+                    .map(|p| p.pkg_name.clone())
+                    .ok_or_else(|| format!("missing release '{rel}'"))?;
+                with_pkg_set(&catalog, &active, |m| {
+                    m.insert(pkg_name, rel);
+                    Ok(())
+                })
+            })()
+        }
+        ["update"] | ["update", "--online"] => {
+            let force_online = words.len() == 2;
+            (|| -> CliResult<Vec<String>> {
+                if active.is_empty() {
+                    return Err(String::from("no packages installed"));
+                }
+                ensure_snapshot()?;
+                let synced = if force_online {
+                    Some(repo_cmd::run_repo_sync()?)
+                } else {
+                    None
+                };
+                let mut next_map: BTreeMap<String, String> = BTreeMap::new();
+                for rel in &active {
+                    let info = catalog.get(rel).map(|pkg| {
+                        let chosen = catalog
+                            .latest_for(&pkg.pkg_name)
+                            .map_or_else(|| pkg.release.clone(), |p| p.release.clone());
+                        (pkg.pkg_name.clone(), pkg.version.clone(), chosen)
+                    });
+                    if let Some((pkg_name, pkg_ver, mut chosen)) = info {
+                        let cur_ver = chosen
+                            .split_once('@')
+                            .map_or(pkg_ver.as_str(), |(_, v)| v)
+                            .to_owned();
+                        let newer = if let Some(indices) = synced.as_deref() {
+                            repo_cmd::maybe_import_newer_from_indices(
+                                indices, &pkg_name, &cur_ver, &root,
+                            )?
+                        } else {
+                            repo_cmd::maybe_import_newer_online(&pkg_name, &cur_ver, &root)?
+                        };
+                        if let Some(rel_new) = newer {
+                            catalog = Catalog::load_combined(&catalog_dir(), &root)?;
+                            chosen = rel_new;
+                        }
+                        next_map.insert(pkg_name, chosen);
                     }
                 }
-                Ok(())
-            })?
+                Ok(next_map.into_values().collect())
+            })()
         }
-        ["update", name] => {
-            let latest = catalog
-                .latest_for(name)
-                .ok_or_else(|| format!("unknown package '{name}'"))?;
-            with_pkg_set(&catalog, &active, |m| {
-                if !m.contains_key(*name) {
-                    return Err(format!("{name} is not installed"));
+        ["update", name] | ["update", "--online", name] => {
+            let force_online = words.len() == 3;
+            (|| -> CliResult<Vec<String>> {
+                let installed_rel = active
+                    .iter()
+                    .find(|r| r.split_once('@').is_some_and(|(p, _)| p == *name))
+                    .cloned()
+                    .ok_or_else(|| format!("{name} is not installed"))?;
+                ensure_snapshot()?;
+                let synced = if force_online {
+                    Some(repo_cmd::run_repo_sync()?)
+                } else {
+                    None
+                };
+                let mut chosen = catalog
+                    .latest_for(name)
+                    .map_or(installed_rel, |p| p.release.clone());
+                let cur_ver = chosen.split_once('@').map_or("0", |(_, v)| v).to_owned();
+                let newer = if let Some(indices) = synced.as_deref() {
+                    repo_cmd::maybe_import_newer_from_indices(indices, name, &cur_ver, &root)?
+                } else {
+                    repo_cmd::maybe_import_newer_online(name, &cur_ver, &root)?
+                };
+                if let Some(rel_new) = newer {
+                    catalog = Catalog::load_combined(&catalog_dir(), &root)?;
+                    chosen = rel_new;
                 }
-                m.insert(latest.pkg_name.clone(), latest.release.clone());
-                Ok(())
-            })?
+                with_pkg_set(&catalog, &active, |m| {
+                    m.insert((*name).to_owned(), chosen);
+                    Ok(())
+                })
+            })()
         }
         ["remove", name] => with_pkg_set(&catalog, &active, |m| {
             if m.remove(*name).is_none() {
                 return Err(format!("{name} is not installed"));
             }
             Ok(())
-        })?,
+        }),
         ["plan", path] => {
             is_plan = true;
-            let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-            parse_profile_text(&catalog, &text)?
+            fs::read_to_string(path)
+                .map_err(|e| format!("read {path}: {e}"))
+                .and_then(|text| parse_profile_text(&catalog, &text))
         }
-        ["apply", path] => {
-            let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-            parse_profile_text(&catalog, &text)?
-        }
-        _ => return Err(format!("unknown command\n{LIVE_USAGE}")),
+        ["apply", path] => fs::read_to_string(path)
+            .map_err(|e| format!("read {path}: {e}"))
+            .and_then(|text| parse_profile_text(&catalog, &text)),
+        _ => Err(format!("unknown command\n{LIVE_USAGE}")),
     };
 
-    if target == active {
+    let target = match target_res {
+        Ok(t) => t,
+        Err(err) => {
+            if let Some(snap) = &manifest_snapshot {
+                repo_cmd::restore_imported_manifest(&root, snap);
+            }
+            return Err(err);
+        }
+    };
+
+    let apply_res = if target == active {
         if let Err(err) = store.verify_generation(&catalog, current, &active) {
             if !explicit_install {
-                return Err(err);
+                Err(err)
+            } else {
+                let next = store.activate(&catalog, current, &target, true)?;
+                println!("Generation {next}  {}", format_profile(&target));
+                Ok(())
             }
-            let next = store.activate(&catalog, current, &target, true)?;
-            println!("Generation {next}  {}", format_profile(&target));
-            return Ok(());
+        } else {
+            println!("Unchanged  {}", format_profile(&active));
+            Ok(())
         }
-        println!("Unchanged  {}", format_profile(&active));
     } else if is_plan {
         println!(
             "{} -> {}",
             format_profile(&active).replace('\n', ", "),
             format_profile(&target).replace('\n', ", ")
         );
+        Ok(())
     } else {
-        let next = store.activate(&catalog, current, &target, explicit_install)?;
-        println!("Generation {next}  {}", format_profile(&target));
+        store
+            .activate(&catalog, current, &target, explicit_install)
+            .map(|next| {
+                println!("Generation {next}  {}", format_profile(&target));
+            })
+    };
+    if apply_res.is_err()
+        && let Some(snap) = &manifest_snapshot
+    {
+        repo_cmd::restore_imported_manifest(&root, snap);
     }
-    Ok(())
+    apply_res
 }
 
 fn run() -> CliResult<()> {
@@ -248,7 +403,7 @@ fn run() -> CliResult<()> {
     if invoked != "kest" {
         let root = user_root();
         let _guard = lock_root(&root)?;
-        let catalog = Catalog::load(&catalog_dir())?;
+        let catalog = Catalog::load_combined(&catalog_dir(), &root)?;
         let current = current_generation(&root)?;
         let active = generation_profile(&root, &catalog, current)?;
         let store = ProfileStore::open(root, launcher_bin())?;
@@ -269,7 +424,7 @@ fn run() -> CliResult<()> {
         ["login"] => session::run_login(),
         ["edit", ..] => session::run_edit(2),
         ["available"] => {
-            let catalog = Catalog::load(&catalog_dir())?;
+            let catalog = Catalog::load_combined(&catalog_dir(), &user_root())?;
             for rel in catalog.releases() {
                 println!("{rel}");
             }
