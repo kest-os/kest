@@ -1,10 +1,11 @@
 # Kest
 
-Kest is a minimal `x86_64` operating system written in strict, zero-dependency Rust on top of a
-pinned Linux kernel. Its core OS spine (PID 1 supervisor, transactional state store, immutable
-A/B storage, capability sandbox, pure-Rust networking, pure-Rust BPF `sched_ext` scheduler,
-unified CLI, and UEFI disk installer) sits behind one narrow Platform Abstraction Layer
-(`kest-pal`).
+Kest is an indestructible, ultra-fast `x86_64` developer laptop operating system written in
+strict, zero-dependency Rust on top of a pinned Linux kernel. Its standalone Core spine
+(PID 1 supervisor, transactional state store, immutable A/B storage, capability sandbox,
+pure-Rust networking, pure-Rust BPF `sched_ext` scheduler, unified CLI, and UEFI disk
+installer) sits behind one narrow Platform Abstraction Layer (`kest-pal`), with the flagship
+Kest Desktop layered cleanly on top.
 
 ## Kest Core 0.1 at a Glance
 

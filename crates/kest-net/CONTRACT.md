@@ -11,7 +11,7 @@ Implements Kest's zero-dependency networking stack: pure-Rust RTNETLINK wire cod
   - Backends (`backend`, `linux`): `NetBackend`, `SimFaults`, `SimDhcpServer`, `SimNetBackend`, `PalNetBackend`, `LinuxNetBackend`
   - Manager (`manager`): `AddressMode`, `InterfacePolicy`, `NetManager` (`reconcile`, `tick`, `apply_static`, `start_dhcp`, `set_link_up`, `publish_state`, `write_resolv_conf`, `snapshot`)
   - Wi-Fi 6 (`wifi`): `WifiSecurity`, `WifiProfile`, `WifiScanResult`, `WifiManager` (`add_profile`, `remove_profile`, `ingest_scan`, `connect`, `disconnect`, `publish_state`)
-- Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, `/sys`, `std::fs`, or `std::time::Instant` — all time and storage cross `kest-pal` traits (`Clock`, `Storage`, `Net`).
+- Invariant 1 (Pure safe Rust & PAL purity): `#![forbid(unsafe_code)]`; zero third-party crates; zero `libc`/`rustix`/`nix`, raw syscalls, `/proc`, `/sys`, `std::fs`, or `std::time::Instant`: all time and storage cross `kest-pal` traits (`Clock`, `Storage`, `Net`).
 - Invariant 2 (Strict wire safety): RTNETLINK and DHCPv4 decoders are strictly bounds-checked, reject truncated frames, misaligned/zero-length attributes, invalid magic cookies, and oversized options with `Error::CorruptFrame`, and never panic on arbitrary bytes.
 - Invariant 3 (Deterministic DHCPv4 lifecycle): `DhcpClient` validates transaction ID (`xid`), client MAC, non-zero offered IP/subnet, and non-zero lease duration (`T1 < T2 < lease`); transitions (`Init` -> `Selecting` -> `Requesting` -> `Bound` -> `Renewing` -> `Rebinding` -> `Init`) are driven solely by `kest_pal::Clock::now_monotonic_ns()` with bounded exponential retry backoff.
 - Invariant 4 (Fail-closed DNS & transactional `kest-state` sync): `DnsConfig` rejects invalid/empty/control-char domains and persists `resolv.conf` via `Storage::write_atomic`; `NetManager::publish_state` commits a consistent snapshot of `net.*` keys in a single `StateStore` transaction so readers never observe half-updated link/IP/DNS state.
@@ -23,7 +23,7 @@ Implements Kest's zero-dependency networking stack: pure-Rust RTNETLINK wire cod
 
 ## 4. Explicit Non-Goals
 - Direct Linux syscalls, raw sockets, or `/proc`/`/sys` access (owned by `kest-pal`).
-- Full WPA3/802.11 supplicant, IPv6 SLAAC/DHCPv6, WireGuard, or firewall/NAT (deferred to Phase 4+).
+- Full WPA3/802.11 supplicant, IPv6 SLAAC/DHCPv6, WireGuard, or firewall/NAT (deferred to later milestones).
 - Async runtimes, D-Bus, NetworkManager, or shell scripts.
 
 ## 5. LOC Budget

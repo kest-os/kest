@@ -132,7 +132,7 @@ cache in `~/.cache/kest/kernel/<sha256>/`).
 All subsystems are verified first in `SimPal` and `x86_64` QEMU/KVM (both direct `-kernel` and
 full OVMF UEFI). The reference bare-metal laptop target is the **Dell Latitude
 5420** (Intel Tiger Lake, Iris Xe `i915`, Intel AX201/AX210 Wi-Fi 6, Intel SOF audio, I2C HID
-Precision Touchpad, NVMe, S0ix `s2idle` (kernel modules and firmware already pinned in
+Precision Touchpad, NVMe, S0ix `s2idle`; kernel modules and firmware are pinned in
 `kernel/latitude5420.toml`).
 
 ---

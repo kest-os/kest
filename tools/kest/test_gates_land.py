@@ -67,7 +67,7 @@ class GatesConfigAndEvalTests(unittest.TestCase):
     def test_real_gates_toml_loads_and_uses_live_bench_cold_boot(self) -> None:
         cfg = gates.load_gates_config(REPO_ROOT)
         self.assertEqual(cfg["phase"]["number"], 1)
-        self.assertEqual(cfg["phase"]["title"], "Kest Core 0.1 — Bootable Developer OS")
+        self.assertEqual(cfg["phase"]["title"], "Kest Core 0.1")
         self.assertEqual(cfg["audit"]["interval_landings"], 10)
         self.assertEqual(cfg["audit"]["audit_commit_prefix"], "[audit]")
         self.assertEqual(len(cfg["gates"]), 21)
@@ -669,6 +669,32 @@ class GatesConfigAndEvalTests(unittest.TestCase):
         err_payload = json.loads(out_buf.getvalue())
         self.assertFalse(err_payload["ok"])
         self.assertIn("gh auth failed", err_payload["error"])
+
+    def test_status_orders_open_milestones_by_semver(self) -> None:
+        milestones = [
+            {"number": 6, "title": "v0.2.0: Kest Desktop (Niri)"},
+            {"number": 7, "title": "v0.1.1: Online Transactional Packages"},
+            {"number": 8, "title": "v0.1.2: Atomic A/B OS Self-Updates"},
+            {"number": 9, "title": "v0.2.x: Daily-Driver Polish"},
+            {"number": 10, "title": "v0.3.0: Verified Boot"},
+        ]
+        ordered = sorted(
+            milestones,
+            key=lambda m: status.milestone_sort_key(int(m["number"]), str(m["title"])),
+        )
+        self.assertEqual(
+            [m["title"] for m in ordered],
+            [
+                "v0.1.1: Online Transactional Packages",
+                "v0.1.2: Atomic A/B OS Self-Updates",
+                "v0.2.0: Kest Desktop (Niri)",
+                "v0.2.x: Daily-Driver Polish",
+                "v0.3.0: Verified Boot",
+            ],
+        )
+        rep = status.build_status(REPO_ROOT, [], open_milestones=milestones)
+        self.assertEqual(rep["phase"]["milestone_number"], 7)
+        self.assertEqual(rep["phase"]["title"], "v0.1.1: Online Transactional Packages")
 
 
 class LandPipelineTests(unittest.TestCase):

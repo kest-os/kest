@@ -6,9 +6,9 @@ checked into git.**
 
 ## Files
 
-- `kernel.lock` — Pinned upstream Linux release version, download URL, and verified
+- `kernel.lock`: Pinned upstream Linux release version, download URL, and verified
   SHA-256 checksum.
-- `Kconfig.kest` — Minimal fast-boot `x86_64` Kconfig fragment applied deterministically
+- `Kconfig.kest`: Minimal fast-boot `x86_64` Kconfig fragment applied deterministically
   on top of `allnoconfig` (every single assignment is audited against the resolved
   `.config` before compiling and on cache hits):
   - Core, KVM/`virtio-*` (including `DRM_VIRTIO_GPU_KMS`), EROFS+xattr/ext4/dm-verity
@@ -19,9 +19,11 @@ checked into git.**
     Tiger Lake LPSS/pinctrl/GPIO + I2C HID Precision Touchpad, ACPI EC + `intel_idle`
     S0ix + INT340X thermal, NVMe, xHCI USB + UCSI Type-C) are built cleanly as loadable
     modules (`=m`) where appropriate so `vmlinuz` stays tiny and fast.
-- `build.py` — Zero-dependency Python 3.11+ builder, content-addressed cache manager,
+- `latitude5420.toml`: Tier-1 Dell Latitude 5420 required Kconfig symbols and Intel
+  firmware globs audited at test time and bundled by `./kest image --profile latitude5420`.
+- `build.py`: Zero-dependency Python 3.11+ builder, content-addressed cache manager,
   and KVM boot verifier.
-- `patches/` (optional) — Sorted `*.patch` files applied cleanly before configuration.
+- `patches/` (optional): Sorted `*.patch` files applied cleanly before configuration.
 
 ## Shared Cache Layout
 
