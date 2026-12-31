@@ -84,8 +84,8 @@ Every crate in `crates/` maintains a 1-page `CONTRACT.md` (<=80 lines), `#![deny
 | `kest-cap` | Least-privilege capability broker (Landlock + seccomp + namespaces) and 9 live kernel escape probes | 2,500 |
 | `kest-init` | PID 1 supervisor, early mounts, `kest_scx` policy sync, `/run/kest-init.sock` control IPC, structured log ring, clean shutdown, and Core interactive session | 3,200 |
 | `kest-net` | Pure-Rust RTNETLINK codec, RFC 2131 DHCPv4 client, atomic DNS config, Wi-Fi profile state machine, and live `kest-state` telemetry | 3,000 |
-| `kest-apps` | Content-addressed application/tool bundle store (`/data/store` & user store), pure-Rust OpenPGP v4 verifier & signed Arch repo index client, SHA-256 verification, and sandboxed dev-workspace launcher | 3,350 |
-| `kest-cli` | Single unified `/usr/bin/kest` command: `kest-state` settings, data-driven transactional tool profiles (`install`/`update`/`rollback`/`plan`/`apply`/`verify`), signed Arch repo sync & search (`repo sync`/`search`), PID 1 control (`sched`/`net`/`diag`/`logs`/`poweroff`), `edit`, and `login` | 2,050 |
+| `kest-apps` | Content-addressed application/tool bundle store (`/data/store` & user store), pure-Rust OpenPGP v4 verifier & signed Arch repo index/package installer, SHA-256 verification, and sandboxed dev-workspace launcher | 4,250 |
+| `kest-cli` | Single unified `/usr/bin/kest` command: `kest-state` settings, data-driven transactional tool profiles (`install`/`update`/`rollback`/`plan`/`apply`/`verify`), signed Arch repo sync & search (`repo sync`/`search`), PID 1 control (`sched`/`net`/`diag`/`logs`/`poweroff`), `edit`, and `login` | 2,550 |
 | `kest-installer` | Pure-Rust UEFI GPT + protective MBR + A/B EROFS + `/data` disk planner, validator, and `kest-install` installer | 1,500 |
 
 ---

@@ -375,4 +375,160 @@ fn repo_cmd_url_validation_search_args_and_bounded_gzip() {
             Err(Error::CorruptFrame)
         );
     }
+    if std::path::Path::new("/usr/bin/zstd").is_file() {
+        let payload: Vec<u8> = (0..196_608u32)
+            .map(|i| ((i.wrapping_mul(17)) & 0xFF) as u8)
+            .collect();
+        let mut zs = Command::new("/usr/bin/zstd")
+            .args(["-q", "-c"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        zs.stdin.take().unwrap().write_all(&payload).unwrap();
+        let compressed = zs.wait_with_output().unwrap().stdout;
+        assert_eq!(
+            kest_cli::repo_cmd::decompress_archive_bounded(&compressed, 262_144).unwrap(),
+            payload
+        );
+        assert_eq!(
+            kest_cli::repo_cmd::decompress_archive_bounded(&compressed, 65_536),
+            Err(Error::CorruptFrame)
+        );
+    }
+}
+
+#[test]
+fn combined_catalog_activates_verifies_and_rolls_back_imported_online_package() {
+    use kest_cli::profile::{
+        Catalog, ProfileStore, current_generation, generation_parent, generation_profile,
+        list_history,
+    };
+    use kest_store::sha256_digest;
+    use std::fs;
+
+    let tmp = std::env::temp_dir().join(format!("kest-online-gen-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let sys_cat = tmp.join("sys-catalog");
+    let user_root = tmp.join("user-root");
+    fs::create_dir_all(&sys_cat).unwrap();
+    fs::create_dir_all(user_root.join("store/sha256")).unwrap();
+    fs::create_dir_all(user_root.join("imported")).unwrap();
+
+    let tool_bytes = b"#!/bin/sh\necho online-ok\n";
+    let hex = sha256_digest(tool_bytes).to_hex();
+    fs::write(user_root.join("store/sha256").join(&hex), tool_bytes).unwrap();
+    fs::write(
+        user_root.join("imported/manifest.tsv"),
+        format!("# release\tbin\trel_path\tsha256\texec\nrg@14.1.1-1\trg\trg\t{hex}\t1\n"),
+    )
+    .unwrap();
+
+    let cat = Catalog::load_combined(&sys_cat, &user_root).unwrap();
+    assert!(cat.get("rg@14.1.1-1").is_some());
+
+    let launcher = tmp.join("kest-launcher");
+    fs::write(&launcher, b"launcher").unwrap();
+    let mut store = ProfileStore::open(user_root.clone(), launcher).unwrap();
+
+    let g1 = store
+        .activate(&cat, 0, &[String::from("rg@14.1.1-1")], true)
+        .unwrap();
+    assert_eq!(g1, 1);
+    assert_eq!(current_generation(&user_root).unwrap(), 1);
+    assert_eq!(
+        generation_profile(&user_root, &cat, 1).unwrap(),
+        vec![String::from("rg@14.1.1-1")]
+    );
+    store
+        .verify_generation(&cat, 1, &[String::from("rg@14.1.1-1")])
+        .unwrap();
+
+    let parent = generation_parent(&user_root, 1).unwrap();
+    assert_eq!(parent, 0);
+    store.switch_generation(parent).unwrap();
+    assert_eq!(current_generation(&user_root).unwrap(), 0);
+    assert_eq!(list_history(&user_root, &cat, 1).unwrap().len(), 2);
+
+    // Multi-binary package exposes and verifies every executable binary
+    let ssh_bytes = b"#!/bin/sh\necho ssh\n";
+    let scp_bytes = b"#!/bin/sh\necho scp\n";
+    let h_ssh = sha256_digest(ssh_bytes).to_hex();
+    let h_scp = sha256_digest(scp_bytes).to_hex();
+    fs::write(user_root.join("store/sha256").join(&h_ssh), ssh_bytes).unwrap();
+    fs::write(user_root.join("store/sha256").join(&h_scp), scp_bytes).unwrap();
+    fs::write(
+        user_root.join("imported/manifest.tsv"),
+        format!(
+            "# release\tbin\trel_path\tsha256\texec\n\
+             rg@14.1.1-1\trg\trg\t{hex}\t1\n\
+             openssh@9.9p1-1\tscp\tscp\t{h_scp}\t1\n\
+             openssh@9.9p1-1\tscp\tssh\t{h_ssh}\t1\n"
+        ),
+    )
+    .unwrap();
+    let cat2 = Catalog::load_combined(&sys_cat, &user_root).unwrap();
+    let g2 = store
+        .activate(&cat2, 0, &[String::from("openssh@9.9p1-1")], true)
+        .unwrap();
+    assert!(user_root.join(format!("g/{g2}/bin/ssh")).is_symlink());
+    assert!(user_root.join(format!("g/{g2}/bin/scp")).is_symlink());
+    store
+        .verify_generation(&cat2, g2, &[String::from("openssh@9.9p1-1")])
+        .unwrap();
+
+    // Immutable system catalog precedence: imported/manifest.tsv cannot shadow system release
+    let sys_bytes = b"#!/bin/sh\necho immutable-sys\n";
+    let h_sys = sha256_digest(sys_bytes).to_hex();
+    fs::write(sys_cat.join(&h_sys), sys_bytes).unwrap();
+    fs::write(
+        sys_cat.join("manifest.tsv"),
+        format!("# release\tbin\trel_path\tsha256\texec\nnano@9.3\tnano\tnano\t{h_sys}\t1\n"),
+    )
+    .unwrap();
+    fs::write(
+        user_root.join("imported/manifest.tsv"),
+        format!("# release\tbin\trel_path\tsha256\texec\nnano@9.3\tnano\tnano\t{hex}\t1\n"),
+    )
+    .unwrap();
+    let cat3 = Catalog::load_combined(&sys_cat, &user_root).unwrap();
+    assert_eq!(cat3.get("nano@9.3").unwrap().files[0].sha256, h_sys);
+
+    // Corrupt imported/manifest.tsv: strict load fails closed, recoverable falls back to system
+    fs::write(user_root.join("imported/manifest.tsv"), "corrupt-line\n").unwrap();
+    assert!(Catalog::load_combined(&sys_cat, &user_root).is_err());
+    let (rec_cat, warn) = Catalog::load_combined_recoverable(&sys_cat, &user_root).unwrap();
+    assert!(warn.is_some());
+    assert!(rec_cat.get("nano@9.3").is_some());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn epoch_version_comparison_and_collision_free_app_ids() {
+    use kest_cli::profile::{ProfileStore, compare_versions};
+    use std::cmp::Ordering;
+    use std::collections::BTreeSet;
+
+    assert_eq!(compare_versions("1:1.0-1", "2.0-1"), Ordering::Greater);
+    assert_eq!(compare_versions("10:1.0-1", "2:1.0-1"), Ordering::Greater);
+    assert_eq!(compare_versions("1:2.0-1", "1:1.9-1"), Ordering::Greater);
+    assert_eq!(compare_versions("2.0-1", "1:1.0-1"), Ordering::Less);
+
+    let samples = [
+        "foo-bar@1.0",
+        "foo@bar-1.0",
+        "pkg@1:2.0",
+        "pkg@1-2.0",
+        "Foo@1.0",
+        "foo@1.0",
+        "verylongpackagename-abcdefghijklmnopqrstuvwxyz0123456789@1.0.0-1",
+        "verylongpackagename-abcdefghijklmnopqrstuvwxyz0123456789@1.0.0-2",
+    ];
+    let mut ids = BTreeSet::new();
+    for s in samples {
+        let id = ProfileStore::app_id(s);
+        kest_apps::validate_app_id(&id).unwrap();
+        assert!(ids.insert(id), "app_id collision for {s}");
+    }
 }

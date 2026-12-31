@@ -43,6 +43,7 @@ pub struct CatalogPackage {
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub dir: PathBuf,
+    pub extra_blob_dir: Option<PathBuf>,
     pub packages: BTreeMap<String, CatalogPackage>,
 }
 
@@ -69,13 +70,17 @@ pub fn launcher_bin() -> PathBuf {
 }
 
 fn validate_token_name(kind: &str, name: &str) -> CliResult<()> {
+    let allow_colon = kind == "version";
+    let max_len = if allow_colon { 96 } else { 64 };
     if name.is_empty()
         || name == "."
         || name == ".."
-        || name.len() > 64
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+        || name.len() > max_len
+        || !name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'-' | b'+')
+                || (allow_colon && b == b':')
+        })
     {
         return Err(format!("invalid catalog {kind} '{name}'"));
     }
@@ -94,13 +99,27 @@ fn validate_rel_path(rel: &str) -> CliResult<()> {
     Ok(())
 }
 
-/// Numeric-aware version comparison (e.g. `9.10` > `9.3` > `9.2`).
+/// Numeric-aware Arch epoch + version comparison (`1:1.0-1` > `2.0-1`, `9.10` > `9.3`).
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut ia = a.split(['.', '-', '_']);
-    let mut ib = b.split(['.', '-', '_']);
+    fn split_epoch(v: &str) -> (u64, &str) {
+        match v.split_once(':') {
+            Some((e, rest)) if !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()) => {
+                (e.parse::<u64>().unwrap_or(0), rest)
+            }
+            _ => (0, v),
+        }
+    }
+    let (ea, ra) = split_epoch(a);
+    let (eb, rb) = split_epoch(b);
+    let epoch_ord = ea.cmp(&eb);
+    if epoch_ord != std::cmp::Ordering::Equal {
+        return epoch_ord;
+    }
+    let mut ia = ra.split(['.', '-', '_']);
+    let mut ib = rb.split(['.', '-', '_']);
     loop {
         match (ia.next(), ib.next()) {
-            (None, None) => return a.cmp(b),
+            (None, None) => return ra.cmp(rb),
             (None, Some(_)) => return std::cmp::Ordering::Less,
             (Some(_), None) => return std::cmp::Ordering::Greater,
             (Some(sa), Some(sb)) => {
@@ -116,12 +135,76 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+impl CatalogPackage {
+    /// All top-level executable binary names exposed by this package.
+    pub fn bin_names(&self) -> Vec<&str> {
+        let mut set: BTreeSet<&str> = BTreeSet::new();
+        set.insert(self.bin_name.as_str());
+        for f in &self.files {
+            if f.executable && !f.rel_path.contains('/') {
+                set.insert(f.rel_path.as_str());
+            }
+        }
+        set.into_iter().collect()
+    }
+}
+
 impl Catalog {
     pub fn load(dir: &Path) -> CliResult<Self> {
         let manifest_path = dir.join("manifest.tsv");
         let text = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("cannot read catalog {}: {e}", manifest_path.display()))?;
         Self::parse(dir.to_path_buf(), &text)
+    }
+
+    /// Load immutable system catalog and merge any verified online-imported packages under `user_root`.
+    /// Immutable system catalog entries always take precedence over imported entries.
+    pub fn load_combined(system_dir: &Path, user_root: &Path) -> CliResult<Self> {
+        let mut cat = Self::load_system_only(system_dir, user_root)?;
+        let imported_manifest = user_root.join("imported/manifest.tsv");
+        if imported_manifest.exists() {
+            let text = fs::read_to_string(&imported_manifest).map_err(|e| {
+                format!(
+                    "cannot read imported manifest {}: {e}",
+                    imported_manifest.display()
+                )
+            })?;
+            let imported = Self::parse(user_root.join("store/sha256"), &text)?;
+            for (rel, pkg) in imported.packages {
+                cat.packages.entry(rel).or_insert(pkg);
+            }
+        }
+        Ok(cat)
+    }
+
+    /// Load combined catalog, falling back to immutable system catalog with a warning if
+    /// `imported/manifest.tsv` is corrupt so recovery commands (`rollback`, `install`, `edit`) work.
+    pub fn load_combined_recoverable(
+        system_dir: &Path,
+        user_root: &Path,
+    ) -> CliResult<(Self, Option<String>)> {
+        match Self::load_combined(system_dir, user_root) {
+            Ok(cat) => Ok((cat, None)),
+            Err(err) if user_root.join("imported/manifest.tsv").exists() => {
+                let sys = Self::load_system_only(system_dir, user_root)?;
+                Ok((sys, Some(err)))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn load_system_only(system_dir: &Path, user_root: &Path) -> CliResult<Self> {
+        let mut cat = if system_dir.join("manifest.tsv").exists() {
+            Self::load(system_dir)?
+        } else {
+            Self {
+                dir: system_dir.to_path_buf(),
+                extra_blob_dir: None,
+                packages: BTreeMap::new(),
+            }
+        };
+        cat.extra_blob_dir = Some(user_root.join("store/sha256"));
+        Ok(cat)
     }
 
     pub fn parse(dir: PathBuf, text: &str) -> CliResult<Self> {
@@ -177,7 +260,11 @@ impl Catalog {
             }
             pkg.files.push(entry);
         }
-        Ok(Self { dir, packages })
+        Ok(Self {
+            dir,
+            extra_blob_dir: None,
+            packages,
+        })
     }
 
     pub fn releases(&self) -> Vec<&str> {
@@ -334,8 +421,49 @@ impl ProfileStore {
         })
     }
 
-    fn app_id(release: &str) -> String {
-        release.replace('@', "-")
+    /// Deterministic collision-resistant `AppId` (`<= 64` chars) derived from `release`.
+    pub fn app_id(release: &str) -> String {
+        let hash = &sha256_digest(release.as_bytes()).to_hex()[..16];
+        let mut prefix = String::with_capacity(47);
+        for ch in release.chars() {
+            let c = ch.to_ascii_lowercase();
+            let mapped =
+                if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                };
+            prefix.push(mapped);
+            if prefix.len() == 47 {
+                break;
+            }
+        }
+        while prefix.contains("..") {
+            prefix = prefix.replace("..", "-");
+        }
+        if prefix.is_empty() || prefix.starts_with('.') {
+            prefix.insert(0, 'p');
+            prefix.truncate(47);
+        }
+        format!("{prefix}-{hash}")
+    }
+
+    fn normalized_app_version(version: &str) -> String {
+        let mut out: String = version
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(32)
+            .collect();
+        if out.is_empty() {
+            out.push('0');
+        }
+        out
     }
 
     fn prepare_package(
@@ -348,7 +476,14 @@ impl ProfileStore {
         if refresh || self.apps.get(&id).is_none() {
             let mut files = Vec::with_capacity(pkg.files.len());
             for entry in &pkg.files {
-                let blob_path = catalog.dir.join(&entry.sha256);
+                let primary = catalog.dir.join(&entry.sha256);
+                let blob_path = if primary.is_file() {
+                    primary
+                } else if let Some(extra) = &catalog.extra_blob_dir {
+                    extra.join(&entry.sha256)
+                } else {
+                    primary
+                };
                 let blob_str = blob_path
                     .to_str()
                     .ok_or_else(|| String::from("non-UTF8 catalog path"))?;
@@ -379,7 +514,7 @@ impl ProfileStore {
                 .clone();
             let spec = AppInstallSpec {
                 id: id.clone(),
-                version: pkg.version.clone(),
+                version: Self::normalized_app_version(&pkg.version),
                 display_name: pkg.pkg_name.clone(),
                 entrypoint: entry_rel,
                 kind: AppKind::DevWorkspace,
@@ -437,13 +572,12 @@ impl ProfileStore {
                     }
                 }
             }
-            let link = fs::read_link(
-                self.root
-                    .join(format!("g/{generation}/bin/{}", pkg.bin_name)),
-            )
-            .map_err(|e| format!("missing launcher for {}: {e}", pkg.bin_name))?;
-            if link != self.launcher {
-                return Err(format!("invalid launcher symlink for {}", pkg.bin_name));
+            for bin in pkg.bin_names() {
+                let link = fs::read_link(self.root.join(format!("g/{generation}/bin/{bin}")))
+                    .map_err(|e| format!("missing launcher for {bin}: {e}"))?;
+                if link != self.launcher {
+                    return Err(format!("invalid launcher symlink for {bin}"));
+                }
             }
         }
         Ok(())
@@ -467,33 +601,47 @@ impl ProfileStore {
                 Err(e) => return Err(format!("create generation dir: {e}")),
             }
         };
-        fs::create_dir(gen_dir.join("bin")).map_err(|e| format!("mkdir bin: {e}"))?;
-        for rel in releases {
-            let pkg = catalog
-                .get(rel)
-                .ok_or_else(|| format!("unknown release '{rel}'"))?;
-            let pkg_dir = gen_dir.join("files").join(&pkg.pkg_name);
-            for entry in &pkg.files {
-                let src = self.root.join("store/sha256").join(&entry.sha256);
-                let dst = pkg_dir.join(&entry.rel_path);
-                if let Some(p) = dst.parent() {
-                    fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
+        let stage_res = (|| -> CliResult<()> {
+            fs::create_dir(gen_dir.join("bin")).map_err(|e| format!("mkdir bin: {e}"))?;
+            let mut seen_bins: BTreeSet<String> = BTreeSet::new();
+            for rel in releases {
+                let pkg = catalog
+                    .get(rel)
+                    .ok_or_else(|| format!("unknown release '{rel}'"))?;
+                let pkg_dir = gen_dir.join("files").join(&pkg.pkg_name);
+                for entry in &pkg.files {
+                    let src = self.root.join("store/sha256").join(&entry.sha256);
+                    let dst = pkg_dir.join(&entry.rel_path);
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
+                    }
+                    let mode = if entry.executable { 0o500 } else { 0o400 };
+                    fs::set_permissions(&src, Permissions::from_mode(mode))
+                        .map_err(|e| format!("chmod {}: {e}", entry.rel_path))?;
+                    fs::hard_link(&src, &dst)
+                        .map_err(|e| format!("link {}: {e}", entry.rel_path))?;
                 }
-                let mode = if entry.executable { 0o500 } else { 0o400 };
-                fs::set_permissions(&src, Permissions::from_mode(mode))
-                    .map_err(|e| format!("chmod {}: {e}", entry.rel_path))?;
-                fs::hard_link(&src, &dst).map_err(|e| format!("link {}: {e}", entry.rel_path))?;
+                for bin in pkg.bin_names() {
+                    if !seen_bins.insert(bin.to_owned()) {
+                        return Err(format!("binary collision for '{bin}'"));
+                    }
+                    symlink(&self.launcher, gen_dir.join("bin").join(bin))
+                        .map_err(|e| format!("symlink {bin}: {e}"))?;
+                }
             }
-            symlink(&self.launcher, gen_dir.join("bin").join(&pkg.bin_name))
-                .map_err(|e| format!("symlink {}: {e}", pkg.bin_name))?;
+            fs::write(
+                gen_dir.join("packages"),
+                format!("{}\n", format_profile(releases)),
+            )
+            .map_err(|e| format!("write packages: {e}"))?;
+            fs::write(gen_dir.join("parent"), parent_id.to_string())
+                .map_err(|e| format!("write parent: {e}"))?;
+            Ok(())
+        })();
+        if let Err(err) = stage_res {
+            let _ = fs::remove_dir_all(&gen_dir);
+            return Err(err);
         }
-        fs::write(
-            gen_dir.join("packages"),
-            format!("{}\n", format_profile(releases)),
-        )
-        .map_err(|e| format!("write packages: {e}"))?;
-        fs::write(gen_dir.join("parent"), parent_id.to_string())
-            .map_err(|e| format!("write parent: {e}"))?;
         Ok(id)
     }
 
@@ -568,7 +716,7 @@ impl ProfileStore {
         let pkg = releases
             .iter()
             .filter_map(|r| catalog.get(r))
-            .find(|p| p.bin_name == bin_name)
+            .find(|p| p.bin_names().contains(&bin_name))
             .ok_or_else(|| format!("{bin_name} is not installed"))?;
         self.verify_generation(catalog, generation, std::slice::from_ref(&pkg.release))?;
         let pkg_dir = self

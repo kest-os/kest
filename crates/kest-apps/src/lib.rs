@@ -5,6 +5,7 @@
 pub mod manager;
 pub mod manifest;
 pub mod pgp;
+pub mod pkg;
 pub mod repo;
 pub mod sandbox;
 
@@ -16,6 +17,12 @@ pub use manifest::{
 pub use pgp::{
     HashAlgo, Keyring, PublicKey, PublicKeyMaterial, Sha512, SignatureMaterial, SignaturePacket,
     VerifiedSignature, parse_signature_packet, verify_ed25519, verify_rsa_pkcs1v15,
+};
+pub use pkg::{
+    ExtractedFile, ExtractedPackage, ImportRequest, ImportedPackage, MAX_DEP_CLOSURE,
+    MAX_PKG_EXTRACT_BYTES, MAX_PKG_EXTRACT_FILES, audit_elf_closure, default_core_base_packages,
+    extract_arch_pkg_tar, import_online_package, parse_elf64_needed, resolve_dependencies,
+    strip_dep_version, verify_package_archive,
 };
 pub use repo::{
     DEFAULT_INDEX_MAX_AGE_S, MAX_DB_TAR_BYTES, MemoryTransport, REPO_CACHE_MAGIC, RepoCache,

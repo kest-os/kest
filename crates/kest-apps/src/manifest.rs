@@ -5,7 +5,7 @@ use kest_store::SHA256_LEN;
 
 pub const MANIFEST_MAGIC: [u8; 4] = *b"KAM1";
 pub const INDEX_MAGIC: [u8; 4] = *b"KAI1";
-pub const MAX_LAYERS_PER_APP: usize = 64;
+pub const MAX_LAYERS_PER_APP: usize = 255;
 pub const MAX_EXTRA_PATHS: usize = 16;
 pub const MAX_VERSION_LEN: usize = 32;
 pub const MAX_DISPLAY_NAME_LEN: usize = 64;
