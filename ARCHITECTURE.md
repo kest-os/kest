@@ -1,23 +1,33 @@
 # Kest Architecture
 
-Kest is a single-codebase operating system designed for clarity, speed, and security.
-Every subsystem is small enough to audit in full, verified at multiple tiers, and isolated
-behind explicit interfaces.
+Kest is a single-codebase operating system engineered from first principles for clarity,
+speed, security, and high-velocity development (for both humans and AI agents). Every Core
+subsystem is small enough to read and audit in full, verified deterministically at multiple
+tiers, and isolated behind explicit contracts.
 
-To deliver usable hardware and application support early without giving up full-stack
-ownership, Kest follows a two-stage kernel architecture:
+## Vertical Integration Strategy (Own the Spine, Pin Commodities Cleanly)
 
-- **Stage 1: Clean-slate OS above a minimal Linux kernel engine.**
-  An externally pinned, stripped Linux kernel serves strictly as a hardware-driver and
-  syscall engine (providing modern laptop hardware support and unmodified Linux `x86_64`
-  application compatibility). Above the syscall boundary, Kest is written from scratch in
-  strict, low-dependency Rust (~20k–60k LOC total) with zero systemd, D-Bus, X11, GTK/Qt,
-  or GNU userland sprawl.
-- **Stage 2: Replaceable kernel.**
-  Because every Kest subsystem interacts with the kernel exclusively through one narrow
-  Platform Abstraction Layer (`kest-pal`), Kest can later adopt a clean-slate memory-safe
-  kernel (alongside a Linux syscall ABI lane for third-party apps) without rewriting Kest
-  userspace, the compositor, or its test suite.
+Kest owns 100% of the operating system spine, state model, security boundary, and
+verification factory — and pins upstream commodities declaratively **until** our own
+implementation measurably beats upstream on real usability and `./kest bench`:
+
+1. **Stage 1 — Kest Core 0.1 (Shipped):**
+   An externally pinned, minimal Linux kernel (`6.18.71`) runs beneath `kest-pal` strictly
+   as a hardware-driver and syscall engine. Above `kest-pal`, Kest's Core OS is 10
+   zero-dependency Rust crates (~20k LOC) paired with a single declarative, GPG+SHA-256
+   verified POSIX/developer userland manifest (`packages/core.json`).
+2. **Stage 2 — Kest 0.2 Opinionated Sway Desktop (Next):**
+   Adds a cohesive, keyboard-first desktop environment built on upstream **Sway + wlroots +
+   Mesa/Vulkan** (immediate real GPU acceleration and unmodified Linux Wayland apps) where
+   `kest-state` compiles and live-reloads Sway, bar, launcher, terminal, notifications, and
+   themes from one transactional typed source of truth — zero dotfile-patching shell sprawl.
+3. **Stage 3 — Progressive Ownership & Replaceable Kernel:**
+   Because every Kest subsystem crosses `kest-pal`, Kest can replace upstream subsystems one
+   by one (and ultimately adopt a clean-slate memory-safe kernel with a Linux ABI lane)
+   strictly where measured benchmarks prove a clear win.
+
+*(Note: The earlier experimental custom Wayland compositor/renderer prototype is preserved
+intact in git tag `archive/custom-desktop-proto`.)*
 
 ---
 
@@ -25,167 +35,114 @@ ownership, Kest follows a two-stage kernel architecture:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  Third-Party Apps & Developer Workspaces  (browsers, editors, compilers) │
-│  Unmodified Linux x86_64 ELF + Wayland + Vulkan/GBM + PipeWire           │
-│  Runs in native capability sandboxes (/data/store)                       │
+│  0.2 DESKTOP LAYER (Planned — Optional, Kept Out of Core)                │
+│  Upstream Sway + wlroots + Mesa/Vulkan + PipeWire + Wayland Apps         │
+│  Driven transactionally from `kest-state` · Sandboxed by `kest-cap`      │
 ├──────────────────────────────────────────────────────────────────────────┤
-│  KEST DESKTOP  (kest-wayland · kest-gfx · kest-compositor · kest-shell   │
-│                 · kest-term · kest-desktop)                              │
-│  • Custom GPU-accelerated Wayland compositor (DRM/KMS + Vulkan/GLES)     │
-│  • Bar, launcher, notifications, wallpaper, clipboard, screenshots,      │
-│    settings overlay, lock screen, and permission prompts in-process      │
-│  • Live state updates paint on the next frame with zero restarts         │
+│  PINNED POSIX / DEV USERLAND  (`packages/core.json`, GPG + SHA-256)      │
+│  bash · coreutils · git (HTTPS) · curl · make · tcc · diff · tar · gzip  │
+│  + Offline transactional catalog (`/system/usr/share/kest/catalog`)      │
 ├──────────────────────────────────────────────────────────────────────────┤
-│  KEST CORE  (kest-init · kest-state · kest-proto · kest-cap · kest-store │
-│              · kest-net · kest-audio · kest-apps · kest-cli              │
-│              · kest-installer)                                           │
-│  • PID 1 supervisor, declarative service graph, <500ms KVM cold boot     │
-│  • Single typed transactional system state store                         │
-│  • Structured IPC bus (shared memory + Unix sockets)                     │
+│  KEST CORE  (10 zero-dep Rust crates, ~20k LOC, zero `unsafe` above PAL) │
+│  kest-init · kest-state · kest-store · kest-cap · kest-net · kest-apps   │
+│  kest-cli · kest-installer · kest-proto                                  │
+│  • PID 1 supervisor + `/run/kest-init.sock` control IPC (~115 ms boot)   │
+│  • Single typed transactional state store (CRC-32 + A/B atomic `fsync`)  │
+│  • Immutable A/B EROFS `/system` + persistent `/data` + auto-rollback    │
 │  • Capability broker (Landlock + seccomp + namespaces)                   │
-│  • Immutable A/B base OS image (EROFS + dm-verity) + persistent /data    │
+│  • Pure-Rust RTNETLINK + RFC 2131 DHCPv4 + atomic `/etc/resolv.conf`     │
+│  • Unified `/usr/bin/kest` CLI + content-addressed tool generations      │
 ├══════════════════════════════════════════════════════════════════════════┤
-│  KEST PAL  (kest-pal — Platform Abstraction Layer)                       │
-│  The ONLY crate allowed to call Linux syscalls, ioctls, /proc, or /sys   │
+│  KEST PAL  (`crates/kest-pal` — SOLE crate with syscalls or `unsafe`)    │
+│  `LinuxPal` + `SimPal` + pure-Rust BPF `sched_ext` (`kest_scx`)          │
 │  Traits: Clock · Process · Sandbox · AsyncIO · Ipc · Display · Input ·   │
 │          Storage · Power · Net                                           │
 ├──────────────────────────────────────────────────────────────────────────┤
-│  EXTERNAL KERNEL ENGINE  (kernel/ — not vendored in git)                 │
-│  Pinned minimal Linux binary + Kconfig + custom sched_ext scheduler      │
+│  EXTERNAL KERNEL ENGINE  (`kernel/` — not vendored in git)               │
+│  Pinned minimal Linux 6.18.71 (`kernel.lock` + `Kconfig.kest`)           │
 │  Content-addressed cache shared across worktrees and CI                  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
+## Core Crates & Enforced Contracts
+
+Every crate in `crates/` maintains a 1-page `CONTRACT.md` (<=80 lines), `#![deny(warnings)]`,
+`clippy::all = deny`, zero third-party crates, and a hard LOC ratchet checked by `./kest check`:
+
+| Crate | Role | LOC Budget |
+|---|---|---|
+| `kest-proto` | Shared wire framing, state schema, error types (`no_std` core) | 1,500 |
+| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + pure-Rust BPF `kest_scx`); **only** crate allowed syscalls, `ioctl`s, `/proc`, `/sys`, or audited `unsafe` | 4,850 |
+| `kest-state` | Transactional single source of truth for OS and user settings (CRC-32 + A/B atomic `fsync`, live subscriptions) | 2,000 |
+| `kest-store` | Immutable A/B EROFS base image management, automatic rollback on failed boot, content-addressed blob store, `/data` durability | 2,000 |
+| `kest-cap` | Least-privilege capability broker (Landlock + seccomp + namespaces) and 9 live kernel escape probes | 2,500 |
+| `kest-init` | PID 1 supervisor, early mounts, `kest_scx` policy sync, `/run/kest-init.sock` control IPC, structured log ring, clean shutdown, and Core interactive session | 3,200 |
+| `kest-net` | Pure-Rust RTNETLINK codec, RFC 2131 DHCPv4 client, atomic DNS config, Wi-Fi profile state machine, and live `kest-state` telemetry | 3,000 |
+| `kest-apps` | Content-addressed application/tool bundle store (`/data/store` & user store), SHA-256 verification, and sandboxed dev-workspace launcher | 3,000 |
+| `kest-cli` | Single unified `/usr/bin/kest` command: `kest-state` settings, data-driven transactional tool profiles (`install`/`update`/`rollback`/`plan`/`apply`/`verify`), PID 1 control (`sched`/`net`/`diag`/`logs`/`poweroff`), `edit`, and `login` | 1,800 |
+| `kest-installer` | Pure-Rust UEFI GPT + protective MBR + A/B EROFS + `/data` disk planner, validator, and `kest-install` installer | 1,500 |
+
+---
+
 ## Core Architectural Decisions
 
-### 1. External Pinned Kernel Engine
-The Linux source tree is **not** checked into this repository. `kernel/` contains only:
-- `kernel.lock` — pinned upstream Linux release URL and SHA-256 checksum.
-- `Kconfig.kest` — minimal `x86_64` config tailored for KVM (`virtio-*`) and reference
-  laptop hardware.
-- `sched/` — custom `sched_ext` scheduler tuned via `./kest bench` for desktop latency,
-  frame pacing, and power efficiency.
-- `patches/` — minimal, audited patches only when strictly necessary.
+### 1. External Pinned Kernel Engine (`kernel/`)
+Linux source trees and compiled binaries are never committed to git. `kernel/` contains only
+`kernel.lock` (pinned version + SHA-256), `Kconfig.kest` (minimal `allnoconfig`-based fragment),
+`latitude5420.toml` (reference laptop driver/firmware manifest), and `build.py` (content-addressed
+cache in `~/.cache/kest/kernel/<sha256>/`).
 
-The kernel (`vmlinuz`) and loadable hardware modules compile natively on Linux only when
-`kernel/` inputs change and are cached by content hash in `~/.cache/kest/kernel/<hash>/`.
-Incremental builds of the Kest Rust workspace stay under two seconds.
+### 2. Strict Platform Abstraction Layer (`kest-pal`)
+- `./kest check` enforces that zero crates outside `crates/kest-pal` reference `libc`, `rustix`,
+  `nix`, `/proc`, `/sys`, or `unsafe`.
+- `SimPal` enables deterministic simulation testing (`SEED=42 ./kest sim`: 21,000 power cuts and
+  10,000 crash loops in ~2.5 s) with zero VM overhead.
+- `kest_scx` (pure-Rust BPF `sched_ext` scheduler) is embedded in `kest-pal` and attached at boot
+  by `kest-init` with safe automatic fallback to Linux EEVDF.
 
-### 2. Platform Abstraction Layer (`kest-pal`)
-Every OS interaction crosses narrow Rust traits in `kest-pal`:
-- **Enforced boundary:** `./kest check` rejects imports of `libc`, `rustix`, `nix`, or
-  `/proc` and `/sys` access anywhere outside `kest-pal`.
-- **Deterministic Simulation Testing (DST):** `kest-pal` provides `LinuxPal` (real
-  hardware and KVM) and `SimPal` (in-process deterministic simulator with virtual clock,
-  fault injection, power-cut simulation, fake display hotplug, and synthetic input),
-  allowing thousands of failure scenarios to run in seconds on the host.
-- **Kernel portability:** Replacing the Linux kernel later requires implementing a new
-  PAL backend and Linux app-compatibility lane while leaving crates above `kest-pal`
-  unchanged.
+### 3. Immutable Base OS, Persistent `/data`, & Transactional Tool Generations
+- **`/system` (Read-Only EROFS, A/B Slots):** Contains Kest binaries, pinned POSIX/dev userland,
+  Mozilla CA trust anchors, and the verified offline catalog (`/system/usr/share/kest/catalog`).
+- **`/data` (Persistent ext4):** Stores `/data/state` (transactional `kest-state` DB), `/data/home/dev`
+  (user files + user `kest-state` + content-addressed tool generations under `~/.local/share/kest`),
+  and `/data/store`.
+- **Zero-dependency host launcher (`tools/kest/core_launcher.py`):** Validates SHA-256 checksums,
+  KVM availability, exclusive `flock`, and ext4 superblock integrity; runs on a working copy of
+  `home.ext4` and commits atomically via `fsync` + `rename` on clean shutdown (`kest poweroff`
+  or `Ctrl+]`), preserving the previous disk byte-for-byte on host crash or `--trial`.
 
-### 3. Unified Core System
-Instead of splitting core OS responsibilities across systemd, D-Bus, PolicyKit, udev, PAM,
-cron, syslog, NetworkManager, and unstructured `/etc` text files, Kest uses small,
-single-purpose Rust crates:
-
-| Crate | Role | Initial LOC Ceiling |
-|---|---|---|
-| `kest-proto` | Shared wire types, IPC framing, state schema, error types (`no_std` core) | ~1,500 |
-| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + `kest_scx` BPF loader) | ~4,850 |
-| `kest-state` | Transactional single source of truth for OS and user settings (atomic write + `fsync`, live subscriptions) | ~2,000 |
-| `kest-init` | PID 1: early mount, device bring-up, service supervisor, structured log ring, clean shutdown and power-button handling | ~2,500 |
-| `kest-cap` | Capability broker: mints and enforces per-app grants (paths, network, audio, camera, mic, clipboard, GPU) via Landlock, seccomp, and namespaces | ~2,500 |
-| `kest-store` | Immutable A/B base image management (EROFS + `dm-verity`), atomic OS updates with automatic rollback on failed boot, `/data` durability | ~2,000 |
-| `kest-net` | Direct netlink + Wi-Fi (`nl80211` / minimal `wpa_supplicant` or `iwd` backend) + DHCP + DNS management, publishing live state to `kest-state` | ~3,000 |
-| `kest-audio` | Audio control and routing over an isolated minimal PipeWire backend (no WirePlumber/systemd/D-Bus glue) | ~1,500 |
-| `kest-apps` | Content-addressed Linux app and dev-workspace manager (installs, deduplicates, sandboxes, and launches apps from `/data/store`) | ~3,000 |
-| `kest-cli` | Single user command (`kest`) for settings, apps, updates, workspaces, and diagnostics | ~1,500 |
-| `kest-installer` | UEFI GPT + A/B EROFS + `/data` NVMe installer planner, protective MBR + mirrored CRC-32 GPT encoder/validator, and `kest-install` CLI | ~1,500 |
-
-*(LOC ceilings are hard ratchets enforced by `./kest check`, not targets to fill.)*
-
-### 4. Custom GPU Wayland Compositor & In-Process Shell
-Rather than assembling Sway, Waybar, Mako, Fuzzel, GTK, D-Bus, and config templating
-scripts, Kest implements its own minimal Wayland compositor and renders the desktop shell
-in the same process:
-
-| Crate | Role | Initial LOC Ceiling |
-|---|---|---|
-| `kest-wayland` | Minimal, spec-generated Wayland server implementing core desktop protocols (`wl_compositor`, `wl_shm`, `linux-dmabuf`, `xdg-shell`, `wl_seat`, `wl_data_device`, `fractional-scale`, `xdg-decoration`, `pointer-constraints`, `text-input`) | ~5,000 |
-| `kest-gfx` | Minimal GPU renderer on DRM/KMS + GBM + Vulkan/GLES (rounded rects, shadows, text via `skrifa`/atlas, zero-copy DMA-BUF client textures, damage tracking, atomic modesetting) | ~4,700 |
-| `kest-compositor` | Window layout (tiling + floating), workspaces, 60–240Hz animations, multi-monitor and HiDPI scaling, input routing, native clipboard history, screenshots | ~4,000 |
-| `kest-shell` | In-process UI rendered directly by the compositor: bar, app launcher, notifications, keybinding guide, quick settings, wallpaper, lock screen, and capability permission prompts — with built-in light/dark themes and WCAG contrast checks | ~4,500 |
-| `kest-term` | GPU-native terminal emulator (VT parser + PTY + Kest GPU text renderer, live theme updates) | ~3,500 |
-| `kest-desktop` | Integrated KVM/bare-metal desktop session (`DesktopSession`), PID 1/desktop binary, Wayland socket test client (`kest-wl-client`), and deterministic visual scenes | ~2,700 |
-
-**Design benefits:**
-- Theme, font, layout, and keybinding updates take effect on the next GPU frame with zero
-  process restarts.
-- Hardware GPU acceleration works in both QEMU (`virtio-gpu` Venus/virgl) and bare metal
-  (Intel Iris Xe), avoiding software `pixman` fallbacks.
-- Standard Wayland applications (Firefox, Chrome, VS Code, Blender, Steam) connect with
-  zero-copy DMA-BUF textures.
-
-### 5. Immutable Base OS & Decoupled Sandboxed Apps
-Kest separates the operating system image from installed applications:
-
-- **`/system` (Read-Only, Atomic A/B Partition):**
-  Contains only Kest binaries, a minimal Mesa/Vulkan userland driver slice, required
-  hardware firmware, and a tiny static POSIX base for recovery (~50–100 MB). Updates write
-  the inactive slot, verify its integrity, switch the boot entry, and automatically roll
-  back if the new slot fails to reach ready state.
-- **`/data` (Persistent Partition — survives every update):**
-  - `/data/home` — user files, persisted to disk within 1 second of writes.
-  - `/data/state` — transactional Kest configuration and system state.
-  - `/data/store` — content-addressed, deduplicated read-only layers for third-party apps
-    and developer toolchains.
-- **Application execution (`kest-apps`):**
-  - Desktop applications are fetched as verified upstream Linux binary bundles unpacked
-    into content-addressed layers and launched in native Linux namespaces + Landlock +
-    seccomp with zero VM overhead.
-  - Networked apps only see their own profile, user-selected files, the Wayland socket,
-    GPU render node, and audio — never `~/.ssh` or host internals. Developer workspaces
-    (`kest dev`) grant direct native access to compilers, `git`, `ssh`, and project trees.
-  - Because apps carry deduplicated runtime layers in `/data/store`, the base OS never
-    needs to freeze hundreds of shared libraries or maintain a monolithic package distro.
+### 4. Declarative, Reproducible Userland (`packages/core.json`)
+- All upstream binary inputs live in one lockfile (`packages/core.json`) verified against SHA-256
+  and Arch Linux maintainer GPG signatures.
+- `./kest core build` compiles Kest Rust binaries hermetically inside `bwrap` with
+  `--remap-path-prefix`, audits 100% of ELF `DT_NEEDED` dependencies across base and catalog
+  binaries, extracts Mozilla CA anchors hermetically, and produces byte-for-byte identical
+  `.tar.gz` archives across repeated builds.
 
 ---
 
 ## Reference Hardware Target (Tier 1)
 
-All subsystems are verified first in deterministic simulation (`SimPal`) and `x86_64`
-QEMU/KVM. The Tier-1 bare-metal reference target is the **Dell Latitude 5420**:
-
-| Component | Hardware | Kernel / Driver Engine |
-|---|---|---|
-| CPU / Platform | 11th Gen Intel Tiger Lake (`x86_64`) | Mainline Linux `x86_64`, `intel_pstate`, `intel_idle` |
-| Graphics | Intel Iris Xe (integrated, eDP 1080p) | `i915` DRM/KMS + Mesa Vulkan/GLES |
-| Wi-Fi & Bluetooth | Intel Wi-Fi 6 AX201 / AX210 + BT 5.1/5.2 | `iwlwifi` + `firmware-iwlwifi` + `btusb`/`btintel` |
-| Audio | Realtek codec + Intel Smart Sound (SST) | Intel SOF (`firmware-sof-signed`) + PipeWire |
-| Input | I2C HID Precision Touchpad + internal keyboard | `intel-lpss-pci` + `i2c-hid-acpi` + `evdev`/`libinput` |
-| Storage & USB | Internal NVMe SSD + USB-C / external USB | `nvme`, `xhci`, `typec`/`ucsi_acpi`, `usb-storage` |
-| Power / Sleep | ACPI S0ix (`s2idle`) Modern Standby + battery | Mainline Linux `s2idle` + ACPI EC/battery/backlight |
-
-Drivers and firmware for the reference platform are pinned in `kernel/`. Hardware support
-widens only after the Tier-1 target is fully verified.
+All subsystems are verified first in `SimPal` and `x86_64` QEMU/KVM (both direct `-kernel` and
+full OVMF UEFI). The Tier-1 bare-metal laptop target for 0.2 enablement is the **Dell Latitude
+5420** (Intel Tiger Lake, Iris Xe `i915`, Intel AX201/AX210 Wi-Fi 6, Intel SOF audio, I2C HID
+Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already pinned in
+`kernel/latitude5420.toml`).
 
 ---
 
 ## Explicit Non-Goals
 
-- **No AI features in the operating system.** Kest is calm, deterministic, predictable
-  system software.
-- **No legacy init or desktop glue.** No systemd, sysvinit, `rc.d`, D-Bus in Kest core,
-  X11 server, GTK/Qt in Kest UI, Sway, Waybar, Mako, Fuzzel, or template-based config
-  generators.
-- **No VM-hosted builds or autotools/bmake inside Kest's build.** Kest builds natively on
-  Linux in seconds.
-- **No ambient root for applications.** Every app runs unprivileged with explicit
-  capabilities.
-- **No unmeasured performance claims.** Speed, memory, and footprint targets are verified
-  by `./kest bench` against a pinned Ubuntu 24.04 LTS VM.
+- **No AI bloat baked into the OS runtime.** Kest is calm, deterministic, inspectable system
+  software — engineered so humans and AI agents can build *on* it effortlessly through clean code,
+  short contracts, and fast verification.
+- **No legacy init or desktop daemon sprawl.** No systemd, D-Bus, X11, PAM/PolicyKit mazes, or
+  fragile shell-script config mutators in Kest core.
+- **No ambient root for users or apps.** Unprivileged user sessions talk to PID 1 strictly through
+  explicit narrow IPC (`/run/kest-init.sock`); apps run under `kest-cap`.
+- **No unmeasured performance claims.** Every number cites its exact command and git revision.
 
 ---
 
@@ -193,9 +150,9 @@ widens only after the Tier-1 target is fully verified.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Kernel strategy | External minimal Linux engine behind `kest-pal`; clean-slate kernel in Phase 6 | Real hardware and Linux app compatibility immediately without sacrificing long-term kernel ownership |
-| Implementation language | Strict, low-dependency Rust with enforced workspace dependency caps | Memory safety, static verification, and fast incremental native builds |
-| Compositor & shell | Custom Wayland + GPU compositor with in-process desktop shell | Eliminates multi-process desktop glue and enables single-frame live state updates |
-| Base OS & apps | Immutable A/B EROFS `/system` + content-addressed sandboxed apps in `/data/store` | Keeps the base OS small and eliminates distro-wide ABI lock-in |
-| Tier-1 hardware target | Dell Latitude 5420 (Tiger Lake, Iris Xe, AX201/AX210, SOF, S0ix) | Complete, verifiable bare-metal laptop baseline before broadening hardware matrix |
-| Tracking & gates | Rolling-wave GitHub Issues (4 labels, <=20 open) + executable `./kest status` gates | Prevents stale task lists and merge-conflict hotspots |
+| Release staging (`#76`) | Ship Core 0.1 first; optional opinionated Sway Desktop in 0.2 | Deliver a real, usable, reproducible OS before graphics; keep Core graphics-free |
+| Desktop strategy (`#76`) | Upstream Sway + wlroots + Mesa/Vulkan driven by `kest-state` (0.2) | Real GPU acceleration & unmodified Wayland apps immediately, with Kest-owned transactional coherence instead of fragile dotfile scripts |
+| Core language & deps | 10 strict zero-dependency Rust crates; `unsafe` confined strictly to `kest-pal` | Sub-second checks, auditable safety boundary, ~20k LOC total |
+| Kernel strategy | External pinned minimal Linux 6.18.71 + pure-Rust BPF `kest_scx` behind `kest-pal` | Immediate hardware & Linux ELF compatibility without sacrificing long-term kernel ownership |
+| Userland packaging | Single declarative GPG+SHA-256 manifest (`packages/core.json`) + ELF closure audit | Zero external patch-stacks, byte-for-byte reproducible builds, clean GPL provenance |
+| Verification | 4-tier `./kest` ladder (`check` -> `sim` -> `test`/`core test`/`image` -> `bench`) | Sub-second feedback loops and zero silent skips |

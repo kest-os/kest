@@ -519,7 +519,7 @@ def assemble_uefi_disk_image(
         )
 
         cmdline = (
-            "console=ttyS0,115200 rdinit=/init quiet loglevel=3 "
+            "console=ttyS0,115200 rdinit=/init KEST_ATTACH_SCX=1 quiet loglevel=3 "
             "no_timer_check random.trust_cpu=on 8250.nr_uarts=1"
         )
         if plan.profile == "latitude5420":
