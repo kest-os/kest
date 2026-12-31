@@ -24,7 +24,7 @@ benchmarking CLI (`./kest`).
 
 ## The Verification Ladder
 
-### Tier 0 — Static & Architectural Checks (`./kest check`, <1 s)
+### Tier 0: Static & Architectural Checks (`./kest check`, <1 s)
 - `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings`.
 - **Dependency budget:** enforces `tools/kest/budgets.toml` caps (`0/25` direct, `0/120` transitive)
   and banned framework crates.
@@ -34,7 +34,7 @@ benchmarking CLI (`./kest`).
 - **No-shell-glue guard:** rejects runtime shell scripts inside `crates/`.
 - **`./kest check --self-test`:** runs the host unit test suite across `tools/kest/test_*.py`.
 
-### Tier 1 — Deterministic Simulation (`SEED=42 ./kest sim`, <4 s)
+### Tier 1: Deterministic Simulation (`SEED=42 ./kest sim`, <4 s)
 Runs on the host using `SimPal` (100% deterministic from `SEED`):
 - 21,000 simulated power cuts across `kest-state` and `kest-store`.
 - 10,000 simulated crash loops and dependency/shutdown tests for `kest-init`.
@@ -43,7 +43,7 @@ Runs on the host using `SimPal` (100% deterministic from `SEED`):
 - Transactional profile catalog, rollback, and `kest-state` settings tests for `kest-cli`.
 - GPT layout, CRC-32, and crash-safe installation simulation for `kest-installer`.
 
-### Tier 2 — Live KVM, Core Release & UEFI Verification
+### Tier 2: Live KVM, Core Release & UEFI Verification
 - **`./kest test --all`:** Direct-boot KVM tests for boot latency (<500 ms), serial framing,
   hardware RNG freshness across snapshots, ACPI clean poweroff, 2-phase `SIGKILL` hard
   power-cut durability, 3-boot EROFS A/B trial rollback, and 9/9 live kernel capability escape
@@ -61,7 +61,7 @@ Runs on the host using `SimPal` (100% deterministic from `SEED`):
 - **`./kest image --profile kvm --verify-uefi --verify-install`:** Cold OVMF UEFI boot of UKI +
   GPT image, live `kest-install` onto a blank disk, and cold OVMF UEFI boot off the installed disk.
 
-### Tier 3 — Head-to-Head Benchmarks & Boot Profiling (`./kest bench`, `./kest profile`)
+### Tier 3: Head-to-Head Benchmarks & Boot Profiling (`./kest bench`, `./kest profile`)
 - Measures Kest side-by-side against pinned Ubuntu 24.04 LTS on identical KVM hardware: cold
   boot, host RSS, guest `MemUsed`, image size, IPC RTT, `StateStore` atomic commit latency,
   contended `kest_scx` vs EEVDF wakeup latency, and build/LOC metrics.

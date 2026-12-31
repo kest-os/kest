@@ -8,7 +8,7 @@ tiers, and isolated behind explicit contracts.
 ## Vertical Integration Strategy (Own the Spine, Pin Commodities Cleanly)
 
 Kest owns 100% of the operating system spine, state model, security boundary, and
-verification factory — and pins upstream commodities declaratively **until** our own
+verification factory, and pins upstream commodities declaratively **until** our own
 implementation measurably beats upstream on real usability and `./kest bench`:
 
 1. **Core OS Spine (Owned):**
@@ -17,12 +17,12 @@ implementation measurably beats upstream on real usability and `./kest bench`:
    zero-dependency Rust crates (~20k LOC) paired with a single declarative, GPG+SHA-256
    verified POSIX/developer userland manifest (`packages/core.json`).
 2. **Optional Desktop Layer (Decoupled from Core):**
-   Kest Core stays standalone and open — usable headless or with any zero-systemd Wayland
+   Kest Core stays standalone and open: usable headless or with any zero-systemd Wayland
    compositor (Niri, Sway, Hyprland, labwc). The flagship **Kest Desktop** edition layers on
    top of Core using **Niri** (Rust Wayland compositor with scrollable tiling, built-in
    Overview, mainline `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Mesa/Vulkan,
    paired with Kest's unified `kest-state` design system and layer-shell chrome compiled and
-   live-reloaded from one transactional typed source of truth — zero dotfile-patching shell
+   live-reloaded from one transactional typed source of truth, with no dotfile-patching shell
    sprawl.
 3. **Progressive Ownership & Replaceable Kernel:**
    Because all OS syscalls, `ioctl`s, `/proc`, `/sys`, and `unsafe` operations are isolated strictly inside `kest-pal`, Kest can replace upstream subsystems one
@@ -38,7 +38,7 @@ intact in git tag `archive/custom-desktop-proto`.)*
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  DESKTOP LAYER (Optional — Core Stays Standalone & Decoupled)            │
+│  DESKTOP LAYER (Optional; Core Stays Standalone & Decoupled)             │
 │  Flagship: Niri (Rust Wayland, scrollable tiling, Overview, blur, IPC)   │
 │  + Kest unified `kest-state` design system & layer-shell chrome          │
 │  + Mesa/Vulkan + PipeWire + Wayland Apps (or Sway/Hyprland/labwc)        │
@@ -57,12 +57,12 @@ intact in git tag `archive/custom-desktop-proto`.)*
 │  • Pure-Rust RTNETLINK + RFC 2131 DHCPv4 + atomic `/etc/resolv.conf`     │
 │  • Unified `/usr/bin/kest` CLI + content-addressed tool generations      │
 ├══════════════════════════════════════════════════════════════════════════┤
-│  KEST PAL  (`crates/kest-pal` — SOLE crate with syscalls or `unsafe`)    │
+│  KEST PAL (`crates/kest-pal`: sole crate with raw syscalls/FFI/`unsafe`) │
 │  `LinuxPal` + `SimPal` + pure-Rust BPF `sched_ext` (`kest_scx`)          │
 │  Traits: Clock · Process · Sandbox · AsyncIO · Ipc · Display · Input ·   │
 │          Storage · Power · Net                                           │
 ├──────────────────────────────────────────────────────────────────────────┤
-│  EXTERNAL KERNEL ENGINE  (`kernel/` — not vendored in git)               │
+│  EXTERNAL KERNEL ENGINE  (`kernel/`, not vendored in git)                │
 │  Pinned minimal Linux 6.18.71 (`kernel.lock` + `Kconfig.kest`)           │
 │  Content-addressed cache shared across worktrees and CI                  │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -132,7 +132,7 @@ cache in `~/.cache/kest/kernel/<sha256>/`).
 All subsystems are verified first in `SimPal` and `x86_64` QEMU/KVM (both direct `-kernel` and
 full OVMF UEFI). The reference bare-metal laptop target is the **Dell Latitude
 5420** (Intel Tiger Lake, Iris Xe `i915`, Intel AX201/AX210 Wi-Fi 6, Intel SOF audio, I2C HID
-Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already pinned in
+Precision Touchpad, NVMe, S0ix `s2idle` (kernel modules and firmware already pinned in
 `kernel/latitude5420.toml`).
 
 ---
@@ -140,7 +140,7 @@ Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already 
 ## Explicit Non-Goals
 
 - **No AI bloat baked into the OS runtime.** Kest is calm, deterministic, inspectable system
-  software — engineered so humans and AI agents can build *on* it effortlessly through clean code,
+  software, engineered so humans and AI agents can build *on* it cleanly through readable code,
   short contracts, and fast verification.
 - **No legacy init or desktop daemon sprawl.** No systemd, D-Bus, X11, PAM/PolicyKit mazes, or
   fragile shell-script config mutators in Kest core.
