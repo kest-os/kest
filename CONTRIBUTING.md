@@ -1,7 +1,7 @@
 # Contributing to Kest
 
 [README.md](README.md) defines what Kest is, [ARCHITECTURE.md](ARCHITECTURE.md) defines
-its system design, and [ROADMAP.md](ROADMAP.md) sets the release milestones. Core
+its system design, and [GitHub Milestones](https://github.com/kest-os/kest/milestones) track planned releases. Core
 architectural changes or milestone reordering require an explicit decision issue
 (`needs-decision`). Everything within those boundaries is open to simplify, improve, and
 ship, keeping documentation accurate alongside the code.
@@ -17,7 +17,7 @@ ship, keeping documentation accurate alongside the code.
    build/verification CLI (`./kest`). Any replacement deletes what it replaces in the same change.
 3. **Own the spine; pin commodities cleanly.** Kest Core stays small, auditable, and
    zero-dependency in Rust (`<=25` direct / `<=120` transitive third-party crate caps,
-   currently `0/0`). Upstream Linux userland and (in 0.2.0) Niri/Mesa are pinned declaratively
+   currently `0/0`). Upstream Linux userland and desktop components (such as Niri/Mesa) are pinned declaratively
    with SHA-256 + GPG verification and replaced only when a Kest implementation beats them.
 4. **Respect the PAL boundary (`kest-pal`).** Only `crates/kest-pal` may call Linux
    syscalls, `ioctl`s, `libc`/`rustix`/`nix`, `/proc`, `/sys`, or contain audited `unsafe`.

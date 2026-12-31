@@ -441,10 +441,9 @@ class GatesConfigAndEvalTests(unittest.TestCase):
             self.assertTrue(report["metrics"]["test"]["sandbox_escape_passed"])
             self.assertTrue(gates.evidence_path(root).is_file())
 
-    def test_detect_phase_prefers_gates_toml_over_roadmap(self) -> None:
+    def test_detect_phase_reads_gates_toml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_text(root / "ROADMAP.md", "## Phase 0 — Build & Verification\n")
             _write_text(
                 root / "tools" / "kest" / "gates.toml",
                 """\

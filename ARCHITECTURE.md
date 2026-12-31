@@ -11,20 +11,20 @@ Kest owns 100% of the operating system spine, state model, security boundary, an
 verification factory — and pins upstream commodities declaratively **until** our own
 implementation measurably beats upstream on real usability and `./kest bench`:
 
-1. **Stage 1 — Kest Core 0.1 (Shipped):**
+1. **Core OS Spine (Owned):**
    An externally pinned, minimal Linux kernel (`6.18.71`) runs beneath `kest-pal` strictly
-   as a hardware-driver and syscall engine. Above `kest-pal`, Kest's Core OS is 10
+   as a hardware-driver and syscall engine. Above `kest-pal`, Kest Core is 10
    zero-dependency Rust crates (~20k LOC) paired with a single declarative, GPG+SHA-256
    verified POSIX/developer userland manifest (`packages/core.json`).
-2. **Stage 2 — Kest 0.2.0 Flagship Desktop (Niri, Optional Layer on Core):**
-   Kest Core stays standalone and decoupled — usable headless or with any zero-systemd
-   Wayland compositor (Niri, Sway, Hyprland, labwc). On top of Core, the flagship
-   **Kest Desktop (0.2.0)** builds a cohesive, keyboard-first environment around **Niri**
-   (Rust Wayland compositor with scrollable tiling, built-in Overview, mainline
-   `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Mesa/Vulkan, paired with Kest's
-   unified `kest-state` design system and layer-shell chrome compiled and live-reloaded from
-   one transactional typed source of truth — zero dotfile-patching shell sprawl.
-3. **Stage 3 — Progressive Ownership & Replaceable Kernel:**
+2. **Optional Desktop Layer (Decoupled from Core):**
+   Kest Core stays standalone and open — usable headless or with any zero-systemd Wayland
+   compositor (Niri, Sway, Hyprland, labwc). The flagship **Kest Desktop** edition layers on
+   top of Core using **Niri** (Rust Wayland compositor with scrollable tiling, built-in
+   Overview, mainline `ext-background-effect` blur, and `$NIRI_SOCKET` IPC) + Mesa/Vulkan,
+   paired with Kest's unified `kest-state` design system and layer-shell chrome compiled and
+   live-reloaded from one transactional typed source of truth — zero dotfile-patching shell
+   sprawl.
+3. **Progressive Ownership & Replaceable Kernel:**
    Because all OS syscalls, `ioctl`s, `/proc`, `/sys`, and `unsafe` operations are isolated strictly inside `kest-pal`, Kest can replace upstream subsystems one
    by one (and ultimately adopt a clean-slate memory-safe kernel with a Linux ABI lane)
    strictly where measured benchmarks prove a clear win.
@@ -38,7 +38,7 @@ intact in git tag `archive/custom-desktop-proto`.)*
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│  0.2.0 DESKTOP LAYER (Optional — Core Stays Standalone & Decoupled)      │
+│  DESKTOP LAYER (Optional — Core Stays Standalone & Decoupled)            │
 │  Flagship: Niri (Rust Wayland, scrollable tiling, Overview, blur, IPC)   │
 │  + Kest unified `kest-state` design system & layer-shell chrome          │
 │  + Mesa/Vulkan + PipeWire + Wayland Apps (or Sway/Hyprland/labwc)        │
@@ -130,7 +130,7 @@ cache in `~/.cache/kest/kernel/<sha256>/`).
 ## Reference Hardware Target (Tier 1)
 
 All subsystems are verified first in `SimPal` and `x86_64` QEMU/KVM (both direct `-kernel` and
-full OVMF UEFI). The Tier-1 bare-metal laptop target for 0.2 enablement is the **Dell Latitude
+full OVMF UEFI). The reference bare-metal laptop target is the **Dell Latitude
 5420** (Intel Tiger Lake, Iris Xe `i915`, Intel AX201/AX210 Wi-Fi 6, Intel SOF audio, I2C HID
 Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already pinned in
 `kernel/latitude5420.toml`).
@@ -154,8 +154,8 @@ Precision Touchpad, NVMe, S0ix `s2idle` — kernel modules and firmware already 
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Release staging (`#76`) | Ship standalone Core 0.1.0 first; flagship Kest Desktop (Niri) in 0.2.0 | Deliver a real, usable, reproducible OS before graphics; keep Core decoupled (headless or any zero-systemd compositor: Niri, Sway, Hyprland, labwc) |
-| Desktop strategy (`#76`) | Flagship Niri (Rust Wayland) + Mesa/Vulkan + Kest `kest-state` design system & layer-shell chrome (0.2.0) | Scrollable tiling, built-in Overview, mainline `ext-background-effect` blur, `$NIRI_SOCKET` IPC, real GPU acceleration & unmodified Wayland apps, driven transactionally with zero dotfile scripts |
+| Core/Desktop split (`#76`) | Standalone Core decoupled from optional flagship Kest Desktop (Niri) | Keep Core small, graphics-free, and open (headless or Niri/Sway/Hyprland/labwc) |
+| Desktop strategy (`#76`) | Flagship Niri (Rust Wayland) + Mesa/Vulkan + Kest `kest-state` design system & layer-shell chrome | Scrollable tiling, built-in Overview, mainline `ext-background-effect` blur, `$NIRI_SOCKET` IPC, real GPU acceleration & unmodified Wayland apps, driven transactionally with zero dotfile scripts |
 | Core language & deps | 10 strict zero-dependency Rust crates; `unsafe` confined strictly to `kest-pal` | Sub-second checks, auditable safety boundary, ~20k LOC total |
 | Kernel strategy | External pinned minimal Linux 6.18.71 + pure-Rust BPF `kest_scx` behind `kest-pal` | Immediate hardware & Linux ELF compatibility without sacrificing long-term kernel ownership |
 | Userland packaging | Single declarative GPG+SHA-256 manifest (`packages/core.json`) + ELF closure audit | Zero external patch-stacks, byte-for-byte reproducible builds, clean GPL provenance |

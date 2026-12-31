@@ -166,7 +166,7 @@ def virtio_blk_args(img_path: Path, *, drive_id: str, readonly: bool = False) ->
     Note on caching (`cache=writeback`, QEMU's default for `-drive`): QEMU serves writes
     through the host page cache and honors guest `VIRTIO_BLK_T_FLUSH` / `fsync` barriers
     before acknowledging them. This specifically tests guest `fsync` + ext4 journal durability
-    across abrupt QEMU process termination (`SIGKILL`) per ROADMAP.md — guest buffers that were
+    across abrupt QEMU process termination (`SIGKILL`) — guest buffers that were
     never `fsync`ed are dropped when QEMU is killed, while `fsync`ed ext4 transactions survive.
     """
     ro_opt = ",readonly=on" if readonly else ""

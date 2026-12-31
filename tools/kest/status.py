@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import sys
 import tomllib
 from typing import Any
@@ -12,8 +11,6 @@ from typing import Any
 import common
 import gates
 import work
-
-_ROADMAP_PHASE_RE = re.compile(r"^##\s+(Phase\s+\d+\s+[—-]\s+.+)$", re.MULTILINE)
 
 
 def detect_phase_from_roadmap(root: Path) -> str:
@@ -24,14 +21,6 @@ def detect_phase_from_roadmap(root: Path) -> str:
             return title.strip()
     except (FileNotFoundError, ValueError, OSError, KeyError):
         pass
-    roadmap = root / "ROADMAP.md"
-    if roadmap.is_file():
-        try:
-            m = _ROADMAP_PHASE_RE.search(roadmap.read_text(encoding="utf-8"))
-            if m:
-                return m.group(1).strip()
-        except (UnicodeDecodeError, OSError):
-            pass
     return "Phase 0 — Build & Verification"
 
 
