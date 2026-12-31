@@ -1,11 +1,9 @@
 # Kest
 
-Kest is an indestructible, ultra-fast `x86_64` developer laptop operating system written in
-strict, zero-dependency Rust on top of a pinned Linux kernel. Its standalone Core spine
-(PID 1 supervisor, transactional state store, immutable A/B storage, capability sandbox,
-pure-Rust networking, pure-Rust BPF `sched_ext` scheduler, unified CLI, and UEFI disk
-installer) sits behind one narrow Platform Abstraction Layer (`kest-pal`), with the flagship
-Kest Desktop layered cleanly on top.
+Kest is a minimal, immutable `x86_64` operating system built in zero-dependency Rust on top of
+a pinned Linux kernel. It boots in milliseconds, rolls back cleanly on failure, and replaces
+systemd, D-Bus, and shell glue with one small codebase behind a single Platform Abstraction
+Layer (`kest-pal`).
 
 ## Kest Core 0.1 at a Glance
 
@@ -65,11 +63,9 @@ Head-to-head on identical KVM hardware (`2 vCPU, 512M RAM, virtio-blk + virtio-r
 
 ## Standalone Core & Desktop Direction
 
-Kest Core stays standalone and decoupled from any desktop environment. You can run Core headless
-or pair it with any zero-systemd Wayland compositor (Niri, Sway, Hyprland, labwc). Our
-opinionated flagship desktop edition builds on top of Core with **Niri** (Rust scrollable-tiling
-Wayland compositor with built-in Overview, mainline `ext-background-effect` blur, and
-`$NIRI_SOCKET` IPC) plus Kest's unified `kest-state` design system and layer-shell chrome.
+Kest Core stays standalone: run it headless or with any zero-systemd Wayland compositor
+(Niri, Sway, Hyprland, labwc). The upcoming flagship Kest Desktop edition layers **Niri**,
+Mesa/Vulkan, PipeWire, and Kest's unified `kest-state` chrome cleanly on top.
 
 Upcoming releases and priorities live in
 [GitHub Milestones](https://github.com/kest-os/kest/milestones) and
