@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
@@ -30,6 +31,7 @@ from typing import Any
 import zlib
 
 import common
+import core as kest_core
 import look
 import tier2
 import tier2_phase1
@@ -110,6 +112,21 @@ def _derive_guid(base: bytes, idx: int) -> bytes:
     b[0] = (b[0] + idx + 1) & 0xFF
     b[15] ^= ((idx * 0x3D) + 0x11) & 0xFF
     return bytes(b)
+
+
+def build_uefi_cmdline(profile: str) -> str:
+    """Return the UEFI kernel command line for `profile` (`kvm` harness vs `latitude5420` Core USB)."""
+    if profile == "latitude5420":
+        return (
+            "console=ttyS0,115200 console=tty0 rdinit=/init KEST_CORE=1 KEST_TERM=linux "
+            "KEST_SYSTEM_DEV_A=PARTLABEL:KEST_SYS_A KEST_SYSTEM_DEV_B=PARTLABEL:KEST_SYS_B "
+            "KEST_DATA_DEV=PARTLABEL:KEST_DATA KEST_DEV_WAIT_MS=10000 "
+            "mem_sleep_default=s2idle quiet loglevel=4 no_timer_check random.trust_cpu=on"
+        )
+    return (
+        "console=ttyS0,115200 rdinit=/init KEST_ATTACH_SCX=1 quiet loglevel=3 "
+        "no_timer_check random.trust_cpu=on 8250.nr_uarts=1"
+    )
 
 
 def find_ovmf_firmware() -> tuple[Path, Path] | None:
@@ -518,12 +535,7 @@ def assemble_uefi_disk_image(
             entries_crc=entries_crc,
         )
 
-        cmdline = (
-            "console=ttyS0,115200 rdinit=/init KEST_ATTACH_SCX=1 quiet loglevel=3 "
-            "no_timer_check random.trust_cpu=on 8250.nr_uarts=1"
-        )
-        if plan.profile == "latitude5420":
-            cmdline += " mem_sleep_default=s2idle"
+        cmdline = build_uefi_cmdline(plan.profile)
 
         with tempfile.TemporaryDirectory(prefix="kest-img-stage-", dir="/tmp") as td:
             td_path = Path(td)
@@ -921,6 +933,274 @@ def collect_firmware_files(
     return sorted(seen.items())
 
 
+def _send_qmp_keys(qmp: tier2.QmpClient, text: str) -> None:
+    """Type ASCII shell command text into QEMU's virtual keyboard via QMP `send-key`."""
+    shift_map = {
+        "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
+        "(": "9", ")": "0", "_": "minus", "+": "equal", ":": "semicolon", "\"": "apostrophe",
+        "<": "comma", ">": "dot", "?": "slash", "|": "backslash",
+    }
+    plain_map = {
+        " ": "spc", "\n": "ret", "-": "minus", "=": "equal", "/": "slash", ".": "dot",
+        ",": "comma", ";": "semicolon", "'": "apostrophe", "\\": "backslash",
+    }
+    for ch in text:
+        if "a" <= ch <= "z" or "0" <= ch <= "9":
+            keys = [{"type": "qcode", "data": ch}]
+        elif "A" <= ch <= "Z":
+            keys = [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": ch.lower()}]
+        elif ch in plain_map:
+            keys = [{"type": "qcode", "data": plain_map[ch]}]
+        elif ch in shift_map:
+            keys = [{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shift_map[ch]}]
+        else:
+            raise ValueError(f"Unsupported QMP key character: {ch!r}")
+        qmp.command("send-key", {"keys": keys, "hold-time": 10})
+        time.sleep(0.02)
+
+
+def _ppm_non_black_pixels(ppm_path: Path) -> int:
+    """Count non-black RGB pixels in a binary P6 PPM framebuffer screendump."""
+    raw = ppm_path.read_bytes()
+    if not raw.startswith(b"P6"):
+        raise ValueError("screendump is not a binary P6 PPM")
+    header_end = 0
+    tokens = 0
+    i = 0
+    n = len(raw)
+    while i < n and tokens < 4:
+        while i < n and raw[i] in b" \t\r\n":
+            i += 1
+        if i < n and raw[i:i + 1] == b"#":
+            while i < n and raw[i:i + 1] != b"\n":
+                i += 1
+            continue
+        start = i
+        while i < n and raw[i] not in b" \t\r\n":
+            i += 1
+        if i == start:
+            break
+        tokens += 1
+        if tokens == 4:
+            header_end = i + 1
+    if tokens < 4 or header_end >= n:
+        raise ValueError("truncated P6 PPM header")
+    body = raw[header_end:]
+    lit = 0
+    for idx in range(0, len(body) - 2, 3):
+        if body[idx] | body[idx + 1] | body[idx + 2]:
+            lit += 1
+    return lit
+
+
+def _verify_usb_data_partition_proof(usb_img: Path, plan: UefiImagePlan) -> dict[str, str]:
+    """Slice `KEST_DATA` from `usb_img`, verify clean ext4 unmount, and read guest-written proofs."""
+    data_part = next((p for p in plan.partitions if p.name == "KEST_DATA"), None)
+    if data_part is None:
+        raise RuntimeError("KEST_DATA partition missing from UEFI image plan")
+    e2fsck = shutil.which("e2fsck") or "/sbin/e2fsck"
+    debugfs = shutil.which("debugfs") or "/sbin/debugfs"
+    with tempfile.TemporaryDirectory(prefix="kest-usb-proof-", dir="/tmp") as td:
+        part_file = Path(td) / "data.ext4"
+        with usb_img.open("rb") as src, part_file.open("wb") as dst:
+            src.seek(data_part.start_lba * SECTOR_SIZE)
+            remaining = data_part.size_bytes
+            while remaining > 0:
+                chunk = src.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise RuntimeError("unexpected EOF reading KEST_DATA from USB image")
+                dst.write(chunk)
+                remaining -= len(chunk)
+
+        fsck = common.run([e2fsck, "-fn", str(part_file)])
+        if fsck.returncode != 0:
+            raise RuntimeError(f"KEST_DATA ext4 unclean after poweroff: {(fsck.stderr or fsck.stdout).strip()}")
+
+        def read_guest(path: str) -> str:
+            res = common.run([debugfs, "-R", f"cat {path}", str(part_file)])
+            if res.returncode != 0:
+                raise RuntimeError(f"debugfs failed reading {path}: {(res.stderr or res.stdout).strip()}")
+            return res.stdout
+
+        boot_proof = read_guest("/home/dev/.usb_boot_proof")
+        hw_proof = read_guest("/home/dev/.usb_hw_proof")
+        initialized = read_guest("/home/dev/.local/share/kest/initialized")
+        for req in ("mode=persistent", "sched_ext=enabled:kest_scx", "profile_generation=1"):
+            if req not in boot_proof:
+                raise RuntimeError(f"missing {req!r} in guest USB diag proof:\n{boot_proof}")
+        if not hw_proof.strip():
+            raise RuntimeError("guest /lib/modules & /lib/firmware proof is empty")
+        if initialized.strip() != "1":
+            raise RuntimeError(f"unexpected guest login initialized marker: {initialized!r}")
+        return {"diag": boot_proof.strip(), "hw": hw_proof.strip()}
+
+
+def verify_uefi_core_usb_boot(
+    img_path: Path, *, timeout_s: float = 35.0
+) -> dict[str, Any]:
+    """Boot the bare-metal Core USB image over virtual USB 3 (xHCI) under OVMF UEFI, verify tty0 GOP + keyboard proof."""
+    ovmf = find_ovmf_firmware()
+    if ovmf is None:
+        raise RuntimeError("OVMF UEFI firmware not found on host")
+    code_fd, vars_src = ovmf
+    qemu = shutil.which("qemu-system-x86_64")
+    if not qemu:
+        raise RuntimeError("qemu-system-x86_64 not found in PATH")
+    plan = plan_uefi_usb_image(profile="latitude5420")
+
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="kest-uefi-usb-", dir="/tmp") as td:
+        td_path = Path(td)
+        vars_copy = td_path / "OVMF_VARS.fd"
+        shutil.copyfile(vars_src, vars_copy)
+        usb_copy = td_path / "usb.img"
+        shutil.copyfile(img_path, usb_copy)
+        qmp_sock = td_path / "qmp.sock"
+        dump_ppm = td_path / "tty0.ppm"
+
+        cmd = [
+            qemu,
+            "-machine",
+            "q35,accel=kvm:tcg",
+            "-cpu",
+            "host" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "qemu64",
+            "-m",
+            "512M",
+            "-display",
+            "none",
+            "-nodefaults",
+            "-no-reboot",
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={code_fd}",
+            "-drive",
+            f"if=pflash,format=raw,file={vars_copy}",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-drive",
+            f"if=none,id=usbdisk,format=raw,file={usb_copy}",
+            "-device",
+            "usb-storage,bus=xhci.0,drive=usbdisk,bootindex=1",
+            "-device",
+            "usb-kbd,bus=xhci.0",
+            "-device",
+            "VGA,vgamem_mb=16",
+            "-serial",
+            "stdio",
+            "-qmp",
+            f"unix:{qmp_sock},server=on,wait=off",
+        ]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert proc.stdout is not None
+        buf = bytearray()
+        qmp: tier2.QmpClient | None = None
+        raw_sock: socket.socket | None = None
+        try:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline and not qmp_sock.exists():
+                if proc.poll() is not None:
+                    raise RuntimeError(f"QEMU exited before QMP socket opened (rc={proc.returncode})")
+                time.sleep(0.05)
+            if not qmp_sock.exists():
+                raise RuntimeError("Timed out waiting for QEMU QMP socket")
+            raw_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            raw_sock.settimeout(10.0)
+            raw_sock.connect(str(qmp_sock))
+            qmp = tier2.QmpClient(raw_sock, timeout_s=10.0)
+            raw_sock = None  # owned by qmp
+
+            saw_kernel = False
+            kernel_seen_at: float | None = None
+            stdout_eof = False
+            lit_pixels = 0
+            attempts = 0
+            next_send_at = t0 + 4.5
+            proof_cmd = (
+                "kest diag > /data/home/dev/.usb_boot_proof && "
+                "ls /lib/modules /lib/firmware > /data/home/dev/.usb_hw_proof && "
+                "tput clear >/dev/null && kest poweroff\n"
+            )
+            while time.monotonic() < deadline:
+                if not stdout_eof:
+                    rlist, _, _ = select.select([proc.stdout], [], [], 0.25)
+                    if rlist:
+                        chunk = os.read(proc.stdout.fileno(), 4096)
+                        if not chunk:
+                            stdout_eof = True
+                        else:
+                            buf.extend(chunk)
+                            text = buf.decode("utf-8", errors="replace")
+                            if not saw_kernel and (
+                                "starting Boot" in text
+                                or "Linux version" in text
+                                or "simple-framebuffer" in text
+                            ):
+                                saw_kernel = True
+                                kernel_seen_at = time.perf_counter()
+                                next_send_at = max(next_send_at, kernel_seen_at + 3.5)
+                else:
+                    time.sleep(0.1)
+                if proc.poll() is not None:
+                    break
+                now = time.perf_counter()
+                if saw_kernel and attempts < 3 and now >= next_send_at:
+                    qmp.command("screendump", {"filename": str(dump_ppm)})
+                    if dump_ppm.is_file():
+                        lit_pixels = _ppm_non_black_pixels(dump_ppm)
+                    if lit_pixels > 500:
+                        _send_qmp_keys(qmp, proof_cmd)
+                        attempts += 1
+                    next_send_at = time.perf_counter() + 4.0
+
+            serial_text = buf.decode("utf-8", errors="replace")
+            for bad in ("Kernel panic", "BUG:"):
+                if bad in serial_text:
+                    raise RuntimeError(f"Bare-metal Core USB boot failed ({bad}); serial:\n{serial_text[-1200:]}")
+            if not saw_kernel:
+                raise RuntimeError(f"OVMF never handed off to Kest UKI; serial:\n{serial_text[-1200:]}")
+            rc = proc.poll()
+            if rc != 0:
+                raise RuntimeError(
+                    f"Bare-metal Core USB boot did not power off cleanly via keyboard shell "
+                    f"(rc={rc}, lit_pixels={lit_pixels}, attempts={attempts}); serial:\n{serial_text[-1200:]}"
+                )
+            if lit_pixels <= 500:
+                raise RuntimeError(f"UEFI GOP tty0 framebuffer appeared blank (lit_pixels={lit_pixels})")
+
+            _verify_usb_data_partition_proof(usb_copy, plan)
+            return {
+                "passed": True,
+                "boot_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "ovmf_code": str(code_fd),
+                "usb3_xhci": True,
+                "tty0_lit_pixels": lit_pixels,
+                "keyboard_poweroff": attempts > 0,
+            }
+        finally:
+            if qmp is not None:
+                qmp.close()
+            if raw_sock is not None:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+
 def build_system_erofs_image(
     out_erofs: Path,
     *,
@@ -928,8 +1208,9 @@ def build_system_erofs_image(
     modules_dir: Path | None,
     manifest_path: Path | None,
     binaries: dict[str, Path] | None = None,
+    base_stage: Path | None = None,
 ) -> dict[str, Any]:
-    """Build the read-only `/system` EROFS image containing Kest binaries, stripped `.ko` modules & firmware."""
+    """Build the read-only `/system` EROFS image containing Core userland, Kest binaries, `.ko` modules & firmware."""
     mkfs = shutil.which("mkfs.erofs")
     if not mkfs:
         raise RuntimeError("mkfs.erofs (erofs-utils) not found in PATH")
@@ -938,40 +1219,57 @@ def build_system_erofs_image(
     module_count = 0
     firmware_count = 0
     with tempfile.TemporaryDirectory(prefix="kest-sys-erofs-", dir="/tmp") as td:
-        stage = Path(td) / "system"
-        (stage / "etc").mkdir(parents=True, mode=0o755)
-        (stage / "bin").mkdir(parents=True, mode=0o755)
-        (stage / "etc" / "kest-release").write_text(f"Kest OS 0.1 ({profile})\n", encoding="utf-8")
+        if base_stage is not None:
+            stage = base_stage
+        else:
+            stage = Path(td) / "system"
+            (stage / "etc").mkdir(parents=True, mode=0o755)
+            (stage / "bin").mkdir(parents=True, mode=0o755)
+            (stage / "etc" / "kest-release").write_text(f"Kest OS 0.1 ({profile})\n", encoding="utf-8")
 
-        for name, bin_path in sorted((binaries or {}).items()):
-            if bin_path.is_file():
-                dst = stage / "bin" / name
-                shutil.copyfile(bin_path, dst)
-                dst.chmod(0o755)
+            for name, bin_path in sorted((binaries or {}).items()):
+                if bin_path.is_file():
+                    dst = stage / "bin" / name
+                    shutil.copyfile(bin_path, dst)
+                    dst.chmod(0o755)
 
-        if modules_dir and modules_dir.is_dir():
-            src_lib_mod = modules_dir / "lib" / "modules"
-            if src_lib_mod.is_dir():
-                for src in sorted(src_lib_mod.rglob("*")):
-                    if not src.is_file():
-                        continue
-                    rel = src.relative_to(modules_dir)
-                    dst = stage / rel
+        # Core initrd symlinks /lib -> usr/lib -> /system/usr/lib, so place modules & firmware
+        # under usr/lib when extending a Core base_stage (and under lib for standalone kvm harness).
+        lib_prefix = (stage / "usr" / "lib") if base_stage is not None else (stage / "lib")
+        prev_umask = os.umask(0o022)
+        try:
+            if modules_dir and modules_dir.is_dir():
+                src_lib_mod = modules_dir / "lib" / "modules"
+                if src_lib_mod.is_dir():
+                    for src in sorted(src_lib_mod.rglob("*")):
+                        if not src.is_file():
+                            continue
+                        rel = src.relative_to(modules_dir / "lib")
+                        dst = lib_prefix / rel
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(src, dst)
+                        dst.chmod(0o644)
+                        if src.suffix == ".ko":
+                            module_count += 1
+                            if strip_bin:
+                                common.run([strip_bin, "--strip-debug", str(dst)])
+
+            if profile == "latitude5420" and manifest_path is not None:
+                for rel_fw, src_fw in collect_firmware_files(manifest_path):
+                    dst = lib_prefix / "firmware" / rel_fw
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(src, dst)
+                    shutil.copyfile(src_fw, dst)
                     dst.chmod(0o644)
-                    if src.suffix == ".ko":
-                        module_count += 1
-                        if strip_bin:
-                            common.run([strip_bin, "--strip-debug", str(dst)])
+                    firmware_count += 1
 
-        if profile == "latitude5420" and manifest_path is not None:
-            for rel_fw, src_fw in collect_firmware_files(manifest_path):
-                dst = stage / "lib" / "firmware" / rel_fw
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src_fw, dst)
-                dst.chmod(0o644)
-                firmware_count += 1
+            for d in (lib_prefix / "modules", lib_prefix / "firmware"):
+                if d.is_dir():
+                    d.chmod(0o755)
+                    for item in sorted(d.rglob("*")):
+                        if item.is_dir():
+                            item.chmod(0o755)
+        finally:
+            os.umask(prev_umask)
 
         out_erofs.parent.mkdir(parents=True, exist_ok=True)
         proc = common.run(
@@ -1018,6 +1316,11 @@ def cmd_image(
         if manifest_path.is_file():
             _ = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
 
+    if profile == "latitude5420" and verify_install and not dry_run:
+        raise ValueError(
+            "--verify-install uses the serial KVM harness; run `./kest image --profile kvm --verify-uefi --verify-install`"
+        )
+
     if dry_run:
         payload = {
             "ok": True,
@@ -1039,42 +1342,80 @@ def cmd_image(
         return 0
 
     kernel_info = tier2.query_kernel_info(root)
-    init_bin, _ = tier2.build_kest_init(root)
-    cli_bin, _ = tier2.build_kest_cli(root)
-    install_bin, _ = tier2.build_kest_installer(root)
-    cache_dir = tier2.workspace_cache_root(root)
-    initrd_info = look.pack_look_initrd(
-        init_bin,
-        cache_dir / "initrds",
-        extra_bins={
-            "kest": cli_bin,
-            "kest-install": install_bin,
-        },
-    )
-
     modules_dir = Path(kernel_info["modules_dir"]) if kernel_info.get("modules_dir") else None
     manifest_path = root / "kernel" / "latitude5420.toml"
 
     with tempfile.TemporaryDirectory(prefix="kest-img-build-", dir="/tmp") as td:
         td_path = Path(td)
         erofs_path = td_path / "system-a.erofs"
-        erofs_meta = build_system_erofs_image(
-            erofs_path,
-            profile=profile,
-            modules_dir=modules_dir,
-            manifest_path=manifest_path if profile == "latitude5420" else None,
-            binaries={
-                "kest-init": init_bin,
-                "kest": cli_bin,
-                "kest-install": install_bin,
-            },
-        )
-        data_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=16)
+
+        if profile == "latitude5420":
+            core_stage = td_path / "core-system"
+            core_info = kest_core.stage_core_system_tree(root, td_path / "core-work", core_stage)
+            initrd_path = kest_core.pack_core_initrd(
+                core_info["bins"]["kest-init"],
+                core_info["version"],
+                td_path / "core.initrd",
+            )
+            erofs_meta = build_system_erofs_image(
+                erofs_path,
+                profile=profile,
+                modules_dir=modules_dir,
+                manifest_path=manifest_path,
+                base_stage=core_stage,
+            )
+            data_path = td_path / "data.ext4"
+            mkfs_env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(core_info["epoch"]))
+            disk_uuid = core_info["disk_uuid"]
+            subprocess.run(
+                [
+                    "mkfs.ext4",
+                    "-F",
+                    "-q",
+                    "-U",
+                    disk_uuid,
+                    "-L",
+                    "KEST_DATA",
+                    "-E",
+                    f"hash_seed={disk_uuid},lazy_itable_init=0,lazy_journal_init=0",
+                    str(data_path),
+                    f"{DEFAULT_DATA_MB}M",
+                ],
+                env=mkfs_env,
+                check=True,
+            )
+        else:
+            init_bin, _ = tier2.build_kest_init(root)
+            cli_bin, _ = tier2.build_kest_cli(root)
+            install_bin, _ = tier2.build_kest_installer(root)
+            cache_dir = tier2.workspace_cache_root(root)
+            initrd_info = look.pack_look_initrd(
+                init_bin,
+                cache_dir / "initrds",
+                extra_bins={
+                    "kest": cli_bin,
+                    "kest-install": install_bin,
+                },
+            )
+            initrd_path = Path(initrd_info["path"])
+            erofs_meta = build_system_erofs_image(
+                erofs_path,
+                profile=profile,
+                modules_dir=modules_dir,
+                manifest_path=None,
+                binaries={
+                    "kest-init": init_bin,
+                    "kest": cli_bin,
+                    "kest-install": install_bin,
+                },
+            )
+            data_path = tier2_phase1.create_ext4_image(td_path / "data.ext4", size_mb=16)
+
         result = assemble_uefi_disk_image(
             target,
             plan,
             vmlinuz=Path(kernel_info["vmlinuz"]),
-            initrd=Path(initrd_info["path"]),
+            initrd=initrd_path,
             system_erofs=erofs_path,
             data_ext4=data_path,
         )
@@ -1085,7 +1426,10 @@ def cmd_image(
         }
 
     if verify_uefi:
-        result["uefi_boot"] = verify_uefi_boot(target)
+        if profile == "latitude5420":
+            result["uefi_boot"] = verify_uefi_core_usb_boot(target)
+        else:
+            result["uefi_boot"] = verify_uefi_boot(target)
     if verify_install:
         result["uefi_install"] = verify_uefi_install(target)
 
@@ -1101,11 +1445,18 @@ def cmd_image(
         )
         print(f"SHA-256: {result['sha256']}")
         if "uefi_boot" in result:
-            scx_info = result["uefi_boot"].get("sched_ext") or "unknown"
-            print(
-                f"OVMF UEFI Boot: PASS ({result['uefi_boot']['boot_ms']} ms -> "
-                f"KEST_INIT_READY, sched_ext={scx_info})"
-            )
+            ub = result["uefi_boot"]
+            if ub.get("usb3_xhci"):
+                print(
+                    f"OVMF UEFI USB 3 Core Boot: PASS ({ub['boot_ms']} ms, "
+                    f"tty0_lit_pixels={ub['tty0_lit_pixels']}, keyboard_poweroff={ub['keyboard_poweroff']})"
+                )
+            else:
+                scx_info = ub.get("sched_ext") or "unknown"
+                print(
+                    f"OVMF UEFI Boot: PASS ({ub['boot_ms']} ms -> "
+                    f"KEST_INIT_READY, sched_ext={scx_info})"
+                )
         if "uefi_install" in result:
             inst = result["uefi_install"]
             ib = inst["installed_boot"]

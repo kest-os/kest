@@ -111,6 +111,10 @@ pub trait Storage {
     fn block_sync(&mut self, _path: &str) -> Result<()> {
         Err(kest_proto::Error::Unavailable)
     }
+    /// Resolve a GPT partition label (`PARTNAME` in `/sys/class/block/*/uevent`) to `/dev/<name>`.
+    fn resolve_partlabel(&self, _label: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// System battery inspection, memory/scheduler telemetry, and power transitions.

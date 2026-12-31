@@ -151,6 +151,7 @@ pub struct SimPal {
     last_power_action: Option<PowerAction>,
     sched_ext_attached: bool,
     net_interfaces: BTreeMap<String, NetInterface>,
+    partlabels: BTreeMap<String, String>,
     trace: RefCell<Vec<TraceEntry>>,
 }
 
@@ -229,6 +230,10 @@ impl SimPal {
     }
     pub const fn last_power_action(&self) -> Option<PowerAction> {
         self.last_power_action
+    }
+    pub fn register_partlabel(&mut self, label: &str, dev_path: &str) {
+        self.partlabels
+            .insert(label.to_owned(), dev_path.to_owned());
     }
 
     pub fn set_fault_config(&mut self, c: FaultConfig) {
@@ -1408,6 +1413,19 @@ impl Storage for SimPal {
 
     fn block_sync(&mut self, path: &str) -> Result<()> {
         self.sync_file(path)
+    }
+
+    fn resolve_partlabel(&self, label: &str) -> Result<Option<String>> {
+        self.enforce_sandbox(CapabilityKind::ReadPath, "/sys/class/block", false)?;
+        if label.is_empty() || label.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return self.fail_code("blk.partlabel.err", label, Error::InvalidInput);
+        }
+        let found = self.partlabels.get(label).cloned();
+        self.record(
+            "blk.partlabel",
+            format!("{label}->{}", found.as_deref().unwrap_or("none")),
+        );
+        Ok(found)
     }
 }
 

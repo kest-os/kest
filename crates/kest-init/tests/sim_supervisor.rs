@@ -474,3 +474,32 @@ fn sim_supervisor_10k_crash_loops_and_power_cuts() {
         "KEST_SIM_METRIC crate=kest-init power_cuts={abrupt_power_cuts} crashes={crashes_injected}"
     );
 }
+
+#[test]
+fn early_boot_resolves_gpt_partlabel_devices_for_bare_metal_usb_and_nvme() {
+    let mut pal = SimPal::new(81);
+    pal.create_dir("/dev").unwrap();
+    pal.write_atomic("/dev/sda2", b"erofs").unwrap();
+    pal.write_atomic("/dev/sda4", b"ext4").unwrap();
+    pal.register_partlabel("KEST_SYS_A", "/dev/sda2");
+    pal.register_partlabel("KEST_DATA", "/dev/sda4");
+
+    let cfg = BootConfig {
+        system_device_a: Some(String::from("PARTLABEL:KEST_SYS_A")),
+        system_device_b: Some(String::from("PARTLABEL:KEST_SYS_B")),
+        data_device: Some(String::from("PARTLABEL:KEST_DATA")),
+        data_device_explicit: true,
+        dev_wait_ms: 500,
+        ..BootConfig::default()
+    };
+    let rt = early_boot(&mut pal, cfg).unwrap();
+    assert!(rt.summary.mounted_data_blk);
+    assert!(rt.summary.mounted_system_ro);
+    assert_eq!(rt.summary.mode.as_str(), "persistent");
+    assert_eq!(pal.resolve_partlabel(""), Err(Error::InvalidInput));
+    assert_eq!(
+        pal.resolve_partlabel("BAD\nLABEL"),
+        Err(Error::InvalidInput)
+    );
+    assert_eq!(pal.resolve_partlabel("UNKNOWN_LABEL"), Ok(None));
+}

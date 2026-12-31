@@ -25,4 +25,4 @@ Defines Kest's narrow Platform Abstraction Layer traits, the `LinuxPal` host/OS 
 - Async runtime dependencies (`tokio`, `async-std`, `smol`) or external libc/syscall crates (`libc`, `rustix`, `nix`).
 
 ## 5. LOC Budget
-LOC budget: 4850
+LOC budget: 4920

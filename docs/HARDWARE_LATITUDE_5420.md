@@ -8,16 +8,14 @@ Intel SOF + Realtek HDA audio, I2C HID Precision Touchpad, NVMe SSD, USB-C, and 
 
 ---
 
-## Current Status (Core 0.1.0)
+## Current Status (`v0.1.1` Bare-Metal Core USB)
 
-- **Ready today:** `kernel/Kconfig.kest` builds the Tiger Lake drivers, `./kest image --profile latitude5420`
-  packages the pinned `.ko` modules and Intel firmware into `/system` EROFS inside a 1 MiB-aligned
-  UEFI GPT image (`KEST_ESP`, `KEST_SYS_A`, `KEST_SYS_B`, `KEST_DATA`), and
-  `./kest image --profile kvm --verify-uefi --verify-install` proves cold OVMF UEFI boot and
-  `kest-install` onto a blank disk.
-- **Next (`v0.1.1`):** Wire the full Core userland and interactive `tty0` laptop console into
-  `./kest image --profile latitude5420` (currently the UEFI image uses a serial-only `ttyS0`
-  PID 1 harness).
+- **Ready today:** `kernel/Kconfig.kest` builds built-in UEFI GOP (`SimpleDRM` + framebuffer
+  console), NVMe, USB xHCI/UAS/storage/HID, and loadable Tiger Lake drivers.
+  `./kest image --profile latitude5420 --verify-uefi` builds a 322 MiB UEFI GPT USB image
+  (`KEST_ESP`, `KEST_SYS_A`, `KEST_SYS_B`, `KEST_DATA`) containing the full Core userland,
+  stripped `.ko` modules, and Intel firmware, and verifies real OVMF UEFI USB 3 boot,
+  `PARTLABEL:` mount discovery, `tty0` console output, and keyboard `kest poweroff`.
 - **Flagship desktop (`v0.2.0`):** Layer Niri + Mesa/Vulkan + PipeWire + Wi-Fi 6 + Kest's
   unified `kest-state` chrome on top of Core and complete the full unplugged desktop matrix below.
 

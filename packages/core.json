@@ -812,6 +812,7 @@
       "bin/clear",
       "bin/tput",
       "lib/libncursesw.so.6.6",
+      "share/terminfo/l/linux",
       "share/terminfo/x/xterm-256color"
     ],
     "openssl": [
@@ -925,6 +926,12 @@
         },
         {
           "pkg": "ncurses",
+          "src": "share/terminfo/l/linux",
+          "dest": "l/linux",
+          "exec": false
+        },
+        {
+          "pkg": "ncurses",
           "src": "share/terminfo/x/xterm-256color",
           "dest": "x/xterm-256color",
           "exec": false
@@ -969,6 +976,12 @@
           "pkg": "zstd",
           "src": "lib/libzstd.so.1.6.0",
           "dest": "libzstd.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "ncurses",
+          "src": "share/terminfo/l/linux",
+          "dest": "l/linux",
           "exec": false
         },
         {
