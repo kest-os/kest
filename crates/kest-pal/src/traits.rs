@@ -106,6 +106,12 @@ pub trait Power {
     fn sched_ext_state(&self) -> Result<String> {
         Err(kest_proto::Error::Unavailable)
     }
+    fn attach_sched_ext(&mut self) -> Result<String> {
+        Err(kest_proto::Error::Unavailable)
+    }
+    fn detach_sched_ext(&mut self) -> Result<()> {
+        Err(kest_proto::Error::Unavailable)
+    }
     fn request_power(&mut self, action: PowerAction) -> Result<()>;
 }
 

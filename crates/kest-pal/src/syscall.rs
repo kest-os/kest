@@ -979,6 +979,110 @@ pub(crate) fn configure_child_pre_exec(
     }
 }
 
+const BPF_ATTR_SIZE: usize = 168;
+
+fn put_u32(buf: &mut [u8], off: usize, v: u32) {
+    buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put_u64(buf: &mut [u8], off: usize, v: u64) {
+    buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put_name16(buf: &mut [u8], off: usize, name: &str) {
+    let bytes = name.as_bytes();
+    let n = bytes.len().min(15);
+    buf[off..off + n].copy_from_slice(&bytes[..n]);
+}
+
+/// Load a `BPF_PROG_TYPE_STRUCT_OPS` eBPF program via `bpf(BPF_PROG_LOAD)` (`__NR_bpf = 321`).
+pub(crate) fn bpf_prog_load_struct_ops(
+    name: &str,
+    insns: &[[u8; 8]],
+    attach_btf_id: u32,
+    member_idx: u32,
+    flags: u32,
+) -> Result<OwnedFd> {
+    let count = u32::try_from(insns.len()).map_err(|_| Error::InvalidInput)?;
+    let license = b"GPL\0";
+    let mut attr = [0u8; BPF_ATTR_SIZE];
+    put_u32(&mut attr, 0, 27); // BPF_PROG_TYPE_STRUCT_OPS
+    put_u32(&mut attr, 4, count);
+    put_u64(&mut attr, 8, insns.as_ptr() as u64);
+    put_u64(&mut attr, 16, license.as_ptr() as u64);
+    put_u32(&mut attr, 44, flags);
+    put_name16(&mut attr, 48, name);
+    put_u32(&mut attr, 68, member_idx);
+    put_u32(&mut attr, 108, attach_btf_id);
+    // SAFETY: `attr`, `insns` (`count` 8-byte instructions), and NUL-terminated `license` all
+    // outlive the `bpf(BPF_PROG_LOAD = 5)` syscall; `BPF_PROG_LOAD` returns a new owned fd >= 0.
+    let raw = decode_raw(unsafe { raw_sys(321, 5, attr.as_mut_ptr() as usize, attr.len(), 0, 0) })
+        .map_err(map_errno)? as i32;
+    // SAFETY: Kernel `BPF_PROG_LOAD` returned a fresh non-negative owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Load a user BTF blob via `bpf(BPF_BTF_LOAD = 18)` returning a new owned BTF fd.
+pub(crate) fn bpf_btf_load(blob: &[u8]) -> Result<OwnedFd> {
+    let len = u32::try_from(blob.len()).map_err(|_| Error::InvalidInput)?;
+    let mut attr = [0u8; BPF_ATTR_SIZE];
+    put_u64(&mut attr, 0, blob.as_ptr() as u64);
+    put_u32(&mut attr, 16, len);
+    // SAFETY: `attr` and `blob` (`len` bytes) are valid for reads during `bpf(BPF_BTF_LOAD = 18)`.
+    let raw = decode_raw(unsafe { raw_sys(321, 18, attr.as_mut_ptr() as usize, attr.len(), 0, 0) })
+        .map_err(map_errno)? as i32;
+    // SAFETY: Kernel `BPF_BTF_LOAD` returned a fresh non-negative owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Create a `BPF_MAP_TYPE_STRUCT_OPS` map with `BPF_F_LINK` via `bpf(BPF_MAP_CREATE = 0)`.
+pub(crate) fn bpf_struct_ops_map_create(
+    name: &str,
+    value_size: u32,
+    user_btf_fd: &OwnedFd,
+    wrapper_btf_id: u32,
+) -> Result<OwnedFd> {
+    let mut attr = [0u8; BPF_ATTR_SIZE];
+    put_u32(&mut attr, 0, 26); // BPF_MAP_TYPE_STRUCT_OPS
+    put_u32(&mut attr, 4, 4); // key_size = sizeof(u32)
+    put_u32(&mut attr, 8, value_size);
+    put_u32(&mut attr, 12, 1); // max_entries = 1
+    put_u32(&mut attr, 16, 8192); // BPF_F_LINK
+    put_name16(&mut attr, 28, name);
+    put_u32(&mut attr, 48, user_btf_fd.as_raw_fd() as u32);
+    put_u32(&mut attr, 60, wrapper_btf_id);
+    // SAFETY: `attr` contains only scalar fields/fd and outlives `bpf(BPF_MAP_CREATE = 0)`.
+    let raw = decode_raw(unsafe { raw_sys(321, 0, attr.as_mut_ptr() as usize, attr.len(), 0, 0) })
+        .map_err(map_errno)? as i32;
+    // SAFETY: Kernel `BPF_MAP_CREATE` returned a fresh non-negative owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Update key `0` of a `u32`-keyed BPF map via `bpf(BPF_MAP_UPDATE_ELEM = 2)`.
+pub(crate) fn bpf_map_update_u32(map_fd: &OwnedFd, key: u32, value: &[u8]) -> Result<()> {
+    let mut attr = [0u8; BPF_ATTR_SIZE];
+    put_u32(&mut attr, 0, map_fd.as_raw_fd() as u32);
+    put_u64(&mut attr, 8, (&raw const key) as u64);
+    put_u64(&mut attr, 16, value.as_ptr() as u64);
+    // SAFETY: `attr`, `&key` (4 bytes), and `value` (map `value_size` bytes) all outlive the
+    // `bpf(BPF_MAP_UPDATE_ELEM = 2)` syscall and are only read by the kernel.
+    decode_raw(unsafe { raw_sys(321, 2, attr.as_mut_ptr() as usize, attr.len(), 0, 0) })
+        .map_err(map_errno)?;
+    Ok(())
+}
+
+/// Attach a `BPF_MAP_TYPE_STRUCT_OPS` map via `bpf(BPF_LINK_CREATE = 28)` (`BPF_STRUCT_OPS = 44`).
+pub(crate) fn bpf_link_create_struct_ops(map_fd: &OwnedFd) -> Result<OwnedFd> {
+    let mut attr = [0u8; BPF_ATTR_SIZE];
+    put_u32(&mut attr, 0, map_fd.as_raw_fd() as u32);
+    put_u32(&mut attr, 8, 44); // BPF_STRUCT_OPS
+    // SAFETY: `attr` contains only scalar fields/fd and outlives `bpf(BPF_LINK_CREATE = 28)`.
+    let raw = decode_raw(unsafe { raw_sys(321, 28, attr.as_mut_ptr() as usize, attr.len(), 0, 0) })
+        .map_err(map_errno)? as i32;
+    // SAFETY: Kernel `BPF_LINK_CREATE` returned a fresh non-negative owned file descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

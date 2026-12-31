@@ -612,3 +612,140 @@ fn linux_and_sim_power_memory_stats() {
     assert_eq!(sm.used_kb(), 24_288);
     assert_eq!(sim.sched_ext_state().unwrap(), "disabled");
 }
+
+#[test]
+fn scx_btf_parser_assembler_and_sim_lifecycle() {
+    use kest_pal::scx::{BtfIndex, assemble_kest_scx};
+
+    // Build a synthetic valid BTF blob with wrapper struct, sched_ext_ops, and 6 kfunc BTF_KIND_FUNC entries.
+    let mut strings = vec![0u8];
+    let mut intern = |s: &str| -> u32 {
+        let off = strings.len() as u32;
+        strings.extend_from_slice(s.as_bytes());
+        strings.push(0);
+        off
+    };
+    let mut types = Vec::<u8>::new();
+    let push_u32 = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+
+    // Type 1: struct bpf_struct_ops_sched_ext_ops (size=512, 2 members: common@0, data@64*8)
+    let w_name = intern("bpf_struct_ops_sched_ext_ops");
+    let m_common = intern("common");
+    let m_data = intern("data");
+    push_u32(&mut types, w_name);
+    push_u32(&mut types, (4 << 24) | 2);
+    push_u32(&mut types, 512);
+    for (mn, bit_off) in [(m_common, 0u32), (m_data, 64 * 8)] {
+        push_u32(&mut types, mn);
+        push_u32(&mut types, 0);
+        push_u32(&mut types, bit_off);
+    }
+
+    // Type 2: struct sched_ext_ops (6 members: select_cpu, enqueue, dispatch, init, timeout_ms, name)
+    let ops_name = intern("sched_ext_ops");
+    let members = [
+        (intern("select_cpu"), 0u32),
+        (intern("enqueue"), 8 * 8),
+        (intern("dispatch"), 24 * 8),
+        (intern("init"), 264 * 8),
+        (intern("timeout_ms"), 288 * 8),
+        (intern("name"), 304 * 8),
+    ];
+    push_u32(&mut types, ops_name);
+    push_u32(&mut types, (4 << 24) | (members.len() as u32));
+    push_u32(&mut types, 448);
+    for (mn, bit_off) in members {
+        push_u32(&mut types, mn);
+        push_u32(&mut types, 0);
+        push_u32(&mut types, bit_off);
+    }
+
+    // Types 3..=8: BTF_KIND_FUNC (kind=12) for the 6 scx_bpf_* kfuncs
+    for kf in [
+        "scx_bpf_create_dsq",
+        "scx_bpf_select_cpu_dfl",
+        "scx_bpf_dsq_insert",
+        "scx_bpf_dsq_move_to_local",
+        "scx_bpf_task_cpu",
+        "scx_bpf_kick_cpu",
+    ] {
+        let kn = intern(kf);
+        push_u32(&mut types, kn);
+        push_u32(&mut types, 12 << 24);
+        push_u32(&mut types, 0);
+    }
+
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&0xEB9Fu16.to_le_bytes());
+    blob.push(1);
+    blob.push(0);
+    push_u32(&mut blob, 24);
+    push_u32(&mut blob, 0);
+    push_u32(&mut blob, types.len() as u32);
+    push_u32(&mut blob, types.len() as u32);
+    push_u32(&mut blob, strings.len() as u32);
+    blob.extend_from_slice(&types);
+    blob.extend_from_slice(&strings);
+
+    let btf = BtfIndex::parse(&blob).expect("synthetic BTF should parse");
+    assert_eq!(btf.wrapper_btf_id, 1);
+    assert_eq!(btf.wrapper_size, 512);
+    assert_eq!(btf.wrapper_data_off, 64);
+    assert_eq!(btf.scx_ops_btf_id, 2);
+    assert_eq!(
+        (
+            btf.idx_select_cpu,
+            btf.idx_enqueue,
+            btf.idx_dispatch,
+            btf.idx_init
+        ),
+        (0, 1, 2, 3)
+    );
+    assert_eq!(
+        (
+            btf.off_select_cpu,
+            btf.off_enqueue,
+            btf.off_dispatch,
+            btf.off_init
+        ),
+        (0, 8, 24, 264)
+    );
+    assert_eq!((btf.off_timeout_ms, btf.off_name), (288, 304));
+    assert_eq!((btf.kf_create_dsq, btf.kf_kick_cpu), (3, 8));
+
+    let progs = assemble_kest_scx(&btf);
+    assert_eq!(progs[0].len(), 8); // kest_init
+    assert_eq!(progs[0][3][0], 0xc6); // 32-bit signed compare on s32 return
+    assert_eq!(progs[1].len(), 20); // kest_select_cpu
+    assert_eq!(progs[2].len(), 23); // kest_enqueue
+    assert_eq!(progs[3].len(), 8); // kest_dispatch (with bool mask)
+    // Every program terminates with BPF_EXIT (0x95).
+    for p in &progs {
+        assert_eq!(p.last().unwrap()[0], 0x95);
+    }
+
+    // Reject bad magic, truncated BTF, and out-of-bounds wrapper_size cleanly.
+    assert_eq!(BtfIndex::parse(b"not-btf"), Err(Error::CorruptFrame));
+    assert_eq!(BtfIndex::parse(&blob[..30]), Err(Error::CorruptFrame));
+    let mut bad_ver = blob.clone();
+    bad_ver[2] = 2;
+    assert_eq!(BtfIndex::parse(&bad_ver), Err(Error::CorruptFrame));
+
+    // SimPal attach/detach lifecycle + power_cut reset + trace digest + sandbox denial.
+    let mut sim = SimPal::new(77);
+    let d0 = sim.trace_digest();
+    assert_eq!(sim.attach_sched_ext().unwrap(), "enabled:kest_scx");
+    assert_eq!(sim.sched_ext_state().unwrap(), "enabled:kest_scx");
+    let d1 = sim.trace_digest();
+    assert_ne!(d0, d1);
+    sim.power_cut();
+    assert_eq!(sim.sched_ext_state().unwrap(), "disabled");
+    assert_eq!(sim.attach_sched_ext().unwrap(), "enabled:kest_scx");
+    sim.detach_sched_ext().unwrap();
+    assert_eq!(sim.sched_ext_state().unwrap(), "disabled");
+    assert_ne!(d1, sim.trace_digest());
+
+    sim.apply_sandbox(&SandboxPolicy::new()).unwrap();
+    assert_eq!(sim.attach_sched_ext(), Err(Error::PermissionDenied));
+    assert_eq!(sim.detach_sched_ext(), Err(Error::PermissionDenied));
+}

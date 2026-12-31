@@ -112,6 +112,22 @@ def test_phase3_apps_audio_and_data_preservation(
                 if int(wl_kv.get("client_pixels", "0")) < 1000:
                     raise AssertionError(f"Expected >= 1000 composited Wayland client pixels, got {wl_reply!r}")
 
+                scx_att = vm.send_and_expect(
+                    "SCX_ATTACH",
+                    lambda ln: ln.startswith("SCX_OK ") or ln.startswith("ERR "),
+                    timeout_s=5.0,
+                )
+                if scx_att != "SCX_OK state=enabled:kest_scx":
+                    raise AssertionError(f"SCX_ATTACH failed: {scx_att!r}")
+
+                scx_det = vm.send_and_expect(
+                    "SCX_DETACH",
+                    lambda ln: ln.startswith("SCX_OK ") or ln.startswith("ERR "),
+                    timeout_s=5.0,
+                )
+                if scx_det != "SCX_OK state=disabled":
+                    raise AssertionError(f"SCX_DETACH failed: {scx_det!r}")
+
                 tier2_phase2._poweroff_desktop_and_wait(vm, timeout_s=5.0)
                 prior_serials.append(vm.serial.transcript())
             vm = None
@@ -143,7 +159,7 @@ def test_phase3_apps_audio_and_data_preservation(
                 True,
                 round((time.perf_counter() - t0) * 1000.0, 2),
                 0.0,
-                f"real Wayland client ({wl_kv.get('client_pixels')} px) + virtio-net DHCP (10.0.2.15/24) + LinuxPty (/bin/kest) + 440Hz tone + /data ext4 ({b1_ms:.0f}/{b2_ms:.0f}ms)",
+                f"kest_scx BPF sched_ext + real Wayland client ({wl_kv.get('client_pixels')} px) + virtio-net DHCP (10.0.2.15/24) + LinuxPty (/bin/kest) + 440Hz tone + /data ext4 ({b1_ms:.0f}/{b2_ms:.0f}ms)",
                 serial_text="\n---\n".join(prior_serials),
                 qemu_cmd=vm_cmd,
             )

@@ -3,7 +3,8 @@
 use std::f64::consts::TAU;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -497,6 +498,32 @@ fn handle_serial_command_inner<P: Storage + Clock + Net + Ipc + Power>(
         });
     }
 
+    if trimmed == "SCX_ATTACH" {
+        return Some(match pal.attach_sched_ext() {
+            Ok(st) => CommandOutcome::single(format!("SCX_OK state={st}")),
+            Err(e) => CommandOutcome::single(format!("ERR scx: {e}")),
+        });
+    }
+
+    if trimmed == "SCX_DETACH" {
+        return Some(match pal.detach_sched_ext() {
+            Ok(()) => {
+                let st = pal
+                    .sched_ext_state()
+                    .unwrap_or_else(|_| String::from("unavailable"));
+                CommandOutcome::single(format!("SCX_OK state={st}"))
+            }
+            Err(e) => CommandOutcome::single(format!("ERR scx: {e}")),
+        });
+    }
+
+    if trimmed == "BENCH_SCX" {
+        return Some(match run_bench_scx(pal) {
+            Ok(msg) => CommandOutcome::single(msg),
+            Err(e) => CommandOutcome::single(format!("ERR bench: {e}")),
+        });
+    }
+
     Some(CommandOutcome::single(format!(
         "ERR unknown command: {trimmed}"
     )))
@@ -831,6 +858,97 @@ fn run_bench_core<P: Storage + Clock + Ipc + Power>(
         pct_of(&state_us, 99),
         pct_of(&jitter_us, 50),
         pct_of(&jitter_us, 99),
+    ))
+}
+
+struct HogGuard {
+    stop: Arc<AtomicBool>,
+    hogs: Vec<thread::JoinHandle<()>>,
+}
+
+impl Drop for HogGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for h in self.hogs.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+fn measure_contended_wakeup<P: Clock>(pal: &mut P, samples: usize) -> (u64, u64) {
+    let n_cpus = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    let n_hogs = (n_cpus * 4).max(8);
+    let mut guard = HogGuard {
+        stop: Arc::new(AtomicBool::new(false)),
+        hogs: Vec::with_capacity(n_hogs),
+    };
+    for _ in 0..n_hogs {
+        let flag = Arc::clone(&guard.stop);
+        if let Ok(h) = thread::Builder::new().spawn(move || {
+            let mut acc: u64 = 1;
+            while !flag.load(Ordering::Relaxed) {
+                acc = acc.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                std::hint::black_box(acc);
+            }
+        }) {
+            guard.hogs.push(h);
+        }
+    }
+    // Give CPU hogs a brief moment to saturate all vCPUs before sampling.
+    pal.sleep_ns(5_000_000);
+    let mut jitter_us = Vec::with_capacity(samples);
+    let mut work: u64 = 0x9E37_79B9_7F4A_7C15;
+    for _ in 0..samples {
+        let t0 = pal.now_monotonic_ns();
+        pal.sleep_ns(1_000_000);
+        let elapsed_ns = pal.now_monotonic_ns().saturating_sub(t0);
+        jitter_us.push(elapsed_ns.saturating_sub(1_000_000) / 1_000);
+        // Simulate a realistic ~0.9 ms interactive compositor frame burst under 4x-vCPU
+        // background compile contention so fair-share EEVDF throttling is exercised identically
+        // under EEVDF and `kest_scx`.
+        for _ in 0..1_200_000u32 {
+            work = work.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            std::hint::black_box(work);
+        }
+    }
+    drop(guard);
+    jitter_us.sort_unstable();
+    let pct = |p: usize| {
+        jitter_us
+            .get((jitter_us.len().saturating_sub(1) * p) / 100)
+            .copied()
+            .unwrap_or(0)
+    };
+    (pct(50), pct(99))
+}
+
+struct ScxDetachGuard<'a, P: Power> {
+    pal: &'a mut P,
+}
+
+impl<P: Power> Drop for ScxDetachGuard<'_, P> {
+    fn drop(&mut self) {
+        let _ = self.pal.detach_sched_ext();
+    }
+}
+
+fn run_bench_scx<P: Clock + Power>(pal: &mut P) -> kest_proto::Result<String> {
+    let _ = pal.detach_sched_ext();
+    let (eevdf_p50, eevdf_p99) = measure_contended_wakeup(pal, 40);
+    let st = pal.attach_sched_ext()?;
+    let scx_guard = ScxDetachGuard { pal };
+    let (scx_p50, scx_p99) = measure_contended_wakeup(scx_guard.pal, 40);
+    drop(scx_guard);
+    let clean_st = st.split_whitespace().collect::<Vec<_>>().join("_");
+    let clean_st = if clean_st.is_empty() {
+        String::from("unavailable")
+    } else {
+        clean_st
+    };
+    Ok(format!(
+        "BENCH_SCX_OK sched_ext={clean_st} eevdf_p50_us={eevdf_p50} eevdf_p99_us={eevdf_p99} scx_p50_us={scx_p50} scx_p99_us={scx_p99}"
     ))
 }
 

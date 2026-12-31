@@ -100,6 +100,14 @@ _BENCH_CORE_RE = re.compile(
     r"sched_jitter_p99_us=(\d+)\s+"
     r"sched_ext=(\S+)(?:\s|$)"
 )
+_BENCH_SCX_RE = re.compile(
+    r"^BENCH_SCX_OK\s+"
+    r"sched_ext=(\S+)\s+"
+    r"eevdf_p50_us=(\d+)\s+"
+    r"eevdf_p99_us=(\d+)\s+"
+    r"scx_p50_us=(\d+)\s+"
+    r"scx_p99_us=(\d+)(?:\s|$)"
+)
 _UBUNTU_PROVISION_RE = re.compile(r"^UBUNTU_PROVISION_COMPLETE(?:\s|$)")
 _UBUNTU_READY_RE = re.compile(
     r"^UBUNTU_BENCH_READY\s+"
@@ -1091,6 +1099,18 @@ def run_kest_desktop_bench(
         cm = _BENCH_CORE_RE.match(core_line.strip())
         if cm is None:
             raise RuntimeError(f"Kest core latency benchmark failed: {core_line.strip()}")
+
+        serial.send_line("BENCH_SCX")
+        _, scx_line = serial.wait_for_line(
+            lambda ln: _BENCH_SCX_RE.match(ln.strip()) is not None
+            or ln.strip().startswith("ERR bench:")
+            or ln.strip().startswith("ERR scx:"),
+            timeout_s=timeout_s,
+            proc=proc,
+        )
+        sm = _BENCH_SCX_RE.match(scx_line.strip())
+        if sm is None or sm.group(1) != "enabled:kest_scx":
+            raise RuntimeError(f"Kest sched_ext benchmark failed: {scx_line.strip()}")
         _shutdown_and_verify_vm(proc, serial, qmp, cmd, label="KestDesktop")
         return {
             "desktop_boot_ms": round(ready_wall_ms, 2),
@@ -1114,6 +1134,13 @@ def run_kest_desktop_bench(
                 "sched_jitter_p50_us": int(cm.group(7)),
                 "sched_jitter_p99_us": int(cm.group(8)),
                 "sched_ext": cm.group(9),
+            },
+            "scx": {
+                "sched_ext": sm.group(1),
+                "eevdf_p50_us": int(sm.group(2)),
+                "eevdf_p99_us": int(sm.group(3)),
+                "scx_p50_us": int(sm.group(4)),
+                "scx_p99_us": int(sm.group(5)),
             },
         }
 
@@ -1627,6 +1654,26 @@ def format_bench_table(report: dict[str, Any]) -> str:
                     f"  sched_1ms_jitter_us:    "
                     f"p50={core['sched_jitter_p50_us']} us | p99={core['sched_jitter_p99_us']} us  "
                     f"(sched_ext={core['sched_ext']})",
+                ]
+            )
+        scx = desk.get("scx")
+        if isinstance(scx, dict):
+            scx_p99 = scx["scx_p99_us"]
+            eevdf_p99 = scx["eevdf_p99_us"]
+            if eevdf_p99 > scx_p99 > 0:
+                gain = f" ({eevdf_p99 / scx_p99:.1f}x lower p99)"
+            elif scx_p99 > eevdf_p99 > 0:
+                gain = f" ({scx_p99 / eevdf_p99:.1f}x higher p99)"
+            elif eevdf_p99 == scx_p99:
+                gain = " (equal p99)"
+            else:
+                gain = ""
+            lines.extend(
+                [
+                    "",
+                    f"sched_ext Contended Interactive Jitter (interactive burst vs CPU hogs, {scx['sched_ext']}):",
+                    f"  EEVDF (default):        p50={scx['eevdf_p50_us']} us | p99={eevdf_p99} us",
+                    f"  kest_scx (BPF DSQ):     p50={scx['scx_p50_us']} us | p99={scx_p99} us{gain}",
                 ]
             )
     return "\n".join(lines)
