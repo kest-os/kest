@@ -71,6 +71,11 @@ class UefiImageBuilderTests(unittest.TestCase):
         self.assertEqual(len(parsed["partitions"]), 4)
         self.assertTrue((REPO_ROOT / "docs" / "HARDWARE_LATITUDE_5420.md").is_file())
 
+        parser = cli.build_parser()
+        parsed_args = parser.parse_args(["image", "--profile", "latitude5420", "--verify-uefi", "--verify-install"])
+        self.assertTrue(parsed_args.verify_uefi)
+        self.assertTrue(parsed_args.verify_install)
+
     def test_collect_firmware_and_build_system_erofs_with_modules(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kest-fw-test-", dir="/tmp") as td:
             td_path = Path(td)

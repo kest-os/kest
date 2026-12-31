@@ -9,7 +9,7 @@ use std::fs::{self, File, Permissions};
 use std::hash::BuildHasher;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
@@ -1205,6 +1205,52 @@ impl Storage for LinuxPal {
 
     fn umount(&mut self, target: &str) -> Result<()> {
         self.umount_pinned(&Self::rel_path(target, true)?)
+    }
+
+    fn block_size(&self, path: &str) -> Result<u64> {
+        let (file, kind) = self.open_block_file(path, false)?;
+        if kind == sys::S_IFBLK {
+            sys::ioctl_blkgetsize64(file.as_raw_fd())
+        } else {
+            Ok(file.metadata().map_err(Self::map_io_err)?.len())
+        }
+    }
+
+    fn block_read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let (file, _) = self.open_block_file(path, false)?;
+        file.read_exact_at(buf, offset).map_err(Self::map_io_err)
+    }
+
+    fn block_write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<()> {
+        let (file, _) = self.open_block_file(path, true)?;
+        file.write_all_at(data, offset).map_err(Self::map_io_err)
+    }
+
+    fn block_sync(&mut self, path: &str) -> Result<()> {
+        let (file, kind) = self.open_block_file(path, true)?;
+        sys::fsync_fd(file.as_raw_fd())?;
+        if kind == sys::S_IFBLK {
+            let _ = sys::ioctl_blkrrpart(file.as_raw_fd());
+        }
+        Ok(())
+    }
+}
+
+impl LinuxPal {
+    fn open_block_file(&self, path: &str, writable: bool) -> Result<(File, u32)> {
+        let cap = if writable {
+            CapabilityKind::WritePath
+        } else {
+            CapabilityKind::ReadPath
+        };
+        self.check_sandbox_access(cap, path, writable)?;
+        let flags = if writable { sys::O_RDWR } else { sys::O_RDONLY } | sys::O_NONBLOCK;
+        let file = File::from(self.open_beneath(&Self::rel_path(path, false)?, flags, 0)?);
+        let kind = file.metadata().map_err(Self::map_io_err)?.mode() & sys::S_IFMT;
+        if kind != sys::S_IFBLK && kind != sys::S_IFREG {
+            return Err(Error::InvalidInput);
+        }
+        Ok((file, kind))
     }
 }
 

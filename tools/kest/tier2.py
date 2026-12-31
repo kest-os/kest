@@ -328,6 +328,11 @@ def build_kest_wl_client(root: Path) -> tuple[Path, float]:
     return build_musl_bin(root, "kest-desktop", "kest-wl-client")
 
 
+def build_kest_installer(root: Path) -> tuple[Path, float]:
+    """Build static `kest-install` (musl) UEFI GPT + A/B NVMe installer binary."""
+    return build_musl_bin(root, "kest-installer", "kest-install")
+
+
 # ---------------------------------------------------------------------------
 # Cgroup-aware `flock` host memory-slot arbitration
 # ---------------------------------------------------------------------------
@@ -1968,10 +1973,15 @@ def cmd_test(
             desktop_bin, _ = build_kest_desktop(root)
             cli_bin, _ = build_kest_cli(root)
             wl_client_bin, _ = build_kest_wl_client(root)
+            install_bin, _ = build_kest_installer(root)
             desktop_initrd_info = _look.pack_look_initrd(
                 desktop_bin,
                 cache_dir / "initrds",
-                extra_bins={"kest": cli_bin, "kest-wl-client": wl_client_bin},
+                extra_bins={
+                    "kest": cli_bin,
+                    "kest-install": install_bin,
+                    "kest-wl-client": wl_client_bin,
+                },
             )
             snapshot = SnapshotInfo(
                 key=snapshot.key,
