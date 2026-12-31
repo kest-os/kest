@@ -1,0 +1,1007 @@
+{
+  "schema": 1,
+  "version": "0.1.0",
+  "epoch": 1767139200,
+  "disk_uuid": "4b657374-0100-412f-bb01-5ec1a86fe119",
+  "disk_size_mb": 256,
+  "mirrors": [
+    "https://archive.archlinux.org/packages/{first}/{pkgbase}/{file}",
+    "https://geo.mirror.pkgbuild.com/core/os/x86_64/{file}",
+    "https://geo.mirror.pkgbuild.com/extra/os/x86_64/{file}"
+  ],
+  "packages": {
+    "acl": {
+      "file": "acl-2.4.0-1-x86_64.pkg.tar.zst",
+      "sha256": "dca9ec50cf51243b86a67367a55e78b1851d31240b1edaf9c011f8511765d999",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCakJwmAAKCRBtQr3RFuAGj1vHAP0bsAdCvP2Xjp37sEjXaYxsWZ6GDZp1T76l5QRlrymcVAEAoQXhPlmjPC/ZJMVtJWbaKU4URbvliSVsc6A3n32JcgY=",
+      "pkgbase": "acl",
+      "pkgver": "2.4.0-1",
+      "licenses": [
+        "LGPL-2.1-or-later AND GPL-2.0-or-later"
+      ],
+      "url": "https://savannah.nongnu.org/projects/acl",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/acl"
+    },
+    "attr": {
+      "file": "attr-2.6.0-1-x86_64.pkg.tar.zst",
+      "sha256": "0db32b421f67000950f7b55b531291ce8c13985c5444425b22dce94d485daed1",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCakJwjQAKCRBtQr3RFuAGj4ueAQCRs0fUKX94SbdvIyrmebDRpPY8+6+0b7pPK4EgFhjXlwD+MNxiSh/CHhq5XlkTLmX2IFQHa1tcGk9zl0nhRqtx2gI=",
+      "pkgbase": "attr",
+      "pkgver": "2.6.0-1",
+      "licenses": [
+        "LGPL-2.1-or-later AND GPL-2.0-or-later"
+      ],
+      "url": "https://savannah.nongnu.org/projects/attr",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/attr"
+    },
+    "bash": {
+      "file": "bash-5.3.20-1-x86_64.pkg.tar.zst",
+      "sha256": "73a67dc509ed4a6dd64e4c7eca2895643f48083940f49431782ce78c4d4619e1",
+      "signature": "iQEzBAABCgAdFiEEW34/txt/EDKaHAOrdx32Yn7faB8FAmqpocUACgkQdx32Yn7faB84Egf/Xa3hCNhDRVgJp1WkWexBhl9eMLW7bXfg9nTzYJP7HEjiH/BnO1Rl1n7NimmtdJIt7jrgLMKC9hEGtg5+VpPTklqz0DsX4cagnj7MQ8s9pyRFpvQ1OBnda8tWI0jbHJjZC09/TGeCIJX95sjJay1H3kDDGK1Gznlnc+AwvW7g8mmdfs9qNaR+6KQQy+U1pMBNk6rtrKDBX4+OVPOLieuXYJjscsmePX7q+wiGF8yVG6iWwaqbIzCQvTDA0iO49D40FHjd2XQydV7s60sIhtGqvVtW+wIEYOgY4Jie6pN3fGqSdnDVg0qti7MkvGVJkHrAzTaFqOB5g4OaFzhT8hYJ0A==",
+      "pkgbase": "bash",
+      "pkgver": "5.3.20-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/bash/bash.html",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/bash"
+    },
+    "brotli": {
+      "file": "brotli-1.2.1-1-x86_64.pkg.tar.zst",
+      "sha256": "dff80818057da76e93c90045f7d9eef0469c35caa03b153cae02ba47bd3c4db2",
+      "signature": "iQIzBAABCgAdFiEEtZcfLFwQqaCMYAMPeGxj8zDXy5IFAmrZ0PoACgkQeGxj8zDXy5JL3Q/+IavyI49XW4W3L7TALtMG8oLPATllNDibutYb54PAwCY4uQZOXXIAjtz8KPZqdPDobJZXZ8lDArXnVl2CastDgP1DsRLEYanEr/Y4uLTwRIQWRTAjRFy8fpeqEQdnpMftFhSssSHrX71jBbMoZKTz/uok1os7PJ0vQWddumfI3I9JNigpR5WLGh/9BCA+DRhhZvteag9OSQ9jjSbk+ybkUbxTvqinxa+e8KZ0VY5oMkjJsEQOiBoZPRAFN6WUgotKEJMqR7Z8/152XIe560BWotxdc527uAlVl/Iv6BefSnRIzLTKvwFXciNtUNBrVWKUA/qQ+MjnrhG5nX5/MboOa5XY7jip8JSNgLVqvsEmOyJVALAQImtRCJqfIhSNc7IJw47C2CzxX68Y4K9kzXFl8N8MpiOWfim6CBnyCINWc5cMh5stl4FnccDNRvOXBczkL5LTR6U4L1pRuzCH44XRy6GDimXNBs5nurBXjyBXZ7JEDjFgY28Q3nVoz28I4sJrQVu6hxlzehJLMCTlG9+EF35oq78LeVh/9k/yfw8nrnohUUF6IrpL0rpyH4LMVqtOB/zWRlj0kvYVz+ca9rMN13YPafXooqwd6shoTyUW+xV64UqmHNo2m80j5nzNO0R4nWuaEmmIS0dAAM7qNjSO1/2TvwFuctUgoOJ32cNakmA=",
+      "pkgbase": "brotli",
+      "pkgver": "1.2.1-1",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://github.com/google/brotli",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/brotli"
+    },
+    "bzip2": {
+      "file": "bzip2-1.0.8-6-x86_64.pkg.tar.zst",
+      "sha256": "8779003d659c441b952095c19907603a738c1366f25cc51be3fd139fa4e95748",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCZfdu3wAKCRBtQr3RFuAGj+TzAPwNU7sr0WtKRcEHNDUwrDxAitwhTgy5M6L5rUIKWqzfWwD+IMC/1GPv2LmG7EkKTFBvVeOZssKN12rKKHB1ZvdfhQg=",
+      "pkgbase": "bzip2",
+      "pkgver": "1.0.8-6",
+      "licenses": [
+        "BSD"
+      ],
+      "url": "https://sourceware.org/bzip2/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/bzip2"
+    },
+    "ca-certificates-mozilla": {
+      "file": "ca-certificates-mozilla-3.135-1-x86_64.pkg.tar.zst",
+      "sha256": "6855410cb54b00984cf9bc99778193cb503cc0f6f1364c74fa25c841c3d75911",
+      "signature": "iHUEABYKAB0WIQSDvIiJNRtd67toQW64rAhgDxCM3wUCaxMa1gAKCRC4rAhgDxCM33uuAP9gdPJhxbJDsTdN8l6kVot6uLb0RHOHGMawtqEqwmJv7gEAznPmzp3L2RKujINUiR5MkNzBlUkSu7GfFG0touLbGgc=",
+      "pkgbase": "nss",
+      "pkgver": "3.135-1",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "url": "https://firefox-source-docs.mozilla.org/security/nss/index.html",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/nss"
+    },
+    "coreutils": {
+      "file": "coreutils-9.12-3-x86_64.pkg.tar.zst",
+      "sha256": "cc26997b36bff4a8e175f7daaf060551b74cc6332e034fa1e4267f988b934ed3",
+      "signature": "iHUEABYKAB0WIQQ+gMoai4n2nLpX2Yp2pe+QVESaXAUCatyy7QAKCRB2pe+QVESaXA6iAP9zQGNgejrnBXaSB2XMGxLbYmJpeQGXqV0Xr42pYS85egD9F5nxE1rOU87RyeBy+sQOel6AyeBJWusCw/6g4f8bCAU=",
+      "pkgbase": "coreutils",
+      "pkgver": "9.12-3",
+      "licenses": [
+        "GPL-3.0-or-later",
+        "GFDL-1.3-or-later"
+      ],
+      "url": "https://www.gnu.org/software/coreutils/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/coreutils"
+    },
+    "curl": {
+      "file": "curl-8.24.0-1-x86_64.pkg.tar.zst",
+      "sha256": "47ea3d48dea2c604f4e5f88d6cd9bd14b5ae58c60303b7011c1d032f33fb4833",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaxkTggAKCRBtQr3RFuAGj/VoAP9zv3OBsioSwm5HPfQ868MYJq2YjW2ox/4VIBgJWSolswEA1tvniBNm6s0vkVtALTlOwy5juCs8aEgRnpCc7jp5yQ4=",
+      "pkgbase": "curl",
+      "pkgver": "8.24.0-1",
+      "licenses": [
+        "curl"
+      ],
+      "url": "https://curl.se/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/curl"
+    },
+    "diffutils": {
+      "file": "diffutils-3.12-2-x86_64.pkg.tar.zst",
+      "sha256": "53830e09d46ceccde48a0fc1dcee026902e2a639a1b8a5e2a091d2a9d90b6967",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaA1ZXAAKCRBtQr3RFuAGj2KAAP938hGKN9QY8gvzXKo0GuLn4/Eki9CdiOQbosJHYAwiyQD+LZDxWiNk0REKVmH+Aywj43zeCHl4pIT5ldayxUvuigM=",
+      "pkgbase": "diffutils",
+      "pkgver": "3.12-2",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/diffutils",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/diffutils"
+    },
+    "e2fsprogs": {
+      "file": "e2fsprogs-1.47.4-1-x86_64.pkg.tar.zst",
+      "sha256": "a78971bbbe0ae89d15a0cbbc952e64462edc5a6f991c1bb9cefd0539ca548bd4",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaaxNLQAKCRBtQr3RFuAGj7KEAQCY6Iy75vNFDa+PnC5SLJ3ecFsw6reF2L0oCqU8OQmdRgEA4mNYbSVyP3AR6iJDmxxowVLDwA3FFXTUz6EVPWTrYwI=",
+      "pkgbase": "e2fsprogs",
+      "pkgver": "1.47.4-1",
+      "licenses": [
+        "GPL",
+        "LGPL",
+        "MIT"
+      ],
+      "url": "http://e2fsprogs.sourceforge.net",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/e2fsprogs"
+    },
+    "ed": {
+      "file": "ed-1.22.6-1-x86_64.pkg.tar.zst",
+      "sha256": "2d0dbbe2bc551beac348199e35feb75adce8dfe98247f8fcc950a03ffd814aa5",
+      "signature": "iQIzBAABCgAdFiEEsNZSlUdmBrcfDG+CqF6BHrTKLggFAmqH+nMACgkQqF6BHrTKLgg4FBAAzX9tCsixcBkqh9VLwmb/XoQEn7kz7V0sP3k4eCGLLcRk6SVKOG6BZPuxHN/cF1a+N6I2toJnVHXahP/A1AFH9vcsfjpOAKHb4KkGW8VpMVcfsgOCZiiq5Xk/F+oEyjIH3CxF9Ps1PaoR2jQYrPGVqJVsK2h/VjkW+gr/kaxUS993ul5BxIS0u4JMgsP4HSl0duiet/BHWCkbBAbYNNv7/FfOUl7cl8Dc/IN1lYSEd5GureA6qwsClx7DumzR5k4WsPI0N0IIS7cakIWfJHfg4BJBXzXYPh623yy51RgKDQA/ZIHejiMmL1AvRo50+FKP4NznX/5JtDUyRBn5sq1cnzmSkTzqc9ywAwcmGsiTfGO1TZOqIi64ipICkrQqaVJwS9vVx+PvYJ6uosz0ZkWqN/Zg+QspSBQhfEgNjHeTcZdbVkB7sv7bMQTlZJwFieud1rs5sDJE77nFu42EtyD83hhrQVkUfztXbcP1nCMbg6WD6KaZOLIt3+9sMU+BVCP/m4xFuzeQRzdAY+Q2sGS3r3NrVnC9wbYkrihZI/aROGHiNQrw+UrL+T0WycIxXcy8ZFSJOZCYshqUo01PkyGjhemV1MWddKAUxS3bHTZatsAf5/31acnLT9uokptTHwJlWEurRppuvX4m1198bTT+AfGRiXs8oivR+lO8pxZxt+o=",
+      "pkgbase": "ed",
+      "pkgver": "1.22.6-1",
+      "licenses": [
+        "GPL-2.0-only"
+      ],
+      "url": "https://www.gnu.org/software/ed/ed.html",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/ed"
+    },
+    "file": {
+      "file": "file-5.48-1-x86_64.pkg.tar.zst",
+      "sha256": "b77fe84e1dda2f32fcd11a004347c0a0c6bb9806376533c78abd78b4ea779af2",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaief6gAKCRBtQr3RFuAGj6VVAP9O98Xop/+KwYwt1DlXryEfq5IHWTqa33T0SRMh72SoOgD/Stx7BVKrMZ2x8GTmrH3ovyWWeeMbBjzKk+T1u6BA/AI=",
+      "pkgbase": "file",
+      "pkgver": "5.48-1",
+      "licenses": [
+        "BSD-2-Clause-Darwin"
+      ],
+      "url": "https://www.darwinsys.com/file/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/file"
+    },
+    "findutils": {
+      "file": "findutils-4.11.0-1-x86_64.pkg.tar.zst",
+      "sha256": "76ac56a7f03039d163306701e5c02777b9b7170ad5388e66e46c363dd2792edf",
+      "signature": "iQEzBAABCgAdFiEEW34/txt/EDKaHAOrdx32Yn7faB8FAmpT9asACgkQdx32Yn7faB+pzQf+K1gE1qR2FUuQaJolM6NtBcjBzDLBXiWCeNcwYai1y1IAM7gQVnEshf12aBSIxJG8fyInu1Xj7B8RFxm6kBH7K+sxYlpHLEzOjp+zYggAH0VyP+OKUsdFEXucTJ8okmkDFSBS2lyj8izq6puWfH4eLgS6HpbcWMjeoufiDKOMjiwu+idE82uSUQ3LDJorDTSueWwToP25BZm0m66BVM6gZWG9ruWmrlX8BMAvXQxezpTJU0OYXsMNCZJZELUm5Woq3uyHpt5D3uavyE50nAHg3qFjCaZH0pUhIfJ+5CEcOatgPGf9+/dv57oapwmaC+rBBWhszRrHTeuV3bLXrsh2oQ==",
+      "pkgbase": "findutils",
+      "pkgver": "4.11.0-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/findutils/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/findutils"
+    },
+    "gc": {
+      "file": "gc-8.2.12-1-x86_64.pkg.tar.zst",
+      "sha256": "f81f6053b8986150529ad125827f00cc8f7652f827cea34fe3f0e97ce078434e",
+      "signature": "iNUEABYKAH0WIQQFx3danouXdAf+COadTFqhVCbaCgUCaYTRLF8UgAAAAAAuAChpc3N1ZXItZnByQG5vdGF0aW9ucy5vcGVucGdwLmZpZnRoaG9yc2VtYW4ubmV0MDVDNzc3NUE5RThCOTc3NDA3RkUwOEU2OUQ0QzVBQTE1NDI2REEwQQAKCRCdTFqhVCbaCupJAQDxV7Cgb4mT88rVugSSNl0IZXeGsscXl5AdcpEiySPX8AD/TnTBJQ4PaBHMf2yg6MlvOx3UoY0mM7WygHcEp5Eupg4=",
+      "pkgbase": "gc",
+      "pkgver": "8.2.12-1",
+      "licenses": [
+        "LicenseRef-GC",
+        "MIT"
+      ],
+      "url": "https://www.hboehm.info/gc/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/gc"
+    },
+    "git": {
+      "file": "git-2.56.1-1-x86_64.pkg.tar.zst",
+      "sha256": "e03b17fa53ecb9af41a00b599f5304fafdaa04bd36c9fdd04eb18ad7d7f537ad",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCavNt4AAKCRBtQr3RFuAGj0LSAP4goo1BZgKWkCdbXGXHpav7cnK6sSsj83VSB8guVD2jcQEA+E6xPZxqM/PlqURujX3aF3jX1MrtQh6vYHfUt+efEQE=",
+      "pkgbase": "git",
+      "pkgver": "2.56.1-1",
+      "licenses": [
+        "GPL-2.0-only"
+      ],
+      "url": "https://git-scm.com/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/git"
+    },
+    "glibc": {
+      "file": "glibc-2.44+r95+ga19add984c22-1-x86_64.pkg.tar.zst",
+      "sha256": "be03bd0d30cc6acd155a542bb4f8cf42f095903598ebacf683b0af939df5743e",
+      "signature": "iNUEABYKAH0WIQQFx3danouXdAf+COadTFqhVCbaCgUCaxhKe18UgAAAAAAuAChpc3N1ZXItZnByQG5vdGF0aW9ucy5vcGVucGdwLmZpZnRoaG9yc2VtYW4ubmV0MDVDNzc3NUE5RThCOTc3NDA3RkUwOEU2OUQ0QzVBQTE1NDI2REEwQQAKCRCdTFqhVCbaCuy6AQChbNv8JcyYRzxeDA/88y0Y9Ef/V2TZcjr0EaJJ+Jf19AD9GtqPYR+R0GHVa5wcu9CzFBQx9VLIEHZCIydisvjPRAQ=",
+      "pkgbase": "glibc",
+      "pkgver": "2.44+r95+ga19add984c22-1",
+      "licenses": [
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later"
+      ],
+      "url": "https://www.gnu.org/software/libc",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/glibc"
+    },
+    "gmp": {
+      "file": "gmp-6.3.0-3-x86_64.pkg.tar.zst",
+      "sha256": "2969061e117d2a8c19d89427b0b88e1c956a6269bc0602087d41aecd15097064",
+      "signature": "iQEzBAABCgAdFiEEW34/txt/EDKaHAOrdx32Yn7faB8FAmmS0wYACgkQdx32Yn7faB9WgQgArwW68i6ntDTb9YXBuWgVAeWNhoWn+g24EwLDqL1Ud3+kelfbvE6MIqfC42m6r/nB5dByAUJ9tFRvkwJPORxceuqQJWDt8fdIMAWWRkiPUsvFg1FsSYWL2htAn4xN6NN7HvzPFRToxsF7/5hJAVdFg7G3RMp3WWuMCZTXIRqj1jkNSU06Q8s5QAS8jra17a667/+aLVTwGI7g997pVMTPFX7QiCWc3TDwZOW/3mp7954ZKpVDaoqHs0YBG5W9UZ5RhC1cKsCiVttGycx2xiT/W0yhzUbXa/Laaj55H/iIRa5lKt+xxQ/KXdiS+dZf7BIuwhL68jLojyZxhJIG/4iU4A==",
+      "pkgbase": "gmp",
+      "pkgver": "6.3.0-3",
+      "licenses": [
+        "GPL-2.0-or-later",
+        "LGPL-3.0-or-later"
+      ],
+      "url": "https://gmplib.org/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/gmp"
+    },
+    "grep": {
+      "file": "grep-3.12-2-x86_64.pkg.tar.zst",
+      "sha256": "9dd8a5dad99e8d388b1fb1406919de218d30c7e49924f615a12d3f2deaaecfe2",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaAikMAAKCRBtQr3RFuAGjy2uAQDH5MnyD1AHe62dM6nY58bWTmLzYy7sQY4vNdGyE5w00QEAubrgsWh4lP6rW2gRDyZpYoA4bvuHBcLe1/8eXVl+egw=",
+      "pkgbase": "grep",
+      "pkgver": "3.12-2",
+      "licenses": [
+        "GPL3"
+      ],
+      "url": "https://www.gnu.org/software/grep/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/grep"
+    },
+    "guile": {
+      "file": "guile-3.0.12-1-x86_64.pkg.tar.zst",
+      "sha256": "e97bf2ab63df92f91a4b3d34a4f25fa5f504573430647586e1e37fa3ed1f4f8d",
+      "signature": "iNUEABYKAH0WIQQFx3danouXdAf+COadTFqhVCbaCgUCaw9JRV8UgAAAAAAuAChpc3N1ZXItZnByQG5vdGF0aW9ucy5vcGVucGdwLmZpZnRoaG9yc2VtYW4ubmV0MDVDNzc3NUE5RThCOTc3NDA3RkUwOEU2OUQ0QzVBQTE1NDI2REEwQQAKCRCdTFqhVCbaCgnZAP93XSoGdyYm4t1BZn0aBHbIwpeNN/5fys/PWe9yB2W3NgD/bgaB0im/K6mkeSavjrAE8fibvklXrT77N/Q5t0XiwAU=",
+      "pkgbase": "guile",
+      "pkgver": "3.0.12-1",
+      "licenses": [
+        "GPL"
+      ],
+      "url": "https://www.gnu.org/software/guile/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/guile"
+    },
+    "gzip": {
+      "file": "gzip-1.15-1-x86_64.pkg.tar.zst",
+      "sha256": "4a2d1fd90458bf9751b9aca418f8e8ae6d570cb4a406bd7dc646ad7162a720fa",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaq+huQAKCRBtQr3RFuAGj/V+AQDY/kJDra9H9oYIHCrKJ/S8T3ApzZ+5AdQPYOIASLZUrQD9Fg0WesQS4V2eiftfImGDZrTQxvTY5hCVLvvE+siUzA8=",
+      "pkgbase": "gzip",
+      "pkgver": "1.15-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/gzip/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/gzip"
+    },
+    "jq": {
+      "file": "jq-1.8.2-1-x86_64.pkg.tar.zst",
+      "sha256": "35f197700d1e8a1692fd67c644c1e57a72f4969707772ac1f477b02351248e1b",
+      "signature": "iQIzBAABCgAdFiEEtZcfLFwQqaCMYAMPeGxj8zDXy5IFAmo2y4MACgkQeGxj8zDXy5I5ARAAlCIrV6tfql5or+mEEAw2BbmcyDUMkvUX09x45Rn8uXgIIblWizV9BWZvqgh5OABzEi+Lujd5fDWPykSzQWLmZYuZEvOJeSi3gGngzvg2nT1CknNWjSRgdSrJNHC9EE2XDsVPOfCVBz1DiBNz6IPn5mr8P1kmnVZVlTN+Z5Lb+FutjqlF9RzQciaXs3MJuO9Xg2VFsADcDxi6lqsfz2Ad3mBD2QpolF1SPdQFVX1+ioV26ekIFiUA586K4CgOjDnMdGcIiGaI6zTTAoc2KV5TuiVcRyyT6c4r6+mgGmNQAolo80t+AZterfNwjm6w7lcfdD8jqQHDvP21d/Odd0QlQR9zhHrEbWehJ5Qt5VZlI+Oy3xdmJ+KTpwIfXXG0FruTDmrs4aKj+WCi+vmxj7OVHYC9izgJGuw8cb325YC6yf/coYUSZSlWt0L948njnYRem2BiX8msM/2al4d8VZURhtU2QdeVU6ncHrZevJ6NuXf97Zi+fJQdQT/39WUx7yLYY5DU0D+DjY0HqIaLcJmQxKsxYW/WVyyMafcHumgQz/jKyXRTf3FzJky4nUE9ZQw+Heo+0lcYCPpJDPnh6ZwLq4Ov0api6tZKTbKHEREIdViuVfgMySKNSsumP+r1i+6tuVZiLKiVOm15OCTslRR/HOAvSuCWMAr9fWb8/9v38Ds=",
+      "pkgbase": "jq",
+      "pkgver": "1.8.2-1",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://jqlang.github.io/jq/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/jq"
+    },
+    "keyutils": {
+      "file": "keyutils-1.6.3-4-x86_64.pkg.tar.zst",
+      "sha256": "e3e5d4226bb7d213a6baddb997bf679a2b1106d95b5c2845b79bf8df1c3ef5fe",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCadv/5wAKCRBtQr3RFuAGj9lQAP0Uz/j+0ETOfZHsL6opVmYoaPk/Uekio4QFY8E9moGgWwD9Fm2u1NAsAGE7uQcwJZMueI5mZE8ckIWiu/WrVj7YjwA=",
+      "pkgbase": "keyutils",
+      "pkgver": "1.6.3-4",
+      "licenses": [
+        "GPL-2.0-or-later",
+        "LGPL-2.1-or-later"
+      ],
+      "url": "https://www.kernel.org/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/keyutils"
+    },
+    "krb5": {
+      "file": "krb5-1.22.2-2-x86_64.pkg.tar.zst",
+      "sha256": "a546d2cc6a223de9ff1d06793c68c183844df54fc8cf5ef46babdc1bc47c7a9f",
+      "signature": "iHUEABYKAB0WIQQ+gMoai4n2nLpX2Yp2pe+QVESaXAUCaty8lgAKCRB2pe+QVESaXBDFAQCZip0G9xGoKsxCUtQYt5d3N2BN+4/dFKdbR6474TF3KwD+J+QYlfb7oCPbazsKVRjSR4sFfHjSbNM8VVAe02QXMQo=",
+      "pkgbase": "krb5",
+      "pkgver": "1.22.2-2",
+      "licenses": [
+        "custom"
+      ],
+      "url": "https://web.mit.edu/kerberos/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/krb5"
+    },
+    "less": {
+      "file": "less-1:710-1-x86_64.pkg.tar.zst",
+      "sha256": "77cad584d9844c93ee587e36034a7c01321f8fb19c54e82b6736e56260ff8cd6",
+      "signature": "iQEzBAABCgAdFiEEW34/txt/EDKaHAOrdx32Yn7faB8FAmqsQwoACgkQdx32Yn7faB8iGAf/R0dSRVyDV8YWjqHV4kjliep4500Kq4808AJ7+mpwp45bmwhnl7lX1+VX+s16jfLuRlQJHwBXwVJmy95uWeL3O+v+Nfy3cv4EQrKVqSXYJRAyTXtCI3PvZe7dpMwNVRd0hZEYBWBVJUxL1eUfiIGjo2zUkRm5JHNLzurYygf7Piw21ISHiZ72xz+Il8cQraxULk2S0/HJyl2M7wyt/nAz4HO/jxFClh5LBgXraWlq0Y//5j9DsHrSJ4adgGbweqda87+KbOIipA3LgF9WmHGl9TFvUpIX7+HK+bIeYsQSSmICkJBedAKYcd95daZBPiL1b9iD1jDShXd/fOhDcPyJxg==",
+      "pkgbase": "less",
+      "pkgver": "1:710-1",
+      "licenses": [
+        "GPL-3.0-or-later OR LicenseRef-Less"
+      ],
+      "url": "https://www.greenwoodsoftware.com/less/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/less"
+    },
+    "libcap": {
+      "file": "libcap-2.78-1-x86_64.pkg.tar.zst",
+      "sha256": "3e984fe1d323b1c5a5fc60fef005776a4882fbca913d6fe3c41ad11128929ed1",
+      "signature": "iQIzBAABCgAdFiEEtZcfLFwQqaCMYAMPeGxj8zDXy5IFAmnT6FYACgkQeGxj8zDXy5KuXg//VQgFv22LEwTaw41P5cCA7uSpvpahGmXELIdG8JlZEqrHap0eCqTnwo9f3noxiyWx0XpINQ3rIWZWz0AIZQYVO4fHOJjbayXv4Uh3Of/q/hD25EF3T7S668fJshiwUw84JWPQ2E9+UYApUvKb7L/ZvTSC9f8C+Mqu3GPbo8nZ4jmc4JdDxPJpOkEgcoSNQvDp/0Lq/NRx8ESZQvF3f5rLpPchnoV99o67lidakQB3pxEYBuJ3Y7I9h2MaskFqOdL+HZsTYNxNU3lHZtbdrUu9e3KIuUJmM9/Llk9cWgwv93TPxEYWy9FL8Rl1t98S7BjqEMBJE865e+tLBJOpqi/uQopNEQQXjElWPm37W+d8/fLj7AGXeV81NDltZriqtsSt9+/pfbeYdMGjkyHkRYbBy61zB3hnvIRVWz7+Ymv25feDvuX0KP97zmN/LVpdANV++vgMqoy/hV5XV0lgd2aN/GInDJvuTGuiwwZErifi0Nwy8WwqrxfpVCQLknimHz8nFFJ7xKtqdJqea8W1OIMG67OzQlYOYX0qfD6OrF0pkP5YiY84g5R/+N0iM2g1/qqtZXQDl1Yej6ScmZle9449VJ4INCOghjjiT1e1ue/JdaYRpzmDnY6oqnBjkhpOt2H5Fj/vV28hgYLotZBisZtgdgnZ1yNPpmLPgpCnw35d54w=",
+      "pkgbase": "libcap",
+      "pkgver": "2.78-1",
+      "licenses": [
+        "BSD-3-Clause OR GPL-2.0-only"
+      ],
+      "url": "https://sites.google.com/site/fullycapable/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libcap"
+    },
+    "libffi": {
+      "file": "libffi-3.8.3-1-x86_64.pkg.tar.zst",
+      "sha256": "d6711cc887a99b09f6d925f38a22290c44d3742bc897a8c1f2102c4d8025bc40",
+      "signature": "iHUEABYKAB0WIQRizHP4hOUpV7L92IObeih9mi7GCAUCaxLhPQAKCRCbeih9mi7GCLEAAP97y4VWxxHbN2QxbzedBIqKpGdvxOYImQwMbvNXeE0JhAD/fyF8pX5AxACkyGEcqbOp3ykvpstTuhFz72SZJw2wgQQ=",
+      "pkgbase": "libffi",
+      "pkgver": "3.8.3-1",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://sourceware.org/libffi/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libffi"
+    },
+    "libidn2": {
+      "file": "libidn2-2.3.8-1-x86_64.pkg.tar.zst",
+      "sha256": "1749bdd4c395913df18c57fdd42820d3de88738b7163b7aa254d13e3da7b1d9d",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaTaqPAAKCRBtQr3RFuAGj2bsAP9tUrlcJ7JT43z+7oy0SMVmDSuUD0ojsCb0G3xpM2C3/QD/UJjjIMNe54tD0s7xS82SA7whHnzXDUBYsPiasAoHTgY=",
+      "pkgbase": "libidn2",
+      "pkgver": "2.3.8-1",
+      "licenses": [
+        "GPL2",
+        "LGPL3"
+      ],
+      "url": "https://www.gnu.org/software/libidn/#libidn2",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libidn2"
+    },
+    "libnghttp2": {
+      "file": "libnghttp2-1.71.0-1-x86_64.pkg.tar.zst",
+      "sha256": "7eb61dcea3be052396ad596f546ff036802a62471e9b940f99764cae1acf31bd",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCauiOQwAKCRBtQr3RFuAGj6XZAP9kHoMXh4usxu+2/hPPQ7ziGvudZmveFGEaVlQilcRsAQD/dF91lsOVJjpO8WSphjgCYF55cQcu0r5N389O1K4bsgw=",
+      "pkgbase": "libnghttp2",
+      "pkgver": "1.71.0-1",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://nghttp2.org/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libnghttp2"
+    },
+    "libnghttp3": {
+      "file": "libnghttp3-1.19.0-1-x86_64.pkg.tar.zst",
+      "sha256": "76f4c2d5059ee5f39ffa737108207b1156ab49d57d9c7e567d0a02d7dd9c2978",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCauiOSQAKCRBtQr3RFuAGj1cbAQC9x8qSfhfPidpD33gslevhmjeA0DS6kDZxKl7yL0DpjQD/XpbC0WUFSOhfLzcBo8sXM0VBAkQRObW4Vp3PglLfTgE=",
+      "pkgbase": "libnghttp3",
+      "pkgver": "1.19.0-1",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://github.com/ngtcp2/nghttp3",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libnghttp3"
+    },
+    "libngtcp2": {
+      "file": "libngtcp2-1.26.0-2-x86_64.pkg.tar.zst",
+      "sha256": "6edf5055a2b8cd8229c5a9179e222986e5f515a56a029d9660ac4ceff062e4c5",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCauiOiQAKCRBtQr3RFuAGj9UvAQCAyZNBgwBBsZeNCRecCfq9i9P+O9c/TZIp0Djro76MvwEAyyL4EBMeXZ/Lz4oQgXRWss3fIshYF7EwSgTyjHazsQw=",
+      "pkgbase": "libngtcp2",
+      "pkgver": "1.26.0-2",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://github.com/ngtcp2/ngtcp2",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libngtcp2"
+    },
+    "libpsl": {
+      "file": "libpsl-0.21.5-2-x86_64.pkg.tar.zst",
+      "sha256": "e07925c2487bd7deffdd57808b19561e80a4cb25a33e51dbd94efb673bc81944",
+      "signature": "iQIzBAABCgAdFiEE4kC1fixGMLp2ji8m/BtUfI2BcsgFAmY5H5YACgkQ/BtUfI2BcsjK5w/+LMx4+pQyFhK2nV1XAAaBKAYkbnrW/czKj65w5cB2D94bAqfv6GwWvQF96cLw4TXISMRcnLV/yTefZBJw/PinzAmODz7+h0+t9ap7j7Wc06NZbIuAAMXpOEHJ3RRjRSIEqLduUY0DwTnhRb4xynlLkg83VHEy08waZ5RGeuSVQmieS4c9dC8T2YO2TY6TTRJoydocnCA0N7nwBMM1MYitE2LhaUl6UDWy+C5UJbaryCg2mj34XtDvkLHDlW+dXg4/x9qyd035C3hEGex36x93ALmTtKAyrBAZgkpwMUV0BrpScGS19DGeXfCbRP6RGbdSMj65SvoFA81GYg+42Y8fjF9EJKsrj2vKYb2VdD5X02B/ewBH0t/Rrucz2hIqp8X18AlHIhwapDF39TP2L2fMfdLWdU9GUUkuLoGUaEQv7amFRRn8o89BN55CYg+JyeuGuWLgpGjveqhUr0OwerwPm7z1abtxf04WGRcZqXB9zr1mY6lGJg2BNA0F2cAXRNju+rHRH5N/HDZ/VnF4vh1L0CIaahM8UWhnukS7i1HLmDJslpX1GMKJpbUXUFrMKLjlad2NLqFZT6i98KgecJXPM8ypuPMDaWrTfGSNNEljuuO1wIx7z8B9FNjCgI3lsi3F7crriMD1bvFjkFE44hqiZFLt5+uY2j/LXyuXmF4DtFg=",
+      "pkgbase": "libpsl",
+      "pkgver": "0.21.5-2",
+      "licenses": [
+        "MIT"
+      ],
+      "url": "https://github.com/rockdaboot/libpsl",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libpsl"
+    },
+    "libssh2": {
+      "file": "libssh2-1.11.1-8-x86_64.pkg.tar.zst",
+      "sha256": "bffde249160fa014b6adb2ee46babb1978d3188d51e24a4de0d83689d7c1887f",
+      "signature": "iHUEABYKAB0WIQQ+gMoai4n2nLpX2Yp2pe+QVESaXAUCatymQwAKCRB2pe+QVESaXFYWAQDR2duusz+NeUBdzgPGD9mZe5yO8/NLNnoI/CsXqxPjUQD/dWLokuqdACQE+3DifQz5O2P1qYiXxHAj2tpbL8hC0wI=",
+      "pkgbase": "libssh2",
+      "pkgver": "1.11.1-8",
+      "licenses": [
+        "BSD-3-Clause"
+      ],
+      "url": "https://www.libssh2.org/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libssh2"
+    },
+    "libunistring": {
+      "file": "libunistring-1.5-1-x86_64.pkg.tar.zst",
+      "sha256": "9c3d80e025bad5e7ae89df3d6af60296768ba62fb132c720aa5dfe677feae663",
+      "signature": "iQIzBAABCgAdFiEEtZcfLFwQqaCMYAMPeGxj8zDXy5IFAmr9u24ACgkQeGxj8zDXy5KaQBAAk/LOVNNsXwCmQdw5z2RRX8sxbNPjBOhM503FCMWz9gNcDbuVA4SAvfV9nWdwtSwTIevIwANKwij0uQVOknH0SaqLO4jyRDu++8CvcPsnPevE6rf2ceQ70dAcrd2W/JBURxtTORG9G9lYOUd+n6gvRIq+MXQ9GkWoon8+bI4GjxTwJwC2yYN6uu+9hIpkjIEnc1UmQsoEGlIGUv+6mT8TCyqdt78lJQwXyJxzG6r6O4ddiSfTz69oDP5C5l6nA0k4DHFHOEjcH28HAvoVe8jSu3D7CtU0IiUrLh4ic9/62dR78UmUEvuRxz+8PXTQZ914fP11KAeVB9eo/tXFk8iPgIVkRxQr2vM/bUOd4XbvTnETlovBewd+tQqEkMM+qKTHSDNs1V3nL0c+AzzWUkQr+MZtgkLf1m8ein/0ZwJjQCBWMxiwhvB4jHmOfWYQFfuL1dJUx9iPlyS5G9J9kZNAIk9bmQ0K7msnFPu6j6gDGJntRjcM13iU0yVpEs5fUcioNC/f+FHmlq1XhDn6b0roxFLESfzitcOHEKg3Kt+q/U9Fs8dw99hBNGOgbvOJ3daT/mqOKRgrRlN5AREOuuvhCfj5snEf1gr4ltmSZ+fPOmHMllxy8Ji/96JlcIL8UnXyTwuYQYJEPRhXQWcyg0jsyotczqBj8M9c5hVl7QY8rJU=",
+      "pkgbase": "libunistring",
+      "pkgver": "1.5-1",
+      "licenses": [
+        "GPL-2.0-or-later",
+        "LGPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/libunistring/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libunistring"
+    },
+    "libxcrypt": {
+      "file": "libxcrypt-4.5.2-1-x86_64.pkg.tar.zst",
+      "sha256": "7d324b88963786491391468203701efd2c812798a9c3fbcc4ff8a4ddb2d9f276",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaRJUdAAKCRBtQr3RFuAGj3YLAQCmhDmmoL9wQu9W94kMEXppT5DzPQ5h8fUWyRNfUNZ/FwD/XE5o9gx9hcAqouZesYbuWt9zIu2vNkcmCDSwzorlsgE=",
+      "pkgbase": "libxcrypt",
+      "pkgver": "4.5.2-1",
+      "licenses": [
+        "LGPL"
+      ],
+      "url": "https://github.com/besser82/libxcrypt/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/libxcrypt"
+    },
+    "linux-api-headers": {
+      "file": "linux-api-headers-7.3-1-x86_64.pkg.tar.zst",
+      "sha256": "a5a6f5fc8922ef454c54e65e321906183e6606acaadaf416896dcbc44f2194ed",
+      "signature": "iNUEABYKAH0WIQQFx3danouXdAf+COadTFqhVCbaCgUCatXTBV8UgAAAAAAuAChpc3N1ZXItZnByQG5vdGF0aW9ucy5vcGVucGdwLmZpZnRoaG9yc2VtYW4ubmV0MDVDNzc3NUE5RThCOTc3NDA3RkUwOEU2OUQ0QzVBQTE1NDI2REEwQQAKCRCdTFqhVCbaCnt7AP9/CvIRCKZ8Aci2OXH4djWV//Lj84o7Jp4NTGBXCxhzRwEApkUxh8hONQPkfUbJJLnjGI7DXEXkkzr2tsQer0xJEA0=",
+      "pkgbase": "linux-api-headers",
+      "pkgver": "7.3-1",
+      "licenses": [
+        "GPL-2.0-only"
+      ],
+      "url": "https://www.gnu.org/software/libc",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/linux-api-headers"
+    },
+    "make": {
+      "file": "make-4.4.1-3-x86_64.pkg.tar.zst",
+      "sha256": "b03efac9175b986a5f29302336fb1271874464644de3191e6a40079eb8cc5276",
+      "signature": "iQIzBAABCgAdFiEELjbYYgIhSC/EXLfyqRdkdZMmtEAFAmnaRRkACgkQqRdkdZMmtEDRLA/7BjiS9bh2OQqIhpLnFJSSPNtxSHbFHBoKPsIkXrEj7zSBZ/CX2ze1PlDMs6su0PQ4BYMtsq31c+UnUxO8Ux20a8VWwywpZcLzLgOsLLqAuDmsBr8VavsrIzNIo78S/ua2qnQ0nYNp/N/YXH+dHBcPTvuypqt6gRWWmm9UrG2co4GI3qIqBLR2ZKimrrIA6zqNcllmxJXPycRF006ovr3tikcBy6mh7AONXncyYPFqk+u3/+W49VEtY2XEK+Nu4+fSdU5+Z2STFu61yPXZbBz7b3Mt7TTVTlGmyBbPXCeyy6LaN6xnbzZDuySOdGg9jLKxs5OgYiDhh4rODRZmk6HhYFkl/uQjWU+zdKAuHARHLmzlwdVZUDm3NP0vWNvEeqxtDLPGmp8S6aOJPvwA17cyMx69jGtBtab7dcJem5EmO0GkGsTmu/tU/7XVu6dzK3TmentSKAH+dBJNg23R37diIddGuLZQjxeMMsjp9F9cD7kSWQTbuVKPBsjv95jfhlNPYirCGL/l2iMz9XO7W2f6HQlXingZVAynSnPeGkW2crEMyIdlOmFZZvi/fArhQWtWyFa08MjbcTPxEuVJKFLEbYA6Es86hnxkD8Cy4G/pUY0gwgUA9i88kHEEVmC5VCutO/y51ogFJvV6zpEIkSjVrYwJ2lx7vIlN9IdRspA1Xe0=",
+      "pkgbase": "make",
+      "pkgver": "4.4.1-3",
+      "licenses": [
+        "GPL3"
+      ],
+      "url": "https://www.gnu.org/software/make",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/make"
+    },
+    "nano": {
+      "file": "nano-9.3-1-x86_64.pkg.tar.zst",
+      "sha256": "462cf37da1cac2b45f66d89ea8ef39ae01d81895d4e707645786e61209fcee0a",
+      "signature": "iQEzBAABCgAdFiEErcih/MFeAdRTEEGelGV6sg8qCSsFAmrmxosACgkQlGV6sg8qCSuFNgf/ZhWuORc6QEmXOdQo0sgDH+qH1gLiQ6Md+xq5eoCySq1SEzLdkg/ihrVKjNCyKku/LNejqHCkd+adJngXYwmMDb9XbWROaimrd3+sIMpQfFKBX+pIVRQ+UnVcF3A3ymjgrqoDdIUCZo+EWEZrVR/HE2g/i3fqdP+hmezFGCCWLsO3eZIdzCKup3otR1esaO9f1q2+/FGDANhOxceXcFlyj29n236SHQfLCQIO/M29VLx8uqGGcElSEVH5hecB289hxLA/EFHhOgNoeMbDbTs/Da1V+OSV7Qdr8edvVrLbRyLq6PSFQ7kqn5cIIojjdLY2a6ptmrfYmzYwDnrcpWI2HQ==",
+      "pkgbase": "nano",
+      "pkgver": "9.3-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.nano-editor.org",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/nano"
+    },
+    "nano@9.2": {
+      "file": "nano-9.2-1-x86_64.pkg.tar.zst",
+      "sha256": "c63e2efc4c8d1458dbc04152db73a570a609bed245b490c161f0fc4df6baad53",
+      "signature": "iQEzBAABCgAdFiEErcih/MFeAdRTEEGelGV6sg8qCSsFAmpsdTQACgkQlGV6sg8qCSuOKAgAprBDSG+0binv8m7QRrzJP6rmZw6bmNntu5z8Cmil2lwUrtAvhKMZh6ZkpVnjlCcDBqJzDPSaV3EcKU/reAbPKtfg2LaH6EtGmq4eX3xFZGOcUVyJT+nlBcW3DiUC2EyWGQa8EJNkRn+pLhpR9AsbAr6pNf4aukAnfLzFRRGaT5zDJPDMz4Om52FC68z8rDl8Rddo9SMhnJK102uVdnzym58l0yJqYIMUx0/y6oM73QZJyeaNOPFA7OslAJA2U3gF58yLnVPElEuSw92zqniA39iXA/GdnJI5SulQjjDnwxQrMCxSEdFlQfpolOnnC7yKdWEwybRDU/npu/dmllr6qw==",
+      "pkgbase": "nano",
+      "pkgver": "9.2-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.nano-editor.org",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/nano"
+    },
+    "ncurses": {
+      "file": "ncurses-6.6-2-x86_64.pkg.tar.zst",
+      "sha256": "9b80390fd681121443a45a51b74e2e2ade245ce22af8769915d63165b727e27c",
+      "signature": "iHUEABYKAB0WIQRizHP4hOUpV7L92IObeih9mi7GCAUCab++NwAKCRCbeih9mi7GCAh/AQCJWzSTiJ1S+LEqHtKDP8bTi3mKfknHk6aPCdVhkh4SKQEAi3jFSFes6PTRCoAiUV8k8NbRCjB8m1HDcsDtOuKllwk=",
+      "pkgbase": "ncurses",
+      "pkgver": "6.6-2",
+      "licenses": [
+        "MIT-open-group"
+      ],
+      "url": "https://invisible-island.net/ncurses/ncurses.html",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/ncurses"
+    },
+    "oniguruma": {
+      "file": "oniguruma-6.9.10-3-x86_64.pkg.tar.zst",
+      "sha256": "ddbd116d1f55dc36cab4ce538367c0557de308eb2017304636b4e15f365825fb",
+      "signature": "iHUEABYKAB0WIQQMrarPcPZMZU4TGzERZ1x0NCnd7wUCasqQgQAKCRARZ1x0NCnd7y/xAP9oNkePA8P4O3WD+zPKOPDVLjvHKny7RuMYAIJiRzyajwD/dfdtjlr2WZ81H605s07wLU5O81/Fh5EDPQAwnSROeQY=",
+      "pkgbase": "oniguruma",
+      "pkgver": "6.9.10-3",
+      "licenses": [
+        "BSD-2-Clause"
+      ],
+      "url": "https://github.com/kkos/oniguruma",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/oniguruma"
+    },
+    "openssl": {
+      "file": "openssl-4.1.1-1-x86_64.pkg.tar.zst",
+      "sha256": "bcacca8db9a301e33791efa8405daddec9de78c3b046b9633d5d1516b1aa0dd1",
+      "signature": "iHUEABYKAB0WIQQ+gMoai4n2nLpX2Yp2pe+QVESaXAUCaw7q9wAKCRB2pe+QVESaXDyBAP95Dyo0ey18NLbEvpOwRIOFw4h6aRaNggugJ4KzvbplVQD/RQ4DP8O93x/Kk2R85l8tiWvD+lhA6L3JAQCUxKJ0Ogc=",
+      "pkgbase": "openssl",
+      "pkgver": "4.1.1-1",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "url": "https://www.openssl.org",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/openssl"
+    },
+    "pcre2": {
+      "file": "pcre2-10.49-1-x86_64.pkg.tar.zst",
+      "sha256": "e37f4152ff869a6ba050ad08307d7b6b474f4d48cbe0c6ccc01ce9118a774dbf",
+      "signature": "iHUEABYKAB0WIQRizHP4hOUpV7L92IObeih9mi7GCAUCarqFvgAKCRCbeih9mi7GCH2dAP95ap/Bk4LBbGrT7L1LGyDPNEECcuY7F2HM1KYCoPZFCQEAjQuJyQ4oxnpPWuOosBVrLLtEVQ6DkxM4bGQeI1kNRAE=",
+      "pkgbase": "pcre2",
+      "pkgver": "10.49-1",
+      "licenses": [
+        "BSD-2-Clause",
+        "BSD-3-Clause WITH PCRE2-exception"
+      ],
+      "url": "https://github.com/PCRE2Project/pcre2",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/pcre2"
+    },
+    "readline": {
+      "file": "readline-8.3.6-1-x86_64.pkg.tar.zst",
+      "sha256": "016b2aeebfbe9dfb89283c52bb49487d95ea23a875d477da42d000a793613020",
+      "signature": "iQEzBAABCgAdFiEEW34/txt/EDKaHAOrdx32Yn7faB8FAmqpoUkACgkQdx32Yn7faB/CAggAjUiP5kvzt3wqwGl+xN+EyKuZ2/+I0AIUBoupsjaZ7zo1f/+47l2o3KFBvPRubdhktGCUGVd+lj6zEllcspRNSNCNIyvJO7awTnFckqBJND6OFAXwE552D0kdQxd9UKMCpedyP2c3jAMS1AKYA0I0Yu5aPyYXGE9AAeqPeO+zRIB7DIEpkQcJvjolT/SbXC/7J0HKXZXI8i6eJT1FYuo9dLElSFrYrtYFmYeDQl/GktPVQdDorzFbkRRmkfXD+vQFFZTYwauvtqiebcJVdS/T4pJ46PiF+r9HUNpesj7y/UEsHeEOnhROK5yHyeET4pCP0N5HScLCLqwBKb9CjVKMyg==",
+      "pkgbase": "readline",
+      "pkgver": "8.3.6-1",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://tiswww.case.edu/php/chet/readline/rltop.html",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/readline"
+    },
+    "sed": {
+      "file": "sed-4.10-2-x86_64.pkg.tar.zst",
+      "sha256": "90733f34fe5791b554b935998df858350bcea53061257dba06829ce3533f8e01",
+      "signature": "iQIzBAABCgAdFiEELjbYYgIhSC/EXLfyqRdkdZMmtEAFAmp4rkYACgkQqRdkdZMmtECx3A//drrcKV0s7lZh5+wiQB26ZOTdDIklcZ5Zdxa4szcpha73e7zXJeDbzhnRdALdD7c8xY4dhFDnAL1w2WSFGCLIfw1t1l3IhPCdltrGONIKuy2tzOqufRA2mvwuVazBPar7F9tfapwhq654EpHOe2aC+qFwGrYgjkga2Zsxx81yQQ2yP03VjeXNYqRzm9QdozxOTepQ7YPP+mlphiuISxLe4O0OLfuvl4mFrbiP/ku6iTUKnjh9Ot2/Q7lY/GA9+t7OYa2Xyf22qBbDkZ5nq2xje1DFAOq5R1BD0pO7dcULxAP/0EgK3oXuwKvOUqvu5eah4PiTrh9n8YhJUmBGR/NEN+pz8773Aj6jAVGq3echOS12kI67mFgl0XFZMoxdD1mMzV++Bw7tlPPANZeOG1dDvt5+aOqRFuvLp2BaaO7fG1p9ERt769BtRms7Nvie65stfLrXzRDa9lXw6EgYfJlxDQ2+3pDO4TYj8eUaQQ41EzoyEnfH1mfZ66Sagku3BmmgwCnhRa1+vRGiq41JAhrjjSmUb/Vi94npdccFIVnPFp7MvH3Tq7NswFAA+lhbI9IDTok6yGJOYPpUQYBuARe6gdxLXFBg7bOeHm8NNThO6FYUk1A6NeQRrrfBaeNFE2vEv5Jo3L9voo1I0NJfymJdsYBa32UH9gmoR+DB3q1zMz0=",
+      "pkgbase": "sed",
+      "pkgver": "4.10-2",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/sed/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/sed"
+    },
+    "tar": {
+      "file": "tar-1.35-5-x86_64.pkg.tar.zst",
+      "sha256": "e8a3baa1b4bd754442f92c1c25794b9225700f931e1d2c175bb2e7d9a28725e7",
+      "signature": "iQIzBAABCgAdFiEELjbYYgIhSC/EXLfyqRdkdZMmtEAFAmqF9KsACgkQqRdkdZMmtEAiCQ//T102U7NNARdKmXnh6xbPsVKFR5XaQMpfrclYK8vnUbDXnjwEcor6tsv8X9oLGsh4DXTtPOrGGMA9TELq8jyxS2hEL7oiMcHmSWPp9vjNv5f7VdA3dR86YgSTvaRCN+n670cizz2St5fyZgbj9BKR3mIJJxfji5c8ckTw8nkZiyH2eXnfvGc+TqQNNYqNNqFmap74wN+YGGFaIyom8qYcoNvHmHUhw00t4pwgJPZsZxbD8GzILvqAv5aJOoWvcQjdi6fKkT3HEDGgmwO/FTvo9iGtTb+xou+31jJbCyaqrJ40eiykNy5IZTsfmWiiMOLZm0B7LQprPEF1bpyJIXaOGMiyRqbaBUImTrZ38+VxykLLCS063v9Q3B7JmzMJfIhkOCjzNX1MlCYULzus+ejTSLk2yjpj31wUSHoUM4PoPTtPUykFLjDFu/N7N42uRdr8PBMwW5ZOAOwpqSPQh58QMJkgCNhyGs77+ibtuRd7OJ0mGSwXkgSZkrxnhmUcLVoDsM1SsoO9jyEqts7lXbGtTjmEx/geha6MrQWNF87DplOAT5bPVKilEpcuvp5/hgtseS3KXzmD769vuCq0ZCipHxT/7YBQs9iP4+PFfB4hZ8jD41WGsdn2mJ2fqB6SHBsl83W4GVmiNlGIaSi6AmqJrmUrOxM5Ups63cWP0+Lymj8=",
+      "pkgbase": "tar",
+      "pkgver": "1.35-5",
+      "licenses": [
+        "GPL-3.0-or-later"
+      ],
+      "url": "https://www.gnu.org/software/tar/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/tar"
+    },
+    "tcc": {
+      "file": "tcc-0.9.27.r1337.gb39cbc70-1-x86_64.pkg.tar.zst",
+      "sha256": "f168285fc499c8905fb21f5119f9dbd14997cc5e4b27d19acdf9498f6c0549a4",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaYEWdwAKCRBtQr3RFuAGj3EbAQD/e680dOIU8CYjwHpNcgvr/iJolY0IeJE2M5mXaxluXQD/Wa0ed/3VmU9i5PFZ3R6PhlO+33JIFnWJ4PEOLVgZOQE=",
+      "pkgbase": "tcc",
+      "pkgver": "0.9.27.r1337.gb39cbc70-1",
+      "licenses": [
+        "LGPL-2.0-or-later"
+      ],
+      "url": "https://bellard.org/tcc/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/tcc"
+    },
+    "util-linux": {
+      "file": "util-linux-2.42.4-1-x86_64.pkg.tar.zst",
+      "sha256": "95b7096bf4b45274645f6bb96f5b5508af6ea80e5fccba29244abaa53a341962",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCarEb9QAKCRBtQr3RFuAGj/tuAQDWLB7C6D3rPW4eH7xCJPGGzhhiy1Z4T+MBnc36ps/wVwEAw8ldhuwlM6Kg5V3M7HlQJtL6GQylmf2F5deS6KljgQw=",
+      "pkgbase": "util-linux",
+      "pkgver": "2.42.4-1",
+      "licenses": [
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "BSD-4-Clause-UC",
+        "GPL-2.0-only",
+        "GPL-2.0-or-later",
+        "GPL-3.0-or-later",
+        "ISC",
+        "LGPL-2.1-or-later",
+        "LicenseRef-PublicDomain"
+      ],
+      "url": "https://github.com/util-linux/util-linux",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/util-linux"
+    },
+    "xz": {
+      "file": "xz-5.8.5-1-x86_64.pkg.tar.zst",
+      "sha256": "e2f16d6e1e8d9d72851f81b5a8a1e7c10a6340f6370227729384a6a569265228",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaxHOUgAKCRBtQr3RFuAGj+qyAP9HeAmKhsVI6vA/6NT1vz9b4yg6UczUaMe+4xvf/5CufAD+Jy/K8NtSknzAxnYX//NHYy3EMqaX1b0ZXIbAO50cwQg=",
+      "pkgbase": "xz",
+      "pkgver": "5.8.5-1",
+      "licenses": [
+        "GPL-2.0-or-later AND 0BSD AND LicenseRef-Public-Domain AND LGPL-2.1-or-later"
+      ],
+      "url": "https://tukaani.org/xz/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/xz"
+    },
+    "zlib": {
+      "file": "zlib-1:1.4-1-x86_64.pkg.tar.zst",
+      "sha256": "a56796509f9b9e953e31b2fbeef5ae6bb61bff7e3e84cde3f4184581e9eb810c",
+      "signature": "iHUEABYKAB0WIQRizHP4hOUpV7L92IObeih9mi7GCAUCau3AUwAKCRCbeih9mi7GCPCPAP9czAChLmudhLoQgWbChdJ7FqKokCsjQ+pqeulJgBFg6AD/TEYojuJDjQFIVOpas6JOC/EEI13ziwf38jqmK0EeTgY=",
+      "pkgbase": "zlib",
+      "pkgver": "1:1.4-1",
+      "licenses": [
+        "Zlib"
+      ],
+      "url": "https://www.zlib.net/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/zlib"
+    },
+    "zlib-ng": {
+      "file": "zlib-ng-2.3.3-1-x86_64.pkg.tar.zst",
+      "sha256": "52971dcf5ca5e763a070518da9d615be52ea8f645fd44ee323211b6251d1cc67",
+      "signature": "iHUEABYKAB0WIQQEKYl95fO9rFN6MGltQr3RFuAGjwUCaYL5MAAKCRBtQr3RFuAGj7awAQDKndDMrOavFPK6n9JHC4770eLV0Jxn2NAhAlTE16Ej3gD/fBZg6+H3wBtcKgZkObdDAlMYxj9h3nTRT0cRNosnpws=",
+      "pkgbase": "zlib-ng",
+      "pkgver": "2.3.3-1",
+      "licenses": [
+        "Zlib"
+      ],
+      "url": "https://github.com/zlib-ng/zlib-ng",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/zlib-ng"
+    },
+    "zstd": {
+      "file": "zstd-1.6.0-1-x86_64.pkg.tar.zst",
+      "sha256": "db992d0d45957537d9839328060eea985cb30981622f3f9f71b70092ec203b7e",
+      "signature": "iQIzBAABCgAdFiEE4kC1fixGMLp2ji8m/BtUfI2BcsgFAmsGK1EACgkQ/BtUfI2BcsgVABAAwO0Cz8yVAPHFGEKRxrZ23QyKq68m0fWbyLZX8A9blUKdh31NV6Q9UXRPrI5QwYhF8UQyo8e5/5efJq/eyTDgU8k7Ikkhc3lcTcell+z3sgqoSYv2g7JALPllvtwAF0zhAnBTSOLwQHIBXMdnuBHwrws/5SzTeuX2UBuss6BNupiKX/2bXIKzlJeRYv4gk/mn1d+A8MH2ds8POz/rBkE6xFiA7ybll17D1nfltkFhM7tVtQ6yiwE945MscP4b4DlDYWfzTfBYdZbLCw7H3S7IGs+rggwq78jNLfg9qJd9BEmIesfVDqrUWKcGQxnhDl07p1SHuRUqCGFj5AwxHrc+xR47rlSDcA0njsX5KNJxO3XL8VqlLU564i8MzR95yt3wuhFAN5H+5Ytiey9M5fSbHYIvmJJPsep+rgYx/3OjxMnnvzLdn1GGZDr6rPyZTk4d3V7AV+zOUwDPl6HkpiE8XRyYI7oPznThneykvrCoe4rxBdBNiGUXNiBJfPGjocljJHVKG3vo5o2tBLKQ7LSd4xFPE0OeujUkGr1nR6caBsLp6dYmUfTMQJ6bwGYspA6PuXZKZMQGBxH81gSMGBk+mM6Uc05VgFeCvZLtlxBrdzXa7w9lcuCsoIgdrm17+bnLP8V98MQEAbSYJIQAWAO2gLNWHE5YncPnXXTPXPvsDcM=",
+      "pkgbase": "zstd",
+      "pkgver": "1.6.0-1",
+      "licenses": [
+        "BSD-3-Clause",
+        "GPL-2.0-only"
+      ],
+      "url": "https://facebook.github.io/zstd/",
+      "recipe": "https://gitlab.archlinux.org/archlinux/packaging/packages/zstd"
+    }
+  },
+  "base_files": {
+    "acl": [
+      "lib/libacl.so.1.2.2400"
+    ],
+    "attr": [
+      "lib/libattr.so.1.1.2600"
+    ],
+    "bash": [
+      "bin/bash"
+    ],
+    "brotli": [
+      "lib/libbrotlicommon.so.1.2.1",
+      "lib/libbrotlidec.so.1.2.1",
+      "lib/libbrotlienc.so.1.2.1"
+    ],
+    "ca-certificates-mozilla": [
+      "share/ca-certificates/trust-source/mozilla.trust.p11-kit"
+    ],
+    "coreutils": [
+      "bin/basename",
+      "bin/cat",
+      "bin/chmod",
+      "bin/cp",
+      "bin/cut",
+      "bin/date",
+      "bin/df",
+      "bin/dirname",
+      "bin/du",
+      "bin/echo",
+      "bin/env",
+      "bin/false",
+      "bin/head",
+      "bin/id",
+      "bin/ln",
+      "bin/ls",
+      "bin/mkdir",
+      "bin/mktemp",
+      "bin/mv",
+      "bin/printf",
+      "bin/pwd",
+      "bin/readlink",
+      "bin/realpath",
+      "bin/rm",
+      "bin/rmdir",
+      "bin/sha256sum",
+      "bin/sleep",
+      "bin/sort",
+      "bin/stat",
+      "bin/stty",
+      "bin/tail",
+      "bin/tee",
+      "bin/test",
+      "bin/touch",
+      "bin/tr",
+      "bin/true",
+      "bin/tty",
+      "bin/uname",
+      "bin/uniq",
+      "bin/wc",
+      "bin/whoami"
+    ],
+    "curl": [
+      "bin/curl",
+      "lib/libcurl.so.4.8.0"
+    ],
+    "diffutils": [
+      "bin/cmp",
+      "bin/diff"
+    ],
+    "e2fsprogs": [
+      "lib/libcom_err.so.2.1"
+    ],
+    "ed": [
+      "bin/ed"
+    ],
+    "findutils": [
+      "bin/find",
+      "bin/xargs"
+    ],
+    "gc": [
+      "lib/libgc.so.1.5.6"
+    ],
+    "git": [
+      "bin/git",
+      "lib/git-core/git-remote-http",
+      "share/git-core/templates/description"
+    ],
+    "glibc": [
+      "lib/ld-linux-x86-64.so.2",
+      "lib/libc.so.6",
+      "lib/libm.so.6",
+      "lib/libmvec.so.1",
+      "lib/libresolv.so.2",
+      "lib/crt1.o",
+      "lib/crti.o",
+      "lib/crtn.o",
+      "lib/Scrt1.o",
+      "lib/libc.so",
+      "lib/libc_nonshared.a",
+      "lib/libm.so",
+      "include/",
+      "lib/locale/C.utf8/"
+    ],
+    "gmp": [
+      "lib/libgmp.so.10.5.0"
+    ],
+    "grep": [
+      "bin/grep"
+    ],
+    "guile": [
+      "lib/libguile-3.0.so.1.8.0"
+    ],
+    "gzip": [
+      "bin/gzip",
+      "bin/gunzip",
+      "bin/zcat"
+    ],
+    "keyutils": [
+      "lib/libkeyutils.so.1.10"
+    ],
+    "krb5": [
+      "lib/libgssapi_krb5.so.2.2",
+      "lib/libk5crypto.so.3.1",
+      "lib/libkrb5.so.3.3",
+      "lib/libkrb5support.so.0.1"
+    ],
+    "less": [
+      "bin/less"
+    ],
+    "libcap": [
+      "lib/libcap.so.2.78"
+    ],
+    "libffi": [
+      "lib/libffi.so.8.5.3"
+    ],
+    "libidn2": [
+      "lib/libidn2.so.0.4.0"
+    ],
+    "libnghttp2": [
+      "lib/libnghttp2.so.14.30.0"
+    ],
+    "libnghttp3": [
+      "lib/libnghttp3.so.9.9.1"
+    ],
+    "libngtcp2": [
+      "lib/libngtcp2.so.16.12.0",
+      "lib/libngtcp2_crypto_ossl.so.0.3.2"
+    ],
+    "libpsl": [
+      "lib/libpsl.so.5.3.5"
+    ],
+    "libssh2": [
+      "lib/libssh2.so.1.0.1"
+    ],
+    "libunistring": [
+      "lib/libunistring.so.5.2.2"
+    ],
+    "libxcrypt": [
+      "lib/libcrypt.so.2.0.0"
+    ],
+    "linux-api-headers": [
+      "include/"
+    ],
+    "make": [
+      "bin/make"
+    ],
+    "ncurses": [
+      "bin/clear",
+      "bin/tput",
+      "lib/libncursesw.so.6.6",
+      "share/terminfo/x/xterm-256color"
+    ],
+    "openssl": [
+      "lib/libcrypto.so.4",
+      "lib/libssl.so.4"
+    ],
+    "pcre2": [
+      "lib/libpcre2-8.so.0.16.1"
+    ],
+    "readline": [
+      "lib/libreadline.so.8.3"
+    ],
+    "sed": [
+      "bin/sed"
+    ],
+    "tar": [
+      "bin/tar"
+    ],
+    "tcc": [
+      "bin/tcc",
+      "lib/libtcc.so",
+      "lib/tcc/"
+    ],
+    "util-linux": [
+      "bin/setsid"
+    ],
+    "zlib": [
+      "lib/libz.so.1.4"
+    ],
+    "zlib-ng": [
+      "lib/libz-ng.so.2.3.3"
+    ],
+    "zstd": [
+      "lib/libzstd.so.1.6.0"
+    ]
+  },
+  "lib_symlinks": {
+    "libacl.so.1": "libacl.so.1.2.2400",
+    "libattr.so.1": "libattr.so.1.1.2600",
+    "libbrotlicommon.so.1": "libbrotlicommon.so.1.2.1",
+    "libbrotlidec.so.1": "libbrotlidec.so.1.2.1",
+    "libbrotlienc.so.1": "libbrotlienc.so.1.2.1",
+    "libcap.so.2": "libcap.so.2.78",
+    "libcom_err.so.2": "libcom_err.so.2.1",
+    "libcrypt.so.2": "libcrypt.so.2.0.0",
+    "libcurl.so.4": "libcurl.so.4.8.0",
+    "libffi.so.8": "libffi.so.8.5.3",
+    "libgc.so.1": "libgc.so.1.5.6",
+    "libgmp.so.10": "libgmp.so.10.5.0",
+    "libgssapi_krb5.so.2": "libgssapi_krb5.so.2.2",
+    "libguile-3.0.so.1": "libguile-3.0.so.1.8.0",
+    "libidn2.so.0": "libidn2.so.0.4.0",
+    "libk5crypto.so.3": "libk5crypto.so.3.1",
+    "libkeyutils.so.1": "libkeyutils.so.1.10",
+    "libkrb5.so.3": "libkrb5.so.3.3",
+    "libkrb5support.so.0": "libkrb5support.so.0.1",
+    "libncursesw.so.6": "libncursesw.so.6.6",
+    "libnghttp2.so.14": "libnghttp2.so.14.30.0",
+    "libnghttp3.so.9": "libnghttp3.so.9.9.1",
+    "libngtcp2.so.16": "libngtcp2.so.16.12.0",
+    "libngtcp2_crypto_ossl.so.0": "libngtcp2_crypto_ossl.so.0.3.2",
+    "libpcre2-8.so.0": "libpcre2-8.so.0.16.1",
+    "libpsl.so.5": "libpsl.so.5.3.5",
+    "libreadline.so.8": "libreadline.so.8.3",
+    "libssh2.so.1": "libssh2.so.1.0.1",
+    "libunistring.so.5": "libunistring.so.5.2.2",
+    "libz.so.1": "libz.so.1.4",
+    "libz-ng.so.2": "libz-ng.so.2.3.3",
+    "libzstd.so.1": "libzstd.so.1.6.0"
+  },
+  "catalog": [
+    {
+      "release": "nano@9.2",
+      "bin": "nano",
+      "files": [
+        {
+          "pkg": "nano@9.2",
+          "src": "bin/nano",
+          "dest": "nano",
+          "exec": true
+        },
+        {
+          "pkg": "file",
+          "src": "lib/libmagic.so.1.0.0",
+          "dest": "libmagic.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "bzip2",
+          "src": "lib/libbz2.so.1.0.8",
+          "dest": "libbz2.so.1.0",
+          "exec": false
+        },
+        {
+          "pkg": "xz",
+          "src": "lib/liblzma.so.5.8.5",
+          "dest": "liblzma.so.5",
+          "exec": false
+        },
+        {
+          "pkg": "zlib",
+          "src": "lib/libz.so.1.4",
+          "dest": "libz.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "zstd",
+          "src": "lib/libzstd.so.1.6.0",
+          "dest": "libzstd.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "ncurses",
+          "src": "share/terminfo/x/xterm-256color",
+          "dest": "x/xterm-256color",
+          "exec": false
+        }
+      ]
+    },
+    {
+      "release": "nano@9.3",
+      "bin": "nano",
+      "files": [
+        {
+          "pkg": "nano",
+          "src": "bin/nano",
+          "dest": "nano",
+          "exec": true
+        },
+        {
+          "pkg": "file",
+          "src": "lib/libmagic.so.1.0.0",
+          "dest": "libmagic.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "bzip2",
+          "src": "lib/libbz2.so.1.0.8",
+          "dest": "libbz2.so.1.0",
+          "exec": false
+        },
+        {
+          "pkg": "xz",
+          "src": "lib/liblzma.so.5.8.5",
+          "dest": "liblzma.so.5",
+          "exec": false
+        },
+        {
+          "pkg": "zlib",
+          "src": "lib/libz.so.1.4",
+          "dest": "libz.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "zstd",
+          "src": "lib/libzstd.so.1.6.0",
+          "dest": "libzstd.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "ncurses",
+          "src": "share/terminfo/x/xterm-256color",
+          "dest": "x/xterm-256color",
+          "exec": false
+        }
+      ]
+    },
+    {
+      "release": "jq@1.8.2",
+      "bin": "jq",
+      "files": [
+        {
+          "pkg": "jq",
+          "src": "bin/jq",
+          "dest": "jq",
+          "exec": true
+        },
+        {
+          "pkg": "jq",
+          "src": "lib/libjq.so.1.0.4",
+          "dest": "libjq.so.1",
+          "exec": false
+        },
+        {
+          "pkg": "oniguruma",
+          "src": "lib/libonig.so.5.5.0",
+          "dest": "libonig.so.5",
+          "exec": false
+        }
+      ]
+    }
+  ]
+}

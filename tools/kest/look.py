@@ -48,14 +48,7 @@ _ALLOWED_TOP_SECTIONS = frozenset({"scene", "render", "input", "audio", "pixels"
 _ALLOWED_SCENE_KEYS = frozenset(
     {"name", "description", "width", "height", "golden", "binary", "expected_serial"}
 )
-_ALLOWED_SCENE_BINARIES = frozenset({"kest-init", "kest-desktop"})
-REQUIRED_DESKTOP_SCENES = frozenset(
-    {
-        "desktop_dark_shell",
-        "desktop_live_theme_switch",
-        "desktop_launcher_and_tiling",
-    }
-)
+_ALLOWED_SCENE_BINARIES = frozenset({"kest-init"})
 _ALLOWED_RENDER_KEYS = frozenset({"mode", "bug_mode"})
 _ALLOWED_INPUT_KEYS = frozenset({"qcode", "expected_keycode"})
 _ALLOWED_AUDIO_KEYS = frozenset(
@@ -1967,8 +1960,6 @@ def cmd_look(
         for bin_name in sorted({s.binary for s in specs}):
             if bin_name == "kest-init":
                 bin_path, build_ms = tier2.build_kest_init(root)
-            elif bin_name == "kest-desktop":
-                bin_path, build_ms = tier2.build_kest_desktop(root)
             else:
                 raise ValueError(f"unsupported scene binary: {bin_name!r}")
             init_build_ms = round(init_build_ms + build_ms, 2)
@@ -2024,18 +2015,10 @@ def cmd_look(
         )
 
     total_ms = round((time.perf_counter() - t_total) * 1000.0, 2)
-    desktop_scenes_passed = len(
-        {
-            r.name
-            for r in results
-            if r.passed and r.crate == "kest-desktop" and r.name in REQUIRED_DESKTOP_SCENES
-        }
-    )
     summary = {
         "passed": not failures,
         "executed": len(results),
         "failed": len(failures),
-        "desktop_scenes_passed": desktop_scenes_passed,
         "updated": update,
         "plant_pixel_bug": plant_pixel_bug,
         "plant_audio_bug": plant_audio_bug,

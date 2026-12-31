@@ -533,3 +533,51 @@ fn ab_trial_promotion_requires_mounted_slot_and_rolls_back_on_missing_mount() {
         assert_eq!(rt.ab.pending_trial(), None);
     }
 }
+
+#[test]
+fn core_control_socket_protocol_and_scheduler_switch() {
+    use kest_init::{BootConfig, early_boot, handle_control_request, sync_scheduler_policy};
+    use kest_pal::{PowerAction, SimPal};
+
+    let mut pal = SimPal::new(101);
+    let mut rt = early_boot(&mut pal, BootConfig::default()).expect("early_boot");
+    let scx = sync_scheduler_policy(&mut pal, &mut rt);
+    assert!(scx.starts_with("enabled:") || scx == "unavailable");
+
+    let (pong, act) = handle_control_request(&mut pal, &mut rt, "PING");
+    assert_eq!(pong, "PONG");
+    assert!(act.is_none());
+
+    let (st, act) = handle_control_request(&mut pal, &mut rt, "STATUS");
+    assert!(st.starts_with("STATUS_OK "), "got {st}");
+    assert!(st.contains("sched_ext="), "got {st}");
+    assert!(act.is_none());
+
+    let (eevdf, act) = handle_control_request(&mut pal, &mut rt, "SCHED_SET eevdf");
+    assert!(eevdf.starts_with("SCHED_OK policy=eevdf"), "got {eevdf}");
+    assert!(act.is_none());
+
+    let (scx_set, act) = handle_control_request(&mut pal, &mut rt, "SCHED_SET scx");
+    assert!(scx_set.starts_with("SCHED_OK policy=scx"), "got {scx_set}");
+    assert!(act.is_none());
+
+    let (net, _) = handle_control_request(&mut pal, &mut rt, "NET_STATUS");
+    assert!(net.starts_with("NET_OK status="), "got {net}");
+
+    let (upd, _) = handle_control_request(&mut pal, &mut rt, "UPDATE_STATUS");
+    assert!(upd.starts_with("UPDATE_OK generation="), "got {upd}");
+
+    let (svcs, _) = handle_control_request(&mut pal, &mut rt, "SERVICES");
+    assert!(svcs.starts_with("SERVICES_OK count="), "got {svcs}");
+
+    let (logs, _) = handle_control_request(&mut pal, &mut rt, "LOGS 5");
+    assert!(logs.starts_with("LOGS_OK count="), "got {logs}");
+
+    let (po, act) = handle_control_request(&mut pal, &mut rt, "POWEROFF");
+    assert_eq!(po, "POWEROFF_BEGIN");
+    assert_eq!(act, Some(PowerAction::PowerOff));
+
+    let (rb, act) = handle_control_request(&mut pal, &mut rt, "REBOOT");
+    assert_eq!(rb, "REBOOT_BEGIN");
+    assert_eq!(act, Some(PowerAction::Reboot));
+}

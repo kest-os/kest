@@ -221,3 +221,193 @@ impl<P: Net> NetBackend for LinuxNetBackend<'_, P> {
         }
     }
 }
+
+/// Outcome of one-shot boot-time guest network configuration (`configure_guest_net`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestNetReport {
+    /// No non-loopback network interface exists (e.g. `--offline` session).
+    Offline,
+    /// Configured via real RFC 2131 DHCPv4 lease.
+    Online {
+        iface: String,
+        ipv4: Ipv4Cidr,
+        gateway: Ipv4Addr,
+        dns: Vec<Ipv4Addr>,
+    },
+    /// A network interface was present, but DHCPv4 did not complete in time.
+    Unavailable { iface: String, reason: String },
+}
+
+/// Persist live guest network telemetry into `StateStore`.
+fn publish_guest_net_state<P: kest_pal::Pal>(
+    pal: &mut P,
+    state: &mut kest_state::StateStore,
+    status: &str,
+    iface: &str,
+    ipv4: &str,
+    gateway: &str,
+    dns: &str,
+) {
+    use kest_state::OwnedStateValue;
+    let mut tx = state.begin();
+    let ok = (|| -> Result<()> {
+        tx.set("net.status", OwnedStateValue::Text(status.to_owned()))?;
+        tx.set("net.default_iface", OwnedStateValue::Text(iface.to_owned()))?;
+        tx.set("net.ipv4", OwnedStateValue::Text(ipv4.to_owned()))?;
+        tx.set("net.gateway", OwnedStateValue::Text(gateway.to_owned()))?;
+        tx.set("net.dns", OwnedStateValue::Text(dns.to_owned()))?;
+        Ok(())
+    })();
+    if ok.is_ok()
+        && let Err(err) = state.commit(pal, tx)
+    {
+        eprintln!("kest-net: failed to persist net state: {err}");
+    }
+}
+
+/// Configure the first non-loopback network interface at boot using pure-Rust RFC 2131 DHCPv4.
+///
+/// A missing NIC is treated as an intentional offline session (zero delay). When a NIC is
+/// present, `DhcpClient` runs a bounded DHCPv4 handshake, installs the leased IPv4 CIDR +
+/// default route via RTNETLINK, writes `/etc/resolv.conf` atomically (rolling back kernel
+/// addr/route on error), and publishes live telemetry to `kest-state` if supplied.
+pub fn configure_guest_net<P: kest_pal::Pal>(
+    pal: &mut P,
+    state: Option<&mut kest_state::StateStore>,
+) -> GuestNetReport {
+    let iface = {
+        let mut net = LinuxNetBackend::new(pal);
+        match net.list_links_live() {
+            Ok(links) => links.into_iter().find(|l| l.name != "lo"),
+            Err(err) => {
+                if let Some(st) = state {
+                    publish_guest_net_state(pal, st, "unavailable", "none", "none", "none", "none");
+                }
+                return GuestNetReport::Unavailable {
+                    iface: String::from("none"),
+                    reason: format!("{err}"),
+                };
+            }
+        }
+    };
+    let Some(link) = iface else {
+        if let Some(st) = state {
+            publish_guest_net_state(pal, st, "offline", "none", "none", "none", "none");
+        }
+        return GuestNetReport::Offline;
+    };
+
+    let name = link.name.clone();
+    match acquire_dhcp_lease(pal, &link) {
+        Ok((ipv4, gateway, dns_servers)) => {
+            let dns_str = dns_servers
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Some(st) = state {
+                publish_guest_net_state(
+                    pal,
+                    st,
+                    "online",
+                    &name,
+                    &ipv4.to_string(),
+                    &gateway.to_string(),
+                    &dns_str,
+                );
+            }
+            GuestNetReport::Online {
+                iface: name,
+                ipv4,
+                gateway,
+                dns: dns_servers,
+            }
+        }
+        Err(err) => {
+            if let Some(st) = state {
+                publish_guest_net_state(pal, st, "unavailable", &name, "none", "none", "none");
+            }
+            GuestNetReport::Unavailable {
+                iface: name,
+                reason: format!("{err}"),
+            }
+        }
+    }
+}
+
+fn random_dhcp_xid(now_ns: u64) -> u32 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(now_ns);
+    ((h.finish() as u32) ^ (now_ns as u32)) | 1
+}
+
+fn acquire_dhcp_lease<P: kest_pal::Pal>(
+    pal: &mut P,
+    link: &LinkInfo,
+) -> Result<(Ipv4Cidr, Ipv4Addr, Vec<Ipv4Addr>)> {
+    use crate::{DhcpAction, DhcpClient, DhcpConfig, DnsConfig};
+    let mut net = LinuxNetBackend::new(pal);
+    net.set_link_up(&link.name, true)?;
+    let now = net.pal.now_monotonic_ns();
+    let cfg = DhcpConfig {
+        initial_retry_ns: 250_000_000,
+        max_retry_ns: 1_000_000_000,
+        max_request_retries: 8,
+    };
+    let mut client = DhcpClient::new(link.mac, random_dhcp_xid(now), cfg);
+    let mut pending = client.start(now);
+    for _ in 0..240 {
+        match pending {
+            DhcpAction::Send(packet) => net.send_dhcp(&link.name, &packet)?,
+            DhcpAction::LeaseAcquired(lease) => {
+                let gateway = lease.router.ok_or(Error::Unavailable)?;
+                if lease.dns_servers.is_empty() {
+                    return Err(Error::Unavailable);
+                }
+                let mut dns = DnsConfig::default();
+                for server in &lease.dns_servers {
+                    dns.add_server(*server)?;
+                }
+                net.set_ipv4(&link.name, Some(lease.cidr))?;
+                if let Err(err) =
+                    net.set_default_route(Some(RouteEntry::default_via(gateway, &link.name, 100)?))
+                {
+                    let _ = net.set_ipv4(&link.name, None);
+                    return Err(err);
+                }
+                if let Err(err) = net
+                    .pal
+                    .write_atomic("/etc/resolv.conf", dns.render_resolv_conf().as_bytes())
+                {
+                    let _ = net.set_default_route(None);
+                    let _ = net.set_ipv4(&link.name, None);
+                    return Err(err);
+                }
+                return Ok((lease.cidr, gateway, lease.dns_servers));
+            }
+            _ => {}
+        }
+        net.pal.sleep_ns(15_000_000);
+        let now = net.pal.now_monotonic_ns();
+        pending = DhcpAction::None;
+        // Drain all queued UDP packets so broadcast traffic from other LAN hosts never starves retries.
+        for _ in 0..32 {
+            match net.recv_dhcp(&link.name)? {
+                Some(packet) => {
+                    let act = client.handle_packet(&packet, now);
+                    if !matches!(act, DhcpAction::None) {
+                        pending = act;
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+        if matches!(pending, DhcpAction::None) {
+            pending = client.tick(now);
+        }
+    }
+    Err(Error::TimedOut)
+}

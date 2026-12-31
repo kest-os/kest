@@ -145,3 +145,163 @@ fn cli_app_and_dev_workspace_commands() {
     let missing = run_argv(&mut ctx, &["app", "verify", "firefox"]);
     assert_eq!(missing.exit_code, 1);
 }
+
+#[test]
+fn data_driven_catalog_generations_rollback_and_corruption_detection() {
+    use kest_cli::profile::{
+        Catalog, ProfileStore, compare_versions, current_generation, generation_parent,
+        generation_profile, list_history, lock_root, parse_profile_text,
+    };
+    use kest_store::sha256_digest;
+    use std::cmp::Ordering;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    assert_eq!(compare_versions("9.2", "9.3"), Ordering::Less);
+    assert_eq!(compare_versions("9.10", "9.3"), Ordering::Greater);
+    assert_eq!(compare_versions("1.8.1", "1.8.1"), Ordering::Equal);
+
+    let tmp = std::env::temp_dir().join(format!("kest-cli-prof-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let cat_dir = tmp.join("catalog");
+    let user_root = tmp.join("user");
+    let launcher = tmp.join("kest-launcher");
+    fs::create_dir_all(&cat_dir).unwrap();
+    fs::write(&launcher, b"#!/bin/sh\n").unwrap();
+
+    let b92 = b"#!/bin/sh\necho nano-9.2\n";
+    let b93 = b"#!/bin/sh\necho nano-9.3\n";
+    let blib = b"fake-shared-lib-bytes";
+    let bjq = b"#!/bin/sh\necho jq-1.8\n";
+    let h92 = sha256_digest(b92).to_hex();
+    let h93 = sha256_digest(b93).to_hex();
+    let hlib = sha256_digest(blib).to_hex();
+    let hjq = sha256_digest(bjq).to_hex();
+    fs::write(cat_dir.join(&h92), b92).unwrap();
+    fs::write(cat_dir.join(&h93), b93).unwrap();
+    fs::write(cat_dir.join(&hlib), blib).unwrap();
+    fs::write(cat_dir.join(&hjq), bjq).unwrap();
+
+    let manifest = format!(
+        "# release\tbin\trel_path\tsha256\texec\n\
+         nano@9.2\tnano\tnano\t{h92}\t1\n\
+         nano@9.2\tnano\tlibfake.so.1\t{hlib}\t0\n\
+         nano@9.3\tnano\tnano\t{h93}\t1\n\
+         nano@9.3\tnano\tlibfake.so.1\t{hlib}\t0\n\
+         jq@1.8\tjq\tjq\t{hjq}\t1\n"
+    );
+    fs::write(cat_dir.join("manifest.tsv"), manifest).unwrap();
+
+    let catalog = Catalog::load(&cat_dir).unwrap();
+    assert_eq!(catalog.latest_for("nano").unwrap().release, "nano@9.3");
+    assert_eq!(
+        parse_profile_text(&catalog, "nano@9.2\njq@1.8\n").unwrap(),
+        vec![String::from("jq@1.8"), String::from("nano@9.2")]
+    );
+    assert!(parse_profile_text(&catalog, "nano@9.2\nnano@9.3\n").is_err());
+
+    let _guard = lock_root(&user_root).unwrap();
+    let mut store = ProfileStore::open(user_root.clone(), launcher).unwrap();
+    assert_eq!(current_generation(&user_root).unwrap(), 0);
+
+    // Gen 1: install nano@9.2
+    let g1 = store
+        .activate(&catalog, 0, &[String::from("nano@9.2")], false)
+        .unwrap();
+    assert_eq!(g1, 1);
+    assert_eq!(current_generation(&user_root).unwrap(), 1);
+    assert_eq!(
+        generation_profile(&user_root, &catalog, g1).unwrap(),
+        vec![String::from("nano@9.2")]
+    );
+
+    // Gen 2: upgrade nano@9.3 + add jq@1.8 (multi-package profile!)
+    let g2 = store
+        .activate(
+            &catalog,
+            g1,
+            &[String::from("jq@1.8"), String::from("nano@9.3")],
+            false,
+        )
+        .unwrap();
+    assert_eq!(g2, 2);
+    assert_eq!(generation_parent(&user_root, g2).unwrap(), 1);
+    store
+        .verify_generation(
+            &catalog,
+            g2,
+            &[String::from("jq@1.8"), String::from("nano@9.3")],
+        )
+        .unwrap();
+
+    // Tamper with execute bit -> verify MUST catch it!
+    let nano_bin = user_root.join("g/2/files/nano/nano");
+    fs::set_permissions(&nano_bin, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        store
+            .verify_generation(
+                &catalog,
+                g2,
+                &[String::from("jq@1.8"), String::from("nano@9.3")]
+            )
+            .is_err()
+    );
+
+    // Roll back to Gen 1 (still intact and verified!)
+    let prev = generation_parent(&user_root, g2).unwrap();
+    let prev_prof = generation_profile(&user_root, &catalog, prev).unwrap();
+    store.verify_generation(&catalog, prev, &prev_prof).unwrap();
+    store.switch_generation(prev).unwrap();
+    assert_eq!(current_generation(&user_root).unwrap(), 1);
+
+    let hist = list_history(&user_root, &catalog, 1).unwrap();
+    assert_eq!(hist.len(), 2);
+    assert_eq!(hist[0], (1, String::from("nano@9.2")));
+    assert_eq!(hist[1], (0, String::from("empty")));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn user_settings_use_transactional_kest_state() {
+    use kest_cli::session::{delete_setting, get_setting, list_settings, set_setting};
+    use std::fs;
+
+    let tmp = std::env::temp_dir().join(format!("kest-cli-state-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+
+    // Default editor when unset is nano.
+    assert_eq!(get_setting(&tmp, "editor").unwrap(), "nano");
+    // Invalid editor rejected.
+    assert!(set_setting(&tmp, "editor", "emacs").is_err());
+    // Transactional commit + readback.
+    assert_eq!(set_setting(&tmp, "editor", "ed").unwrap(), "ed");
+    assert_eq!(get_setting(&tmp, "editor").unwrap(), "ed");
+    assert_eq!(set_setting(&tmp, "theme.mode", "dark").unwrap(), "dark");
+    let listed = list_settings(&tmp, None).unwrap();
+    assert!(listed.iter().any(|(k, v)| k == "editor" && v == "ed"));
+    assert!(listed.iter().any(|(k, v)| k == "theme.mode" && v == "dark"));
+    delete_setting(&tmp, "editor").unwrap();
+    assert_eq!(get_setting(&tmp, "editor").unwrap(), "nano");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn catalog_rejects_path_traversal_in_pkg_and_bin_names() {
+    use kest_cli::profile::Catalog;
+    use std::path::PathBuf;
+
+    let h = "a".repeat(64);
+    for bad in [
+        format!("nano@9.3\t/tmp/pwn\tnano\t{h}\t1\n"),
+        format!("nano@9.3\t../pwn\tnano\t{h}\t1\n"),
+        format!("../evil@1.0\tevil\tevil\t{h}\t1\n"),
+        format!("evil@1.0\tevil\t../evil\t{h}\t1\n"),
+    ] {
+        assert!(
+            Catalog::parse(PathBuf::from("/cat"), &bad).is_err(),
+            "should reject: {bad}"
+        );
+    }
+}

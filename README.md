@@ -1,41 +1,78 @@
 # Kest
 
-**Kest is a clean, fast, modern operating system.** The system core, desktop compositor,
-security model, and configuration store are designed together as one cohesive Rust
-codebase with strict architectural boundaries and reproducible verification.
+**Kest is a clean, fast, modern operating system built from first principles.**
+Its core OS spine — PID 1 supervisor, transactional state store, immutable A/B storage,
+capability sandbox, pure-Rust networking, pure-Rust BPF `sched_ext` scheduler, unified
+CLI, and UEFI disk installer — is written in strict, zero-dependency Rust behind one
+narrow Platform Abstraction Layer (`kest-pal`).
 
-## Architecture at a Glance
+## Kest Core 0.1 at a Glance
 
-- **Userspace:** Written from scratch in strict, low-dependency Rust (~20k–60k LOC target)
-  with no systemd, D-Bus, X11, GTK/Qt, or legacy shell glue.
-- **Kernel strategy:** Runs above a thin, externally pinned minimal Linux kernel behind a
-  narrow Platform Abstraction Layer (`kest-pal`) for immediate hardware support and Linux
-  application compatibility, while keeping the entire OS portable to a clean-slate Kest
-  kernel long term.
-- **Desktop:** Custom GPU-accelerated Wayland compositor (`DRM/KMS` + `GBM` + Vulkan/GLES)
-  with an in-process shell (bar, launcher, notifications, settings, lock screen,
-  permission prompts) and GPU-native terminal.
-- **Storage & apps:** Immutable A/B base OS (`/system` on EROFS + `dm-verity`) with
-  persistent `/data` and content-addressed, capability-sandboxed Linux applications
-  (Landlock + seccomp + namespaces) decoupled from the base image.
-- **Target platforms:** `x86_64` KVM virtual machines for development and CI, and the
-  **Dell Latitude 5420** (Intel Tiger Lake, Iris Xe, Intel Wi-Fi 6, Intel SOF audio,
-  I2C HID touchpad, S0ix sleep) as the Tier-1 reference laptop.
+- **10 zero-dependency Rust crates (~20k LOC):** `kest-proto`, `kest-pal`, `kest-state`,
+  `kest-store`, `kest-cap`, `kest-init`, `kest-net`, `kest-apps`, `kest-cli`, and
+  `kest-installer`. Zero third-party Rust dependencies (`0/25` direct, `0/120` transitive),
+  and **100% of `unsafe` isolated inside `kest-pal`**.
+- **External pinned minimal Linux kernel (`6.18.71`) + `kest_scx`:** Linux runs strictly
+  as a replaceable hardware-driver and syscall engine beneath `kest-pal`, paired with our
+  pure-Rust BPF `sched_ext` scheduler (`kest_scx`, switchable live via `kest sched`).
+- **Immutable `/system` + persistent `/data` + transactional tools:** Read-only EROFS
+  `/system` with atomic A/B rollback, persistent `/data` ext4, transactional `kest-state`
+  configuration, and a content-addressed offline tool catalog (`kest install/update/rollback/verify`).
+- **Declarative, verified userland (`packages/core.json`):** 51 pinned upstream POSIX and
+  developer packages verified by SHA-256 + Arch Linux maintainer GPG signatures and audited
+  for complete ELF `DT_NEEDED` closure at build time — assembled into a **29 MiB** byte-for-byte reproducible KVM release (alongside an OVMF-verified UEFI GPT + `kest-install` disk-installer proof via `./kest image`).
+- **No systemd, no D-Bus, no `sudo`:** Unprivileged `dev` communicates cleanly with PID 1
+  over `/run/kest-init.sock` (`kest diag`, `kest sched`, `kest net`, `kest logs`, `kest poweroff`).
 
-## Status
+## Try Kest Core 0.1
 
-Phases 0–4 software & tooling are complete (**17 zero-dependency Rust crates**,
-`./kest image` bootable UEFI USB builder, `kest-install` NVMe A/B installer,
-Dell Latitude 5420 hardware/firmware manifest & [HIL checklist](docs/HARDWARE_LATITUDE_5420.md)).
-Ready for bare-metal flashing on the **Dell Latitude 5420** and **Phase 5 — Performance
-& Benchmarking**!
+### From a Release Archive (`x86_64` Linux with `/dev/kvm`, QEMU, Python 3.9+)
+
+```sh
+curl -fsSLO https://github.com/kest-os/kest/releases/download/v0.1.0/kest-core-0.1.0-x86_64.tar.gz
+curl -fsSLO https://github.com/kest-os/kest/releases/download/v0.1.0/kest-core-0.1.0-x86_64.tar.gz.sha256
+sha256sum -c kest-core-0.1.0-x86_64.tar.gz.sha256
+tar xzf kest-core-0.1.0-x86_64.tar.gz && cd kest-core-0.1.0-x86_64
+./kest
+```
+
+### From Source
+
+```sh
+git clone https://github.com/kest-os/kest && cd kest
+./kest check && SEED=42 ./kest sim
+./kest run
+```
+
+## Measured Performance (`./kest bench --runs 3`, rev `d8af6f426aff`)
+
+Head-to-head on identical KVM hardware (`2 vCPU, 512M RAM, virtio-blk + virtio-rng`) against
+pinned Ubuntu 24.04 LTS (`release-20261211`):
+
+| Metric | Kest Core 0.1 | Ubuntu 24.04 LTS | Delta |
+| --- | --- | --- | --- |
+| Cold boot to ready (direct `-kernel` KVM) | **115.6 ms** | 1,993.7 ms | **17.2× faster** (-94.2%) |
+| Cold boot via full OVMF UEFI (`./kest image`) | **540.4 ms** | — | Full UKI + GPT + `kest_scx` |
+| Guest RAM used at ready (`MemTotal - Avail`) | **27.1 MB** | 147.6 MB | **5.5× smaller** (-81.7%) |
+| Core IPC RTT (live KVM, `n=200`) | **1.10 µs** p50 (`6.37 µs` p99) | — | Framed `kest-pal` IPC |
+| `StateStore` durable commit (`n=100`) | **5 µs** p50 (`10 µs` p99) | — | CRC-32 + A/B atomic `fsync` |
+| Contended wakeup p99 (`kest_scx` vs EEVDF) | **52 µs** (`kest_scx`) | 12,147 µs (EEVDF) | **233.6× lower p99** |
+| Workspace incremental / clean build | **0.028 s** / **1.65 s** | — | 10 crates, 0 third-party deps |
+| Reproducible Core 0.1 release tarball | **29 MiB** | — | Byte-for-byte identical SHA-256 |
+
+## What's Next — Kest 0.2 (Opinionated Sway Desktop)
+
+Kest 0.2 builds a super coherent, opinionated, keyboard-first desktop environment on top of
+upstream **Sway + wlroots + Mesa/Vulkan** — giving real hardware GPU acceleration and
+unmodified Wayland applications (Firefox, editors, dev toolchains) on Day 1, while **Kest
+owns the coherence layer**: `kest-state` as the single transactional source of truth for
+themes, typography, bar, launcher, terminal, notifications, and keybindings (zero fragile
+dotfile-patching scripts), backed by A/B EROFS rollback, `kest-cap` app sandboxes,
+`kest_scx` latency scheduling, and bare-metal **Dell Latitude 5420** enablement.
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate boundaries, storage/security
-  model, and hardware targets.
-- [ROADMAP.md](ROADMAP.md) — Ordered milestones and objective completion criteria.
-- [docs/VERIFICATION.md](docs/VERIFICATION.md) — Build tooling (`./kest`), 4-tier
-  verification ladder, crate contracts, and benchmarking.
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Engineering standards, coding rules, and review
-  policy.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers, crate contracts, vertical integration strategy, and 0.2 desktop design.
+- [ROADMAP.md](ROADMAP.md) — Versioned milestones (`0.1 Core`, `0.2 Sway Desktop`, `0.3+ Vertical Integration & Kernel`).
+- [docs/VERIFICATION.md](docs/VERIFICATION.md) — `./kest` CLI, 4-tier verification ladder, Core release pipeline, and benchmarks.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — First-principles engineering standards and review policy.

@@ -5,7 +5,7 @@
 max_direct_deps = 25
 # Hard cap on total resolved third-party crates (direct + transitive).
 max_transitive_deps = 120
-# Framework bloat banned from Kest core (Law 3).
+# Framework bloat banned from Kest core.
 banned_crates = [
   "tokio",
   "async-std",
@@ -31,11 +31,4 @@ max_contract_lines = 80
 # and every occurrence must have an adjacent `// SAFETY: <reason>` comment.
 allowlist = [
   "crates/kest-pal/src/**",
-  "crates/kest-gfx/src/ffi/**",
-  "crates/kest-gfx/src/vulkan/**",
-  "crates/kest-gfx/src/drm/**",
-  "crates/kest-wayland/src/shm/**",
-  "crates/kest-wayland/src/ffi/**",
-  "crates/kest-term/src/pty/**",
-  "crates/kest-term/src/shm/**",
 ]

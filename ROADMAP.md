@@ -1,133 +1,76 @@
 # Roadmap
 
-Work always targets the lowest unfinished phase (or a broken/flaky invariant in an
-earlier phase). Every phase ends with objective, machine-verified proof: deterministic
-simulations, KVM integration/visual/audio checks, real hardware boots, or head-to-head
-benchmarks against stock Linux.
+Work always targets the lowest unfinished release milestone (or any broken/flaky invariant).
+Every milestone ends with objective, machine-verified proof: deterministic simulation, live KVM
+and UEFI integration tests, reproducible release builds, or head-to-head benchmarks against
+stock Linux.
 
 ---
 
-## Phase 0 — Build & Verification
+## Kest 0.1 — Core OS (Current Release)
 
-Establish the build, testing, and benchmarking infrastructure before OS features:
-- Minimal Rust workspace (`Cargo.toml`, strict lints, dependency cap, `CONTRACT.md`
-  template).
-- `./kest` CLI implementing the 4-tier verification ladder:
-  - `./kest check` (Tier 0, <2s): compile, clippy, crate-count cap, `kest-pal` boundary,
-    per-crate LOC budgets.
-  - `./kest sim` (Tier 1, <5s): host deterministic simulation runner.
-  - `./kest test` & `./kest look` (Tier 2, <15s): direct `-kernel` KVM boot, snapshot
-    forking, visual/audio scene runner, automatic panic/crash diagnostics.
-  - `./kest bench` & `./kest profile` (Tier 3): automated side-by-side comparison against
-    a pinned Ubuntu 24.04 LTS VM on identical KVM hardware.
-- External pinned minimal Linux kernel build (`kernel/kernel.lock`, `kernel/Kconfig.kest`),
-  content-addressed and cached across worktrees and CI.
-- Fast GitHub CI + merge queue (<3 min end-to-end) and `./kest land`.
+Deliver a clean, fast, reproducible, independently usable `x86_64` developer OS with zero
+graphics in Core:
 
-**Exit criteria:** Editing a Rust file compiles natively in <2s, the pinned Linux kernel
-and Kest init stub boot under KVM in <1s, Tiers 0–3 pass cleanly, and PRs land through CI
-and the merge queue.
+- **10 zero-dependency Rust Core crates (~20k LOC):** `kest-proto`, `kest-pal` (sole crate
+  with `unsafe` + pure-Rust BPF `kest_scx`), `kest-state`, `kest-store`, `kest-cap`,
+  `kest-init`, `kest-net`, `kest-apps`, `kest-cli`, `kest-installer`.
+- **Real Core runtime:** Kest PID 1 boots in ~115 ms in KVM, attaches `kest_scx` (safe EEVDF
+  fallback), configures networking via pure-Rust RFC 2131 DHCPv4, exposes `/run/kest-init.sock`,
+  and supervises an unprivileged `dev` (UID 1000) Bash session on read-only EROFS `/system` +
+  persistent `/data` ext4.
+- **Unified `/usr/bin/kest` CLI:** Transactional `kest-state` settings (`get`/`set`/`delete`/`config`),
+  data-driven content-addressed tool profiles (`available`/`install`/`update`/`remove`/`rollback`/`plan`/`apply`/`verify`
+  with `nano@9.2`, `nano@9.3`, `jq@1.8.2`), and unprivileged PID 1 controls (`diag`, `sched`,
+  `net`, `services`, `logs`, `poweroff`, `reboot`).
+- **Reproducible release & UEFI installer:** Single declarative GPG+SHA-256 package manifest
+  (`packages/core.json`), byte-for-byte reproducible 29 MiB KVM release tarball (`./kest core release`),
+  GPL source provenance archive, and OVMF-verified bootable UEFI GPT A/B disk image + live
+  `kest-install` (`./kest image --verify-uefi --verify-install`).
 
----
-
-## Phase 1 — Core OS & Boot
-
-Build PID 1, system state, storage durability, and capability sandboxing from scratch:
-- `kest-proto` + `kest-pal` (`LinuxPal` and `SimPal`).
-- `kest-init` (PID 1 supervisor, early mount, structured logging, clean power-off).
-- `kest-state` (single transactional config/state store with atomic writes and live
-  subscriptions).
-- `kest-store` (read-only EROFS base image + persistent `/data` with <1s write durability
-  and atomic A/B rollback).
-- `kest-cap` (capability sandbox using namespaces, Landlock, and seccomp, verified by
-  negative escape tests attempting unauthorized file, network, and namespace access).
-
-**Exit criteria:** Kest cold-boots to an interactive shell in **<500 ms** under KVM,
-survives 10,000 simulated power cuts and crash loops in `./kest sim`, survives real
-`SIGKILL` QEMU power-cut tests without losing data saved >1s prior, and passes all
-sandbox escape tests.
+**Release proof:** From a fresh download, boot in KVM, verify `kest_scx` + DHCPv4 + read-only
+`/system`, clone a real C project over HTTPS, edit it, build it (`make CC=cc`), run its tests,
+exercise `kest` settings/scheduler/catalog rollback, power off cleanly (`kest poweroff`), reboot
+offline, and continue working with zero data loss.
 
 ---
 
-## Phase 2 — GPU Compositor, Shell & Terminal
+## Kest 0.2 — Opinionated Sway Desktop & Bare-Metal Laptop
 
-Implement the entire graphics and desktop stack in Rust:
-- `kest-wayland` (custom minimal Wayland server generated from protocol XML).
-- `kest-gfx` (GPU-accelerated renderer via DRM/KMS + GBM + Vulkan/GLES targeting
-  `virtio-gpu` in QEMU and Intel Iris Xe on bare metal).
-- `kest-compositor` (window tiling/floating, workspaces, smooth animations, HiDPI/scaling,
-  window resize, native clipboard history, screenshots).
-- `kest-shell` (in-process bar, launcher, notifications, wallpaper, keybinding guide,
-  quick settings, lock screen, permission prompts — light/dark themes with automated WCAG
-  contrast enforcement).
-- `kest-term` (GPU-native terminal emulator).
+Build a super coherent, opinionated, keyboard-first desktop environment (Omarchy-level taste and
+ergonomics built on top of a real transactional OS core) while keeping Core independently usable:
 
-**Exit criteria:** `./kest run` opens a GPU-accelerated desktop in <1s, all theme and
-setting changes render on the next frame with zero process restarts, and all visual scenes
-in `./kest look` pass deterministically.
+- **Sway + wlroots + Mesa/Vulkan desktop layer:** Real hardware GPU acceleration (`virtio-gpu`
+  in KVM, Intel Iris Xe on Dell Latitude 5420) and unmodified Linux Wayland applications
+  (Firefox, Neovim/editors, Ghostty/foot, full dev toolchains) on Day 1.
+- **Transactional coherence engine (`kest-state` -> Desktop):** One typed, rollback-safe state
+  store owns theme, palette, typography, gaps, bar, launcher, notifications, outputs, and
+  keybindings — compiling configs atomically and live-reloading Sway + desktop components with
+  zero fragile bash dotfile scripts.
+- **Real audio & Wi-Fi controls:** Minimal PipeWire audio backend (`kest-audio`) and `kest-net`
+  Wi-Fi 6 (`iwlwifi`) + volume/brightness/battery/S0ix sleep controls surfaced in `kest` CLI
+  and the desktop bar.
+- **Sandboxed real apps (`kest-cap`):** Browsers and untrusted desktop apps run under Landlock +
+  seccomp + namespaces; developer workspaces run natively at full speed.
+- **Bare-metal Dell Latitude 5420 enablement:** Flash UEFI image, install to NVMe via
+  `kest-install`, and pass the full unplugged HIL checklist (`docs/HARDWARE_LATITUDE_5420.md`).
 
----
-
-## Phase 3 — Applications, Networking & Audio
-
-Make Kest viable for everyday desktop and development workflows under KVM:
-- `kest-apps` (content-addressed sandboxed Linux app bundles and native developer
-  workspaces).
-- `kest-net` (wired/VM networking, DNS, zero-config connectivity) + `kest-audio`
-  (isolated minimal PipeWire backend, volume controls, automated audio tone verification).
-- Real applications (Firefox, a code editor such as VS Code or Neovim, and developer
-  toolchains: `git`, `rustc`/`cargo`, `clang`, `python`) running natively with GPU
-  acceleration and audio, surviving atomic OS updates intact.
-
-**Exit criteria:** Complete a 7-day continuous desktop and development soak with zero data
-loss across atomic OS updates (files, browser state, settings, and installed apps all
-preserved).
+**Exit criteria:** Daily-drive Kest 0.2 unplugged on the Dell Latitude 5420 (and in KVM) with
+hardware GPU acceleration, Wi-Fi 6, audio, multi-touch input, S0ix sleep/resume, instant atomic
+theme switching, and zero data loss across A/B OS updates.
 
 ---
 
-## Phase 4 — Reference Laptop Enablement (Dell Latitude 5420)
+## Kest 0.3+ — Progressive Vertical Integration & Benchmarking
 
-Bring Kest onto bare-metal hardware:
-- Bootable UEFI USB image and safe NVMe A/B installer for the **Dell Latitude 5420**.
-- Full hardware enablement: Intel Iris Xe GPU acceleration and display scaling, Intel
-  AX201/AX210 Wi-Fi 6 and Bluetooth, Intel SOF speakers/microphone/headphone jack,
-  I2C HID Precision touchpad multi-touch gestures, brightness/volume media keys, battery
-  reporting, and low-power S0ix (`s2idle`) sleep/resume.
-- Repeatable bare-metal Hardware-in-the-Loop (HIL) verification checklist.
+Once Kest is a rock-solid daily driver:
 
-**Exit criteria:** Kest runs reliably unplugged on the Dell Latitude 5420 with hardware
-GPU acceleration, Wi-Fi 6, audio, multi-touch input, and stable S0ix sleep/resume.
-
----
-
-## Phase 5 — Performance & Benchmarking
-
-Drive measurable improvements via `./kest bench` and `./kest profile` against stock Linux
-(Ubuntu 24.04 LTS / Arch) on identical KVM and Dell Latitude 5420 hardware:
-- Cold boot to desktop, wake from sleep, idle RAM, disk footprint, and power draw.
-- Input-to-photon latency, p99 compositor frame time, and application launch latency.
-- Custom `sched_ext` scheduler, `io_uring` I/O, IPC round-trip latency, and storage
-  throughput.
-- Hardware matrix expansion and smooth installation for external users.
-
-**Exit criteria:** Kest measurably outperforms stock Linux across boot time, idle memory,
-base image footprint, frame latency, and power efficiency on identical hardware.
-
----
-
-## Phase 6 — Clean-Slate Kernel Transition
-
-Once Kest userspace is mature and battle-tested above `kest-pal`:
-- Implement a clean-slate, memory-safe Rust kernel behind the existing `kest-pal`
-  interface (with a Linux syscall ABI lane for third-party applications and an optional
-  minimal driver microVM where needed).
-- Migrate subsystem by subsystem against the same simulation, KVM, visual/audio, and
-  benchmark suites, cutting over only where Kest's kernel matches or beats Linux.
-
----
-
-## Deferred
-
-- Supporting a wide laptop matrix before the Dell Latitude 5420 target is solid.
-- Building a custom web browser engine.
-- Starting the clean-slate kernel before Phases 1–5 deliver a daily-usable OS.
+- Expand hardware support beyond the Dell Latitude 5420 baseline.
+- Drive continuous head-to-head improvements via `./kest bench` vs stock Linux (boot time, idle
+  RAM, image footprint, `kest_scx` latency, power efficiency).
+- Replace upstream components (audio/net helpers, desktop shell components, or a custom Wayland
+  compositor) **only** where our Rust implementation measurably beats upstream on real usability
+  and benchmarks.
+- **Long-term (Stage 3):** Implement a clean-slate, memory-safe Rust kernel behind the existing
+  `kest-pal` interface (with a Linux syscall ABI lane for third-party applications), cutting over
+  subsystem by subsystem against the same simulation, KVM, and benchmark suites.

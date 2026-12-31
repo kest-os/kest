@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bench;
 pub mod boot;
+pub mod core_mode;
 pub mod log;
 pub mod scene;
 pub mod shell;
@@ -21,6 +23,10 @@ pub use boot::{
     BootConfig, BootMode, BootSummary, DEFAULT_FLUSH_INTERVAL_NS, DEFAULT_INIT_PROGRAM,
     DEFAULT_SHUTDOWN_GRACE_NS, InitRuntime, SANDBOX_PROBE_ALLOWED_DIR, clean_shutdown, early_boot,
     poll_power_button, prepare_shutdown, register_default_sandbox_profile,
+};
+pub use core_mode::{
+    INIT_CONTROL_SOCKET, handle_control_request, run_core_console, run_core_pid1,
+    sync_scheduler_policy,
 };
 pub use log::{
     DEFAULT_LOG_CAPACITY, LogEntry, LogLevel, LogRing, MAX_LOG_CAPACITY, MAX_LOG_COMPONENT_BYTES,

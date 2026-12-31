@@ -189,6 +189,32 @@ pub fn handle_pid1_command<P: Pal, E: SystemEnv>(
         "state" => handle_state(pal, rt, rest),
         "store" => handle_store(pal, rt, rest),
         "sandbox-check" => handle_sandbox_check_sync(pal, rt, rest),
+        "bench_core" => {
+            let iters = rest.parse::<usize>().unwrap_or(200).clamp(10, 1000);
+            match crate::bench::run_bench_core(iters, pal) {
+                Ok(msg) => msg,
+                Err(e) => format!("ERR bench: {e}"),
+            }
+        }
+        "bench_scx" => match crate::bench::run_bench_scx(pal) {
+            Ok(msg) => msg,
+            Err(e) => format!("ERR bench: {e}"),
+        },
+        "scx_status" => {
+            let s = pal
+                .sched_ext_state()
+                .unwrap_or_else(|_| String::from("unavailable"));
+            format!("SCX_STATUS sched_ext={s}")
+        }
+        "scx_attach" => match pal.attach_sched_ext() {
+            Ok(s) => format!("SCX_ATTACH_OK sched_ext={s}"),
+            Err(e) => format!("ERR scx: {e}"),
+        },
+        "scx_detach" => match pal.detach_sched_ext() {
+            Ok(()) => String::from("SCX_DETACH_OK sched_ext=disabled"),
+            Err(e) => format!("ERR scx: {e}"),
+        },
+        "pty_exec" | "exec" => handle_exec_command(rest),
         "poweroff" | "reboot" => {
             let (act, tag) = if cmd_raw.eq_ignore_ascii_case("poweroff") {
                 (PowerAction::PowerOff, "POWEROFF_BEGIN")
@@ -976,5 +1002,66 @@ pub fn run_pid1_main_loop<E: SystemEnv>(mut pal: LinuxPal, rt: InitRuntime, env:
 
     loop {
         thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn handle_exec_command(rest: &str) -> String {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const MAX_EXEC_OUTPUT_BYTES: usize = 800;
+    const EXEC_TIMEOUT_SECS: u64 = 15;
+
+    let parts: Vec<&str> = rest.split_ascii_whitespace().collect();
+    let Some((prog, args)) = parts.split_first() else {
+        return String::from("ERR pty: missing program");
+    };
+    if !prog.starts_with('/') {
+        return String::from("ERR pty: program must be absolute path");
+    }
+    let mut child = match Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("ERR pty: {e}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(EXEC_TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return String::from("ERR pty: timed out");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return format!("ERR pty: {e}"),
+        }
+    };
+    let mut out_bytes = Vec::with_capacity(MAX_EXEC_OUTPUT_BYTES);
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout
+            .take(MAX_EXEC_OUTPUT_BYTES as u64)
+            .read_to_end(&mut out_bytes);
+    }
+    let remaining = MAX_EXEC_OUTPUT_BYTES.saturating_sub(out_bytes.len());
+    if remaining > 0
+        && let Some(stderr) = child.stderr.take()
+    {
+        let _ = stderr.take(remaining as u64).read_to_end(&mut out_bytes);
+    }
+    let single_line = String::from_utf8_lossy(&out_bytes).replace(['\r', '\n'], " ");
+    let trimmed = single_line.trim();
+    if status.success() {
+        format!("PTY_OK {trimmed}")
+    } else {
+        format!("ERR pty: exit={:?} {trimmed}", status.code())
     }
 }
