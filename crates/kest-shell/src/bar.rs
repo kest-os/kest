@@ -24,6 +24,10 @@ pub struct SystemStatus {
     pub network_label: String,
     /// Master audio output volume percentage (`0..=100`).
     pub volume_pct: u8,
+    /// Optional active scheduler badge (e.g., `"SCX"`, `"EEVDF"`).
+    pub sched_label: Option<String>,
+    /// Optional live guest RAM used in MiB.
+    pub ram_used_mb: Option<u32>,
 }
 
 impl Default for SystemStatus {
@@ -34,6 +38,8 @@ impl Default for SystemStatus {
             battery_charging: false,
             network_label: String::from("Net"),
             volume_pct: 75,
+            sched_label: None,
+            ram_used_mb: None,
         }
     }
 }
@@ -47,10 +53,18 @@ impl SystemStatus {
         }
     }
 
-    /// Format a compact system telemetry summary (`Net`, `Vol`, `Bat`).
+    /// Format a compact system telemetry summary (`SCX`, `RAM`, `Net`, `Vol`, `Bat`).
     pub fn summary_chip(&self) -> String {
         let vol = self.volume_pct.min(100);
-        let mut parts = Vec::with_capacity(3);
+        let mut parts = Vec::with_capacity(5);
+        if let Some(sched) = &self.sched_label
+            && !sched.is_empty()
+        {
+            parts.push(sched.clone());
+        }
+        if let Some(ram_mb) = self.ram_used_mb {
+            parts.push(format!("{ram_mb}M"));
+        }
         if !self.network_label.is_empty() {
             parts.push(self.network_label.clone());
         }

@@ -232,8 +232,9 @@ fn run_interactive_loop(
         let now_ns = pal.now_monotonic_ns();
         if now_ns.saturating_sub(last_tick_ns) >= IDLE_TICK_INTERVAL_NS {
             last_tick_ns = now_ns;
-            session.update_battery_status(pal);
-            if session.tick_idle(pal) {
+            let tel_changed = session.update_system_telemetry(pal);
+            let idle_changed = session.tick_idle(pal);
+            if tel_changed || idle_changed {
                 dirty = true;
             }
         }
@@ -278,20 +279,27 @@ fn main() {
         }
     };
 
+    let interactive = is_interactive_mode();
+    if interactive {
+        session.set_deterministic_mode(false);
+    }
+    let sched_ext = session.sync_scheduler_policy(&mut pal);
+    let _ = session.update_system_telemetry(&pal);
+
     if let Err(err) = session.render_to_renderer(&mut renderer, &pal) {
         emit_line(&format!("KEST_INIT_ERROR frame0: {err}"));
         return;
     }
 
     emit_line(&format!(
-        "{DESKTOP_READY_PREFIX} session_id={} backend={backend} width={width} height={height} theme={} restarts={}",
+        "{DESKTOP_READY_PREFIX} session_id={} backend={backend} width={width} height={height} theme={} restarts={} sched_ext={sched_ext}",
         session.session_id(),
         theme_label(session.theme_mode()),
         session.restarts(),
     ));
     emit_line(INIT_READY_BANNER);
 
-    if is_interactive_mode() {
+    if interactive {
         run_interactive_loop(&mut pal, &mut session, &mut renderer, &mut mounts);
     } else {
         run_serial_loop(&mut pal, &mut session, &mut renderer, &mut mounts);

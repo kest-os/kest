@@ -498,6 +498,19 @@ fn handle_serial_command_inner<P: Storage + Clock + Net + Ipc + Power>(
         });
     }
 
+    if trimmed == "SCX_STATUS" {
+        let raw = pal
+            .sched_ext_state()
+            .unwrap_or_else(|_| String::from("unavailable"));
+        let clean = raw.split_whitespace().collect::<Vec<_>>().join("_");
+        let st = if clean.is_empty() {
+            String::from("unavailable")
+        } else {
+            clean
+        };
+        return Some(CommandOutcome::single(format!("SCX_OK state={st}")));
+    }
+
     if trimmed == "SCX_ATTACH" {
         return Some(match pal.attach_sched_ext() {
             Ok(st) => CommandOutcome::single(format!("SCX_OK state={st}")),
@@ -924,23 +937,35 @@ fn measure_contended_wakeup<P: Clock>(pal: &mut P, samples: usize) -> (u64, u64)
     (pct(50), pct(99))
 }
 
-struct ScxDetachGuard<'a, P: Power> {
+struct ScxRestoreGuard<'a, P: Power> {
     pal: &'a mut P,
+    restore_attached: bool,
 }
 
-impl<P: Power> Drop for ScxDetachGuard<'_, P> {
+impl<P: Power> Drop for ScxRestoreGuard<'_, P> {
     fn drop(&mut self) {
-        let _ = self.pal.detach_sched_ext();
+        if self.restore_attached {
+            let _ = self.pal.attach_sched_ext();
+        } else {
+            let _ = self.pal.detach_sched_ext();
+        }
     }
 }
 
 fn run_bench_scx<P: Clock + Power>(pal: &mut P) -> kest_proto::Result<String> {
-    let _ = pal.detach_sched_ext();
-    let (eevdf_p50, eevdf_p99) = measure_contended_wakeup(pal, 40);
-    let st = pal.attach_sched_ext()?;
-    let scx_guard = ScxDetachGuard { pal };
-    let (scx_p50, scx_p99) = measure_contended_wakeup(scx_guard.pal, 40);
-    drop(scx_guard);
+    let was_attached = pal
+        .sched_ext_state()
+        .map(|s| s.starts_with("enabled:"))
+        .unwrap_or(false);
+    let guard = ScxRestoreGuard {
+        pal,
+        restore_attached: was_attached,
+    };
+    let _ = guard.pal.detach_sched_ext();
+    let (eevdf_p50, eevdf_p99) = measure_contended_wakeup(guard.pal, 40);
+    let st = guard.pal.attach_sched_ext()?;
+    let (scx_p50, scx_p99) = measure_contended_wakeup(guard.pal, 40);
+    drop(guard);
     let clean_st = st.split_whitespace().collect::<Vec<_>>().join("_");
     let clean_st = if clean_st.is_empty() {
         String::from("unavailable")

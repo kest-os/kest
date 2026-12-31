@@ -821,4 +821,68 @@ fn bench_core_serial_command_exercises_ipc_statestore_and_sched_ext() {
         scx.lines[0]
     );
     assert_eq!(pal.sched_ext_state().unwrap(), "disabled");
+
+    // Boot-time default `sched.mode = scx` attaches kest_scx; live `kest sched eevdf` detaches.
+    assert_eq!(session.sync_scheduler_policy(&mut pal), "enabled:kest_scx");
+    assert_eq!(pal.sched_ext_state().unwrap(), "enabled:kest_scx");
+    // BENCH_SCX preserves previously attached kest_scx state on exit.
+    let scx2 = handle_serial_command(
+        "BENCH_SCX",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert!(scx2.lines[0].starts_with("BENCH_SCX_OK sched_ext=enabled:kest_scx "));
+    assert_eq!(pal.sched_ext_state().unwrap(), "enabled:kest_scx");
+
+    let st = handle_serial_command(
+        "SCX_STATUS",
+        &mut session,
+        &mut renderer,
+        &mut input,
+        &mut pal,
+    )
+    .unwrap();
+    assert_eq!(st.lines, vec!["SCX_OK state=enabled:kest_scx"]);
+
+    session
+        .exec_terminal_line("kest sched eevdf", &mut pal)
+        .unwrap();
+    assert_eq!(pal.sched_ext_state().unwrap(), "disabled");
+    // Read-only `kest sched status` must NOT mutate scheduler state.
+    session
+        .exec_terminal_line("kest sched status", &mut pal)
+        .unwrap();
+    assert_eq!(pal.sched_ext_state().unwrap(), "disabled");
+    session
+        .exec_terminal_line("kest sched scx", &mut pal)
+        .unwrap();
+    assert_eq!(pal.sched_ext_state().unwrap(), "enabled:kest_scx");
+
+    // Verify SystemStatus::summary_chip formatting + wide (1280x720) live bar rendering.
+    let mut chip_status = kest_shell::SystemStatus::default();
+    assert_eq!(chip_status.summary_chip(), "Net V:75% B:100%");
+    chip_status.sched_label = Some(String::new());
+    assert_eq!(chip_status.summary_chip(), "Net V:75% B:100%");
+    chip_status.sched_label = Some(String::from("SCX"));
+    chip_status.ram_used_mb = Some(23);
+    assert_eq!(chip_status.summary_chip(), "SCX 23M Net V:75% B:100%");
+
+    let mut wide_session =
+        DesktopSession::boot(&mut pal, "/data/state/wide.kdb", 1280, 720).unwrap();
+    wide_session.set_deterministic_mode(false);
+    assert!(wide_session.update_system_telemetry(&pal));
+    assert!(!wide_session.update_system_telemetry(&pal));
+    let mut fb_live = Framebuffer::new(1280, 720).unwrap();
+    wide_session
+        .render_to_framebuffer(&mut fb_live, &pal)
+        .unwrap();
+    let mut fb_det = Framebuffer::new(1280, 720).unwrap();
+    wide_session.set_deterministic_mode(true);
+    wide_session
+        .render_to_framebuffer(&mut fb_det, &pal)
+        .unwrap();
+    assert_ne!(fb_live.crc32(), fb_det.crc32());
 }

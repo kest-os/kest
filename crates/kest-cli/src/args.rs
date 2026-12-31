@@ -20,9 +20,26 @@ Commands:
   audio                          Show live audio volume, mute, and sink telemetry
   audio volume <0..=100>         Set master audio volume live
   audio mute <on|off>            Mute or unmute master audio live
+  sched [status|scx|eevdf]       Show or switch kernel scheduler (kest_scx / EEVDF)
   diag                           Print system diagnostics summary
   help                           Show this help text
 ";
+
+/// Target kernel scheduler policy managed by `kest sched`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchedMode {
+    Scx,
+    Eevdf,
+}
+
+impl SchedMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scx => "scx",
+            Self::Eevdf => "eevdf",
+        }
+    }
+}
 
 /// Parsed `kest` CLI command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +82,10 @@ pub enum Command {
     },
     AudioMute {
         muted: bool,
+    },
+    SchedStatus,
+    SchedSet {
+        mode: SchedMode,
     },
     Diag,
 }
@@ -135,6 +156,7 @@ pub fn parse_args<S: AsRef<str>>(argv: &[S]) -> Result<Command> {
             }
         }
         "audio" => parse_audio_subcommand(&args[1..]),
+        "sched" => parse_sched_subcommand(&args[1..]),
         "diag" => {
             if args.len() == 1 {
                 Ok(Command::Diag)
@@ -175,6 +197,19 @@ fn parse_audio_subcommand(sub: &[&str]) -> Result<Command> {
         }
         ["mute", "on" | "true" | "1"] => Ok(Command::AudioMute { muted: true }),
         ["mute", "off" | "false" | "0"] => Ok(Command::AudioMute { muted: false }),
+        _ => Err(Error::InvalidInput),
+    }
+}
+
+fn parse_sched_subcommand(sub: &[&str]) -> Result<Command> {
+    match sub {
+        [] | ["status"] => Ok(Command::SchedStatus),
+        ["scx"] => Ok(Command::SchedSet {
+            mode: SchedMode::Scx,
+        }),
+        ["eevdf"] => Ok(Command::SchedSet {
+            mode: SchedMode::Eevdf,
+        }),
         _ => Err(Error::InvalidInput),
     }
 }
