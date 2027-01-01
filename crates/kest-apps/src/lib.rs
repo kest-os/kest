@@ -9,6 +9,7 @@ pub mod pkg;
 pub mod repo;
 pub mod sandbox;
 
+pub use kest_store::GcReport;
 pub use manager::{AppBundleFile, AppManager, InstalledApp, LaunchResult};
 pub use manifest::{
     AppInstallSpec, AppKind, AppManifest, AppPermissions, INDEX_MAGIC, LayerEntry, MANIFEST_MAGIC,

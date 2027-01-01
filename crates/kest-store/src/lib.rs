@@ -14,7 +14,7 @@ pub use ab::{
     GENERATION_HEADROOM, MAX_TRIAL_TRIES, Slot, SlotMeta, SlotStatus, decode_ab_state,
     encode_ab_state, mount_system_ro, slot_image_path,
 };
-pub use data::{DEFAULT_DATA_ROOT, DataStore, MAX_FLUSH_INTERVAL_NS};
+pub use data::{DEFAULT_DATA_ROOT, DataStore, GcReport, MAX_FLUSH_INTERVAL_NS};
 pub use sha256::{
     Digest, MAX_SHA256_BYTES, SHA256_HEX_LEN, SHA256_LEN, Sha256, sha256, sha256_digest,
 };

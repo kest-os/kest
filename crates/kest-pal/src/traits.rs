@@ -73,6 +73,9 @@ pub trait Storage {
     fn write_atomic(&mut self, path: &str, data: &[u8]) -> Result<()>;
     fn remove_file(&mut self, path: &str) -> Result<()>;
     fn exists(&self, path: &str) -> Result<bool>;
+    fn file_size(&self, path: &str) -> Result<u64> {
+        Ok(self.read_file(path)?.len() as u64)
+    }
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>>;
     fn create_dir(&mut self, _path: &str) -> Result<()> {
         Err(kest_proto::Error::Unavailable)

@@ -7,7 +7,7 @@ Manages Kest's content-addressed third-party Linux applications and native `kest
 - Public API:
   - Manifest & codec (`manifest`): `MANIFEST_MAGIC` (`b"KAM1"`), `INDEX_MAGIC` (`b"KAI1"`), `AppKind` (`Desktop`, `DevWorkspace`), `AppPermissions`, `LayerEntry`, `AppManifest`, `AppInstallSpec`, `encode_manifest`, `decode_manifest`, `validate_app_id`, `validate_version`
   - Sandbox policy builder (`sandbox`): `DEFAULT_APP_UID_BASE`, `build_app_profile`, `app_profile_dir`
-  - Manager (`manager`): `AppBundleFile`, `InstalledApp`, `LaunchResult`, `AppManager` (`open`, `install`, `uninstall`, `list`, `get`, `verify_app`, `launch`, `launch_dev_workspace`, `publish_state`, `index_path`)
+  - Manager (`manager`): `AppBundleFile`, `InstalledApp`, `LaunchResult`, `GcReport`, `AppManager` (`open`, `install`, `uninstall`, `list`, `get`, `verify_app`, `referenced_blobs`, `prune_except`, `collect_garbage`, `launch`, `launch_dev_workspace`, `publish_state`, `index_path`)
   - OpenPGP v4 verifier (`pgp`): `Keyring`, `PublicKey`, `SignaturePacket`, `VerifiedSignature`, `Sha512`, `verify_ed25519`, `verify_rsa_pkcs1v15` (pure-Rust Ed25519 + RSA-2048/4096 PKCS#1 v1.5 over SHA-256/SHA-512)
   - Arch repository client (`repo`): `RepoSource`, `RepoPackage`, `RepoIndex`, `RepoTransport`, `MemoryTransport`, `RepoCache`, `parse_arch_db_tar`, `parse_arch_desc`, `verify_repo_db`, `search_packages`, `encode_repo_index`, `decode_repo_index`
   - Online package importer (`pkg`): `resolve_dependencies`, `verify_package_archive`, `extract_arch_pkg_tar`, `parse_elf64_needed`, `audit_elf_closure`, `import_online_package` (pure-Rust dependency resolution, ELF64 `DT_NEEDED` auditing, and content-addressed store staging)
