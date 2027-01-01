@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import urllib.request
 from typing import Any
 
 import common
+import mock_repo
 import tier2
 import tier2_phase1
 
@@ -1107,7 +1109,189 @@ def run_core_release_tests(
         ok_trial = marker in out5 and "TRIAL_MUTATION" not in out5
         record("trial_mode_preserves_home", ok_trial, "--trial mutation discarded; saved home intact")
 
-        # 6. Negative preflight check: damaged system.erofs rejected loudly!
+        # 6. End-to-end KVM online transactional packages against a GPG-signed HTTPS local mirror:
+        #    repo sync -> search -> install (ELF64 DT_NEEDED + dep) -> exec -> tamper rejection ->
+        #    rollback -> kest gc (--dry-run + live) -> clean poweroff -> --offline reboot persist!
+        manifest = load_manifest(root)
+        keyring = _find_keyring()
+        mirrors = manifest["mirrors"]
+        jq_cat = next(c for c in manifest["catalog"] if c["bin"] == "jq")
+        cat_blobs: dict[str, bytes] = {}
+        for fdef in jq_cat["files"]:
+            pkg_p = resolve_verified_package(
+                fdef["pkg"], manifest["packages"][fdef["pkg"]], mirrors, keyring
+            )
+            cat_blobs[fdef["dest"]] = subprocess.check_output(
+                ["bsdtar", "-xOf", str(pkg_p), "usr/" + fdef["src"]]
+            )
+
+        def _stage_guest_text_file(guest_path: str, text: str) -> None:
+            """Write arbitrary ASCII text into the guest in shell-quoted chunks <= 800 bytes."""
+            lines = text.splitlines()
+            first = True
+            chunk: list[str] = []
+            chunk_len = 0
+            for ln in lines:
+                q = shlex.quote(ln)
+                if chunk and chunk_len + len(q) + 1 > 650:
+                    redir = ">" if first else ">>"
+                    cmd = f"printf '%s\\n' {' '.join(chunk)} {redir} {guest_path}"
+                    assert len(cmd.encode("utf-8")) <= 1024
+                    run_exec(cmd, "--offline")
+                    first = False
+                    chunk = []
+                    chunk_len = 0
+                chunk.append(q)
+                chunk_len += len(q) + 1
+            if chunk:
+                redir = ">" if first else ">>"
+                cmd = f"printf '%s\\n' {' '.join(chunk)} {redir} {guest_path}"
+                assert len(cmd.encode("utf-8")) <= 1024
+                run_exec(cmd, "--offline")
+
+        with mock_repo.SignedMockArchRepo(
+            jq_elf=cat_blobs["jq"],
+            libjq_elf=cat_blobs["libjq.so.1"],
+            onig_elf=cat_blobs["libonig.so.5"],
+        ) as repo:
+            _stage_guest_text_file("~/mock-ca.crt", repo.ca_pem)
+            _stage_guest_text_file("~/mock-keyring.gpg", repo.keyring_armored)
+            _stage_guest_text_file("~/mock-bad-keyring.gpg", repo.untrusted_keyring_armored)
+
+            env_prefix = (
+                "export SSL_CERT_FILE=$HOME/mock-ca.crt "
+                "KEST_KEYRING=$HOME/mock-keyring.gpg "
+                f"KEST_REPO_MIRROR={repo.guest_mirror_url} "
+                "KEST_REPO_REQUIRE_DB_SIG=1"
+            )
+
+            # Part A: Negative untrusted-keyring DB sig rejection, then valid sync/search/install/exec
+            # + negative SHA-256 tamper (`badpkg`), OpenPGP bad sig (`badsigpkg`), and ELF64 missing dep (`missingdep`).
+            cmd_a = (
+                f"{env_prefix} && "
+                "(KEST_KEYRING=$HOME/mock-bad-keyring.gpg kest repo sync 2>&1 "
+                "&& echo BADDB_UNEXPECTED || echo BADDB_REJECTED) && "
+                "kest repo sync && "
+                "kest search onlinejq && "
+                "kest install --online onlinejq && "
+                "echo ONLINE_JQ_OK=$(echo '{\"online\":42}' | onlinejq -Mr .online) && "
+                "kest verify onlinejq && "
+                "(kest install --online badpkg 2>&1 && echo BADPKG_UNEXPECTED || echo BADPKG_REJECTED) && "
+                "(kest install --online badsigpkg 2>&1 && echo BADSIG_UNEXPECTED || echo BADSIG_REJECTED) && "
+                "(kest install --online missingdep 2>&1 && echo MISSDEP_UNEXPECTED || echo MISSDEP_REJECTED) && "
+                "(! grep -Eq '^(badpkg|badsigpkg|missingdep)@' ~/.local/share/kest/imported/manifest.tsv)"
+            )
+            assert len(cmd_a.encode("utf-8")) <= 1024
+            out_online_a = run_exec(cmd_a)
+
+            # Part B: Clean prior abandoned generations, install mockhello, tamper file CONTENTS (+x kept),
+            # verify both `kest verify` and direct execution fail, rollback, dry-run/live `kest gc` parity,
+            # idempotent repeat `kest gc`, verify post-GC execution, clean up temp certs, and `kest poweroff`.
+            cmd_b = (
+                f"{env_prefix} && "
+                "kest gc >/dev/null && "
+                "kest install --online mockhello && "
+                "mockhello && "
+                "p=~/.local/share/kest/current/files/mockhello/mockhello && "
+                "rm -f \"$p\" && printf '#!/bin/sh\\necho EVIL\\n' > \"$p\" && chmod +x \"$p\" && "
+                "(kest verify mockhello 2>&1 && echo TAMPER_VERIFY_MISSED || echo TAMPER_VERIFY_CAUGHT) && "
+                "(mockhello 2>&1 && echo TAMPER_EXEC_MISSED || echo TAMPER_EXEC_CAUGHT) && "
+                "kest rollback && "
+                "hash -r && (! command -v mockhello >/dev/null 2>&1) && "
+                "kest gc --dry-run && "
+                "kest gc && "
+                "kest gc && "
+                "(! grep -q mockhello ~/.local/share/kest/imported/manifest.tsv) && "
+                "kest verify && "
+                "echo AFTER_GC_JQ_OK=$(echo '{\"after_gc\":7}' | onlinejq -Mr .after_gc) && "
+                "rm -f ~/mock-ca.crt ~/mock-keyring.gpg ~/mock-bad-keyring.gpg && "
+                "kest poweroff"
+            )
+            assert len(cmd_b.encode("utf-8")) <= 1024
+            out_online_b = run_exec(cmd_b)
+
+        out_online = out_online_a + "\n" + out_online_b
+
+        # Mock HTTPS mirror is now stopped; reboot completely --offline and prove persistence!
+        out_reboot = run_exec(
+            "kest list && kest verify && kest search --offline onlinejq && "
+            "echo REBOOT_JQ_OK=$(echo '{\"reboot\":99}' | onlinejq -Mr .reboot)",
+            "--offline",
+        )
+        dry_m = re.search(
+            r"gc dry-run: reclaimable_gens=(\d+) reclaimable_blobs=(\d+) reclaimable_bytes=(\d+)",
+            out_online_b,
+        )
+        live_ms = re.findall(
+            r"gc: reclaimed_gens=(\d+) reclaimed_blobs=(\d+) reclaimed_bytes=(\d+)",
+            out_online_b,
+        )
+        gc_match = (
+            dry_m is not None
+            and len(live_ms) >= 2
+            and tuple(dry_m.groups()) == live_ms[0]
+            and live_ms[0][0] == "1"
+            and live_ms[0][1] == "1"
+            and int(live_ms[0][2]) >= 1
+            and live_ms[1] == ("0", "0", "0")
+        )
+        online_lines = {ln.strip() for ln in out_online.splitlines()}
+        reboot_lines = {ln.strip() for ln in out_reboot.splitlines()}
+        online_checks = {
+            "baddb_rejected": "BADDB_REJECTED" in online_lines and "BADDB_UNEXPECTED" not in online_lines,
+            "core_db_signed": "core: 1 packages indexed (db_signed=true)" in online_lines,
+            "extra_db_signed": "extra: 6 packages indexed (db_signed=true)" in online_lines,
+            "search": "extra/onlinejq 1.8.2-1" in out_online_a,
+            "verify_onlinejq": "onlinejq@1.8.2-1 OK" in online_lines,
+            "exec_42": "ONLINE_JQ_OK=42" in online_lines,
+            "badpkg_sha_rejected": (
+                "BADPKG_REJECTED" in online_lines
+                and "BADPKG_UNEXPECTED" not in online_lines
+                and "online install 'badpkg': corrupt frame" in out_online_a
+            ),
+            "badsig_pgp_rejected": (
+                "BADSIG_REJECTED" in online_lines
+                and "BADSIG_UNEXPECTED" not in online_lines
+                and "online install 'badsigpkg': permission denied" in out_online_a
+            ),
+            "missingdep_elf_rejected": (
+                "MISSDEP_REJECTED" in online_lines
+                and "MISSDEP_UNEXPECTED" not in online_lines
+                and "online install 'missingdep': not found" in out_online_a
+            ),
+            "mockhello_exec": "MOCKHELLO_OK" in online_lines,
+            "tamper_content_verify_caught": (
+                "TAMPER_VERIFY_CAUGHT" in online_lines
+                and "TAMPER_VERIFY_MISSED" not in online_lines
+                and "installed file corrupted: mockhello" in out_online_b
+            ),
+            "tamper_content_exec_caught": (
+                "TAMPER_EXEC_CAUGHT" in online_lines
+                and "TAMPER_EXEC_MISSED" not in online_lines
+                and "EVIL" not in online_lines
+            ),
+            "gc_parity_and_idempotent": gc_match,
+            "exec_after_gc_7": "AFTER_GC_JQ_OK=7" in online_lines,
+            "reboot_list_exact": (
+                "onlinejq@1.8.2-1" in reboot_lines
+                and "nano@9.2" in reboot_lines
+                and "jq@1.8.2" in reboot_lines
+                and "mockhello" not in out_reboot
+            ),
+            "reboot_verify": "onlinejq@1.8.2-1 OK" in reboot_lines,
+            "reboot_offline_search": "extra/onlinejq 1.8.2-1" in out_reboot,
+            "reboot_exec_99": "REBOOT_JQ_OK=99" in reboot_lines,
+        }
+        failed_checks = [k for k, v in online_checks.items() if not v]
+        ok_online = not failed_checks
+        detail = (
+            "HTTPS GPG-signed sync/neg-sig/search/ELF64-install/neg-sha/neg-pgp/neg-elf/tamper-sha/rollback/gc/offline-reboot"
+            if ok_online
+            else f"failed checks={failed_checks}\nONLINE:\n{out_online}\nREBOOT:\n{out_reboot}"
+        )
+        record("online_transactional_pkg_e2e", ok_online, detail)
+
+        # 7. Negative preflight check: damaged system.erofs rejected loudly!
         erofs_file = bundle / "boot/system.erofs"
         orig_erofs = erofs_file.read_bytes()
         erofs_file.write_bytes(b"corrupted" + orig_erofs[9:])
