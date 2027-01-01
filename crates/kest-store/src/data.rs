@@ -4,7 +4,7 @@
 //! binding via `Storage::canonical_location`, and content-addressed SHA-256 deduplication with
 //! durability confirmation and bitrot rejection for `/data/store` blobs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kest_pal::{Clock, Storage};
 use kest_proto::{Error, Result};
@@ -16,6 +16,16 @@ pub const DEFAULT_DATA_ROOT: &str = "/data";
 
 /// Maximum permitted buffered flush window (`1 second` = `1_000_000_000 ns`).
 pub const MAX_FLUSH_INTERVAL_NS: u64 = 1_000_000_000;
+
+/// Summary returned by content-addressed store garbage collection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcReport {
+    pub total_blobs: usize,
+    pub kept_blobs: usize,
+    pub reclaimed_blobs: usize,
+    pub reclaimed_bytes: u64,
+    pub dry_run: bool,
+}
 
 /// Persistent `/data` manager covering `/data/home`, `/data/state`, and `/data/store`.
 ///
@@ -300,6 +310,86 @@ impl DataStore {
         Ok(bytes)
     }
 
+    /// List all valid 64-char lowercase hex blob names under `<root>/store/sha256`.
+    /// Ignores temporary staging files or non-digest entries so in-flight writes are never swept.
+    pub fn list_blobs<P: Storage>(&self, pal: &P) -> Result<Vec<String>> {
+        self.verify_backend(pal)?;
+        let sha_dir = format!("{}/sha256", self.store_dir);
+        let raw = match pal.list_dir(&sha_dir) {
+            Ok(entries) => entries,
+            Err(Error::NotFound) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let mut blobs: Vec<String> = raw
+            .into_iter()
+            .filter(|name| is_sha256_hex_name(name))
+            .collect();
+        blobs.sort();
+        blobs.dedup();
+        Ok(blobs)
+    }
+
+    /// Mark-and-sweep unreferenced blobs under `<root>/store/sha256`.
+    ///
+    /// Pre-validates every candidate unreferenced blob with `file_size` before unlinking anything,
+    /// so unexpected directories, symlinks, or FIFOs fail closed with zero prior mutations.
+    /// Every digest in `keep_digests` is strictly preserved; a power cut mid-sweep never corrupts
+    /// or removes any kept blob.
+    pub fn sweep_blobs<P: Storage>(
+        &self,
+        pal: &mut P,
+        keep_digests: &BTreeSet<[u8; SHA256_LEN]>,
+        dry_run: bool,
+    ) -> Result<GcReport> {
+        self.verify_backend(pal)?;
+        let keep_hex: BTreeSet<String> = keep_digests.iter().map(|d| Digest(*d).to_hex()).collect();
+        let blobs = self.list_blobs(pal)?;
+        let mut kept_blobs = 0usize;
+        let mut candidates: Vec<(String, u64)> = Vec::new();
+
+        // Phase 1: pre-validate every unreferenced blob before mutating storage.
+        for hex in blobs {
+            if keep_hex.contains(&hex) {
+                kept_blobs += 1;
+                continue;
+            }
+            let path = format!("{}/sha256/{hex}", self.store_dir);
+            let size = match pal.file_size(&path) {
+                Ok(n) => n,
+                Err(Error::NotFound) => continue,
+                Err(err) => return Err(err),
+            };
+            candidates.push((path, size));
+        }
+
+        // Phase 2: report (dry-run) or unlink validated unreachable blobs.
+        let mut reclaimed_blobs = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        for (path, size) in candidates {
+            if !dry_run {
+                match pal.remove_file(&path) {
+                    Ok(()) => {}
+                    Err(Error::NotFound) => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+            reclaimed_blobs += 1;
+            reclaimed_bytes = reclaimed_bytes.saturating_add(size);
+        }
+
+        if !dry_run && reclaimed_blobs > 0 {
+            pal.sync_fs(&self.root)?;
+        }
+
+        Ok(GcReport {
+            total_blobs: kept_blobs + reclaimed_blobs,
+            kept_blobs,
+            reclaimed_blobs,
+            reclaimed_bytes,
+            dry_run,
+        })
+    }
+
     fn verify_backend<P: Storage>(&self, pal: &P) -> Result<()> {
         if pal.canonical_location(&self.anchor_path)? != self.backend_key {
             return Err(Error::InvalidInput);
@@ -335,6 +425,13 @@ fn canonicalize_data_root(path: &str) -> Result<String> {
         return Err(Error::InvalidInput);
     }
     Ok(format!("/{}", parts.join("/")))
+}
+
+fn is_sha256_hex_name(name: &str) -> bool {
+    name.len() == crate::sha256::SHA256_HEX_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn validate_relative_path(rel_path: &str) -> Result<&str> {

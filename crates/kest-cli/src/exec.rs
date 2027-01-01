@@ -1,5 +1,7 @@
 //! Deterministic execution engine for `kest` CLI subcommands.
 
+use std::collections::BTreeSet;
+
 use kest_apps::AppManager;
 use kest_cap::CapBroker;
 use kest_pal::{Clock, Power, Process, Storage};
@@ -156,6 +158,16 @@ fn try_execute<P: Storage + Clock + Process + Power>(
         Command::AppRemove { app_id } => {
             ctx.apps.uninstall(ctx.pal, &app_id)?;
             Ok(format!("removed {app_id}\n"))
+        }
+        Command::Gc { dry_run } => {
+            let empty_roots = BTreeSet::new();
+            let rep = ctx.apps.collect_garbage(ctx.pal, &empty_roots, dry_run)?;
+            let prefix = if dry_run { "gc dry-run" } else { "gc" };
+            let verb = if dry_run { "reclaimable" } else { "reclaimed" };
+            Ok(format!(
+                "{prefix}: {verb}_blobs={} {verb}_bytes={} kept_blobs={}\n",
+                rep.reclaimed_blobs, rep.reclaimed_bytes, rep.kept_blobs
+            ))
         }
         Command::Dev {
             workspace_id,

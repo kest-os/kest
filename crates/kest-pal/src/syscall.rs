@@ -422,11 +422,20 @@ fn open_beneath_fallback(root_fd: i32, target: &str, flags: u64, mode: u64) -> R
     Err(Error::Internal)
 }
 
-pub(crate) fn fstat_mode(fd: i32) -> Result<u32> {
+pub(crate) fn fstat_mode_and_size(fd: i32) -> Result<(u32, u64)> {
     let mut buf = [0u8; 144];
     // SAFETY: `buf` is a 144-byte stack buffer matching `sizeof(struct stat)` for `fstat(2)` (5).
     raw_unit(unsafe { raw_sys(5, fd as usize, buf.as_mut_ptr() as usize, 0, 0, 0) })?;
-    Ok(u32::from_ne_bytes([buf[24], buf[25], buf[26], buf[27]]))
+    let mode = u32::from_ne_bytes([buf[24], buf[25], buf[26], buf[27]]);
+    let raw_size = i64::from_ne_bytes([
+        buf[48], buf[49], buf[50], buf[51], buf[52], buf[53], buf[54], buf[55],
+    ]);
+    let size = u64::try_from(raw_size).map_err(|_| Error::Io)?;
+    Ok((mode, size))
+}
+
+pub(crate) fn fstat_mode(fd: i32) -> Result<u32> {
+    Ok(fstat_mode_and_size(fd)?.0)
 }
 
 /// Count non-`.`/`..` entries in an already-open directory fd (`lseek(0)` + `getdents64`).

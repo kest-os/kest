@@ -78,14 +78,14 @@ Every crate in `crates/` maintains a 1-page `CONTRACT.md` (<=80 lines), `#![deny
 | Crate | Role | LOC Budget |
 |---|---|---|
 | `kest-proto` | Shared wire framing, state schema, error types (`no_std` core) | 1,500 |
-| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + pure-Rust BPF `kest_scx`); **only** crate allowed syscalls, `ioctl`s, `/proc`, `/sys`, or audited `unsafe` | 4,920 |
+| `kest-pal` | Platform Abstraction Layer (`LinuxPal` + `SimPal` + pure-Rust BPF `kest_scx`); **only** crate allowed syscalls, `ioctl`s, `/proc`, `/sys`, or audited `unsafe` | 4,950 |
 | `kest-state` | Transactional single source of truth for OS and user settings (CRC-32 + A/B atomic `fsync`, live subscriptions) | 2,000 |
 | `kest-store` | Immutable A/B EROFS base image management, automatic rollback on failed boot, content-addressed blob store, `/data` durability | 2,000 |
 | `kest-cap` | Least-privilege capability broker (Landlock + seccomp + namespaces) and 9 live kernel escape probes | 2,500 |
 | `kest-init` | PID 1 supervisor, early mounts, `kest_scx` policy sync, `/run/kest-init.sock` control IPC, structured log ring, clean shutdown, and Core interactive session | 3,200 |
 | `kest-net` | Pure-Rust RTNETLINK codec, RFC 2131 DHCPv4 client, atomic DNS config, Wi-Fi profile state machine, and live `kest-state` telemetry | 3,000 |
 | `kest-apps` | Content-addressed application/tool bundle store (`/data/store` & user store), pure-Rust OpenPGP v4 verifier & signed Arch repo index/package installer, SHA-256 verification, and sandboxed dev-workspace launcher | 4,250 |
-| `kest-cli` | Single unified `/usr/bin/kest` command: `kest-state` settings, data-driven transactional tool profiles (`install`/`update`/`rollback`/`plan`/`apply`/`verify`), signed Arch repo sync & search (`repo sync`/`search`), PID 1 control (`sched`/`net`/`diag`/`logs`/`poweroff`), `edit`, and `login` | 2,550 |
+| `kest-cli` | Single unified `/usr/bin/kest` command: `kest-state` settings, data-driven transactional tool profiles (`install`/`update`/`rollback`/`gc`/`plan`/`apply`/`verify`), signed Arch repo sync & search (`repo sync`/`search`), PID 1 control (`sched`/`net`/`diag`/`logs`/`poweroff`), `edit`, and `login` | 2,850 |
 | `kest-installer` | Pure-Rust UEFI GPT + protective MBR + A/B EROFS + `/data` disk planner, validator, and `kest-install` installer | 1,500 |
 
 ---

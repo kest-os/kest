@@ -14,6 +14,7 @@ Commands:
   app verify <id>                Verify SHA-256 integrity of an installed app
   app run <id> [args...]         Launch a sandboxed application
   app remove <id>                Uninstall an application
+  gc [--dry-run]                 Reclaim unreferenced blobs from /data/store
   dev <id> <project-dir> [args]  Launch a native developer workspace
   update status                  Show A/B OS slot status and generation
   net                            Show live network status and IPv4/DNS telemetry
@@ -68,6 +69,10 @@ pub enum Command {
     },
     AppRemove {
         app_id: String,
+    },
+    /// Sweep unreferenced store blobs against `AppManager` roots (`kest gc [--dry-run]`).
+    Gc {
+        dry_run: bool,
     },
     Dev {
         workspace_id: String,
@@ -131,6 +136,11 @@ pub fn parse_args<S: AsRef<str>>(argv: &[S]) -> Result<Command> {
             _ => Err(Error::InvalidInput),
         },
         "app" => parse_app_subcommand(&args[1..]),
+        "gc" => match args.as_slice() {
+            ["gc"] => Ok(Command::Gc { dry_run: false }),
+            ["gc", "--dry-run"] => Ok(Command::Gc { dry_run: true }),
+            _ => Err(Error::InvalidInput),
+        },
         "dev" => {
             if args.len() < 3 {
                 return Err(Error::InvalidInput);

@@ -1,12 +1,12 @@
 //! Content-addressed application registry, installer, verifier, and sandboxed launcher.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kest_cap::{AppId, CapBroker, LaunchOptions, LeaseId, spawn_sandboxed_with_options};
 use kest_pal::{Clock, Pid, Process, ProcessSpec, Storage};
 use kest_proto::{Error, Result, crc32};
 use kest_state::{OwnedStateValue, StateStore};
-use kest_store::DataStore;
+use kest_store::{DataStore, GcReport, SHA256_LEN};
 
 use crate::manifest::{
     AppInstallSpec, AppKind, AppManifest, AppPermissions, INDEX_MAGIC, LayerEntry,
@@ -157,6 +157,56 @@ impl AppManager {
             let _ = self.data_store.get_blob_verified(pal, layer.sha256)?;
         }
         Ok(())
+    }
+
+    /// Collect the set of all SHA-256 blob digests referenced by currently installed app manifests.
+    pub fn referenced_blobs(&self) -> BTreeSet<[u8; SHA256_LEN]> {
+        let mut keep = BTreeSet::new();
+        for app in self.apps.values() {
+            for layer in &app.manifest.layers {
+                keep.insert(layer.sha256);
+            }
+        }
+        keep
+    }
+
+    /// Atomically remove any installed app IDs not present in `keep_app_ids`.
+    /// Returns the number of app entries removed from `apps.idx` (zero disk writes if unchanged).
+    pub fn prune_except<P: Storage>(
+        &mut self,
+        pal: &mut P,
+        keep_app_ids: &BTreeSet<String>,
+    ) -> Result<usize> {
+        let mut next = BTreeMap::new();
+        let mut removed = 0usize;
+        for (id, app) in &self.apps {
+            if keep_app_ids.contains(id) {
+                next.insert(id.clone(), app.clone());
+            } else {
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return Ok(0);
+        }
+        let encoded = encode_index(&next)?;
+        pal.write_atomic(&self.index_path, &encoded)?;
+        pal.sync_fs(self.data_store.root())?;
+        self.apps = next;
+        Ok(removed)
+    }
+
+    /// Mark-and-sweep unreferenced blobs from `/data/store`, preserving every blob referenced by
+    /// installed app manifests and any `extra_roots` (such as retained rollback generations).
+    pub fn collect_garbage<P: Storage>(
+        &self,
+        pal: &mut P,
+        extra_roots: &BTreeSet<[u8; SHA256_LEN]>,
+        dry_run: bool,
+    ) -> Result<GcReport> {
+        let mut keep = self.referenced_blobs();
+        keep.extend(extra_roots.iter().copied());
+        self.data_store.sweep_blobs(pal, &keep, dry_run)
     }
 
     /// Verify integrity, mint a least-privilege capability lease, and launch `app_id`.

@@ -532,3 +532,377 @@ fn epoch_version_comparison_and_collision_free_app_ids() {
         assert!(ids.insert(id), "app_id collision for {s}");
     }
 }
+
+#[test]
+fn cli_gc_command_dry_run_and_sweep_over_simpal() {
+    let mut pal = SimPal::new(8401);
+    let mut store = StateStore::open(&pal, "/data/state/system.kst").unwrap();
+    let ds = DataStore::open_default(&pal).unwrap();
+    let mut apps = AppManager::open(&pal, ds).unwrap();
+    let mut broker = CapBroker::new();
+    let mut ctx = CliContext {
+        pal: &mut pal,
+        store: &mut store,
+        apps: &mut apps,
+        broker: &mut broker,
+        ab: None,
+    };
+
+    // Create a dev workspace (stores a blob), then remove it so its blob becomes unreferenced.
+    let dev = run_argv(&mut ctx, &["dev", "ws-gc", "/data/home/proj"]);
+    assert_eq!(dev.exit_code, 0);
+    let rm = run_argv(&mut ctx, &["app", "remove", "ws-gc"]);
+    assert_eq!(rm.exit_code, 0);
+
+    let dry = run_argv(&mut ctx, &["gc", "--dry-run"]);
+    assert_eq!(dry.exit_code, 0);
+    assert!(dry.stdout.contains("gc dry-run: reclaimable_blobs=1"));
+    assert!(dry.stdout.contains("kept_blobs=0"));
+
+    let sweep = run_argv(&mut ctx, &["gc"]);
+    assert_eq!(sweep.exit_code, 0);
+    assert!(sweep.stdout.contains("gc: reclaimed_blobs=1"));
+
+    let second = run_argv(&mut ctx, &["gc"]);
+    assert_eq!(second.exit_code, 0);
+    assert!(second.stdout.contains("gc: reclaimed_blobs=0"));
+}
+
+#[test]
+fn profile_gc_preserves_active_and_rollback_reclaims_abandoned_and_keep_n() {
+    use kest_cli::profile::{
+        Catalog, ProfileStore, current_generation, generation_parent, generation_profile,
+        list_history, lock_root,
+    };
+    use kest_store::sha256_digest;
+    use std::fs;
+
+    let tmp = std::env::temp_dir().join(format!("kest-gc-prof-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let sys_cat = tmp.join("sys-catalog");
+    let user_root = tmp.join("user-root");
+    let launcher = tmp.join("kest-launcher");
+    fs::create_dir_all(&sys_cat).unwrap();
+    fs::create_dir_all(user_root.join("store/sha256")).unwrap();
+    fs::create_dir_all(user_root.join("imported")).unwrap();
+    fs::write(&launcher, b"#!/bin/sh\n").unwrap();
+
+    let b92 = b"#!/bin/sh\necho nano-9.2\n";
+    let b93 = b"#!/bin/sh\necho nano-9.3\n";
+    let blib = b"shared-lib-bytes-across-versions";
+    let bjq = b"#!/bin/sh\necho jq-1.8\n";
+    let brg = b"#!/bin/sh\necho rg-14.1\n";
+    let borphan = b"orphaned-blob-from-failed-import-1234567890";
+
+    let h92 = sha256_digest(b92).to_hex();
+    let h93 = sha256_digest(b93).to_hex();
+    let hlib = sha256_digest(blib).to_hex();
+    let hjq = sha256_digest(bjq).to_hex();
+    let hrg = sha256_digest(brg).to_hex();
+    let horphan = sha256_digest(borphan).to_hex();
+
+    fs::write(sys_cat.join(&h92), b92).unwrap();
+    fs::write(sys_cat.join(&h93), b93).unwrap();
+    fs::write(sys_cat.join(&hlib), blib).unwrap();
+    fs::write(sys_cat.join(&hjq), bjq).unwrap();
+    fs::write(
+        sys_cat.join("manifest.tsv"),
+        format!(
+            "# release\tbin\trel_path\tsha256\texec\n\
+             nano@9.2\tnano\tnano\t{h92}\t1\n\
+             nano@9.2\tnano\tlibfake.so.1\t{hlib}\t0\n\
+             nano@9.3\tnano\tnano\t{h93}\t1\n\
+             nano@9.3\tnano\tlibfake.so.1\t{hlib}\t0\n\
+             jq@1.8\tjq\tjq\t{hjq}\t1\n"
+        ),
+    )
+    .unwrap();
+
+    fs::write(user_root.join("store/sha256").join(&hrg), brg).unwrap();
+    fs::write(user_root.join("store/sha256").join(&horphan), borphan).unwrap();
+    fs::write(
+        user_root.join("imported/manifest.tsv"),
+        format!("# release\tbin\trel_path\tsha256\texec\nrg@14.1.1-1\trg\trg\t{hrg}\t1\n"),
+    )
+    .unwrap();
+
+    let cat = Catalog::load_combined(&sys_cat, &user_root).unwrap();
+    let _guard = lock_root(&user_root).unwrap();
+    let mut store = ProfileStore::open(user_root.clone(), launcher).unwrap();
+
+    // Gen 1: nano@9.2
+    let g1 = store
+        .activate(&cat, 0, &[String::from("nano@9.2")], false)
+        .unwrap();
+    // Gen 2: nano@9.3 + jq@1.8
+    let g2 = store
+        .activate(
+            &cat,
+            g1,
+            &[String::from("jq@1.8"), String::from("nano@9.3")],
+            false,
+        )
+        .unwrap();
+    // Gen 3: nano@9.3 + rg@14.1.1-1 (will be abandoned after rollback to g2!)
+    let g3 = store
+        .activate(
+            &cat,
+            g2,
+            &[String::from("nano@9.3"), String::from("rg@14.1.1-1")],
+            false,
+        )
+        .unwrap();
+    // Rollback to g2, then create g4 (nano@9.3 only) -> g3 is now abandoned!
+    store.switch_generation(g2).unwrap();
+    let g4 = store
+        .activate(&cat, g2, &[String::from("nano@9.3")], false)
+        .unwrap();
+    assert_eq!(current_generation(&user_root).unwrap(), g4);
+    assert!(user_root.join(format!("g/{g3}")).is_dir());
+
+    // --keep 0 rejected
+    assert!(store.gc(&cat, Some(0), false).is_err());
+
+    // Dry-run reports exact reclaimable abandoned gen (g3) + 2 unreferenced blobs (rg + orphan)
+    let dry = store.gc(&cat, None, true).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.kept_generations, 3); // g4, g2, g1
+    assert_eq!(dry.reclaimed_generations, 1); // g3
+    assert_eq!(dry.kept_blobs, 4); // b92, b93, blib, bjq
+    assert_eq!(dry.reclaimed_blobs, 2); // brg, borphan
+    assert_eq!(dry.reclaimed_bytes, (brg.len() + borphan.len()) as u64);
+    // Dry-run must NOT mutate disk
+    assert!(user_root.join(format!("g/{g3}")).is_dir());
+    assert!(user_root.join("store/sha256").join(&horphan).is_file());
+
+    // Live default GC preserves g4 + g2 + g1, removes g3 + brg + borphan, prunes rg from imported
+    let rep = store.gc(&cat, None, false).unwrap();
+    assert_eq!(rep.reclaimed_generations, 1);
+    assert_eq!(rep.reclaimed_blobs, 2);
+    assert_eq!(rep.reclaimed_bytes, (brg.len() + borphan.len()) as u64);
+    assert!(!user_root.join(format!("g/{g3}")).exists());
+    assert!(!user_root.join("store/sha256").join(&hrg).exists());
+    assert!(!user_root.join("store/sha256").join(&horphan).exists());
+    assert!(
+        !fs::read_to_string(user_root.join("imported/manifest.tsv"))
+            .unwrap()
+            .contains("rg@14.1.1-1")
+    );
+    // Active g4 AND rollback g2 & g1 verify cleanly!
+    store
+        .verify_generation(&cat, g4, &[String::from("nano@9.3")])
+        .unwrap();
+    store
+        .verify_generation(
+            &cat,
+            g2,
+            &[String::from("jq@1.8"), String::from("nano@9.3")],
+        )
+        .unwrap();
+    store
+        .verify_generation(&cat, g1, &[String::from("nano@9.2")])
+        .unwrap();
+    assert_eq!(list_history(&user_root, &cat, g4).unwrap().len(), 4);
+
+    // `--keep 2` trims g1, reparents g2 -> 0 atomically, reclaims nano@9.2 exclusive blob (h92)
+    // while keeping shared libfake.so.1 (hlib)!
+    let rep2 = store.gc(&cat, Some(2), false).unwrap();
+    assert_eq!(rep2.kept_generations, 2); // g4, g2
+    assert_eq!(rep2.reclaimed_generations, 1); // g1
+    assert_eq!(rep2.reclaimed_blobs, 1); // b92
+    assert_eq!(rep2.reclaimed_bytes, b92.len() as u64);
+    assert!(!user_root.join(format!("g/{g1}")).exists());
+    assert!(!user_root.join("store/sha256").join(&h92).exists());
+    assert!(user_root.join("store/sha256").join(&hlib).is_file());
+    assert_eq!(generation_parent(&user_root, g2).unwrap(), 0);
+    assert_eq!(list_history(&user_root, &cat, g4).unwrap().len(), 3); // g4 -> g2 -> 0
+
+    // Rollback g4 -> g2 still works cleanly!
+    store.switch_generation(g2).unwrap();
+    assert_eq!(
+        generation_profile(&user_root, &cat, g2).unwrap(),
+        vec![String::from("jq@1.8"), String::from("nano@9.3")]
+    );
+    store
+        .verify_generation(
+            &cat,
+            g2,
+            &[String::from("jq@1.8"), String::from("nano@9.3")],
+        )
+        .unwrap();
+
+    // Corrupt retained generation fails closed without deleting anything
+    fs::write(user_root.join(format!("g/{g2}/packages")), "bogus@99.9\n").unwrap();
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join("store/sha256").join(&hjq).is_file());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn profile_gc_adversarial_fail_closed_and_standalone_app_preservation() {
+    use kest_cli::profile::{Catalog, ProfileStore, current_generation, lock_root};
+    use kest_pal::{LinuxPal, Storage};
+    use kest_store::{DataStore, MAX_FLUSH_INTERVAL_NS, sha256_digest};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let tmp = std::env::temp_dir().join(format!("kest-gc-adv-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let sys_cat = tmp.join("sys-catalog");
+    let user_root = tmp.join("user-root");
+    let launcher = tmp.join("kest-launcher");
+    fs::create_dir_all(&sys_cat).unwrap();
+    fs::create_dir_all(&user_root).unwrap();
+    fs::write(&launcher, b"#!/bin/sh\n").unwrap();
+
+    let b93 = b"#!/bin/sh\necho nano-9.3\n";
+    let h93 = sha256_digest(b93).to_hex();
+    fs::write(sys_cat.join(&h93), b93).unwrap();
+    fs::write(
+        sys_cat.join("manifest.tsv"),
+        format!("# release\tbin\trel_path\tsha256\texec\nnano@9.3\tnano\tnano\t{h93}\t1\n"),
+    )
+    .unwrap();
+
+    // Verify LinuxPal::file_size + SimPal::file_size parity on regular files, dirs, symlinks, NotFound
+    let lpal = LinuxPal::default();
+    let fpath = tmp.join("size-probe.bin");
+    fs::write(&fpath, b"0123456789").unwrap();
+    assert_eq!(lpal.file_size(fpath.to_str().unwrap()).unwrap(), 10);
+    assert!(lpal.file_size(tmp.to_str().unwrap()).is_err());
+    let llink = tmp.join("size-probe.lnk");
+    symlink(&fpath, &llink).unwrap();
+    assert!(lpal.file_size(llink.to_str().unwrap()).is_err());
+    assert!(
+        lpal.file_size(tmp.join("missing.bin").to_str().unwrap())
+            .is_err()
+    );
+
+    let mut spal = SimPal::new(8402);
+    spal.write_atomic("/data/probe", b"abcdef").unwrap();
+    let d1 = spal.trace_digest();
+    assert_eq!(spal.file_size("/data/probe").unwrap(), 6);
+    assert!(spal.file_size("/data/missing").is_err());
+    assert!(spal.file_size("/data").is_err());
+    assert_ne!(spal.trace_digest(), d1);
+
+    let cat = Catalog::load_combined(&sys_cat, &user_root).unwrap();
+    let _guard = lock_root(&user_root).unwrap();
+
+    // Install standalone Desktop app AND standalone DevWorkspace (with default permissions!)
+    // sharing the same store root; GC MUST preserve BOTH!
+    {
+        let mut pal = LinuxPal::default();
+        let ds = DataStore::open(&pal, user_root.to_str().unwrap(), MAX_FLUSH_INTERVAL_NS).unwrap();
+        let mut mgr = AppManager::open(&pal, ds).unwrap();
+        let _ = mgr
+            .install(
+                &mut pal,
+                AppInstallSpec {
+                    id: String::from("standalone-desktop"),
+                    version: String::from("1.0"),
+                    display_name: String::from("Desktop"),
+                    entrypoint: String::from("bin/app"),
+                    kind: AppKind::Desktop,
+                    permissions: AppPermissions::default(),
+                    uid: DEFAULT_APP_UID_BASE + 1,
+                    gid: DEFAULT_APP_UID_BASE + 1,
+                },
+                &[AppBundleFile {
+                    rel_path: String::from("bin/app"),
+                    bytes: b"standalone-desktop-bytes".to_vec(),
+                    executable: true,
+                }],
+            )
+            .unwrap();
+        let _ = mgr
+            .install(
+                &mut pal,
+                AppInstallSpec {
+                    id: String::from("standalone-dev-default"),
+                    version: String::from("1.0"),
+                    display_name: String::from("Offline Dev"),
+                    entrypoint: String::from("bin/dev"),
+                    kind: AppKind::DevWorkspace,
+                    permissions: AppPermissions::default(),
+                    uid: DEFAULT_APP_UID_BASE + 500,
+                    gid: DEFAULT_APP_UID_BASE + 500,
+                },
+                &[AppBundleFile {
+                    rel_path: String::from("bin/dev"),
+                    bytes: b"standalone-dev-default-bytes".to_vec(),
+                    executable: true,
+                }],
+            )
+            .unwrap();
+    }
+
+    let mut store = ProfileStore::open(user_root.clone(), launcher).unwrap();
+    let g1 = store
+        .activate(&cat, 0, &[String::from("nano@9.3")], false)
+        .unwrap();
+    let orphan = b"orphan-gc-target";
+    let h_orphan = sha256_digest(orphan).to_hex();
+    fs::write(user_root.join("store/sha256").join(&h_orphan), orphan).unwrap();
+
+    // 1. Corrupt `current -> g/0` and `current -> g/01` must fail closed (never wipe!)
+    fs::remove_file(user_root.join("current")).unwrap();
+    symlink("g/0", user_root.join("current")).unwrap();
+    assert!(current_generation(&user_root).is_err());
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join(format!("g/{g1}")).is_dir());
+    assert!(user_root.join("store/sha256").join(&h_orphan).is_file());
+
+    fs::remove_file(user_root.join("current")).unwrap();
+    symlink("g/01", user_root.join("current")).unwrap();
+    assert!(current_generation(&user_root).is_err());
+
+    // Restore valid `current -> g/1`
+    fs::remove_file(user_root.join("current")).unwrap();
+    symlink(format!("g/{g1}"), user_root.join("current")).unwrap();
+
+    // 2. Non-canonical `g/002` and regular file `g/99` fail closed with zero mutations
+    fs::create_dir(user_root.join("g/002")).unwrap();
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join("store/sha256").join(&h_orphan).is_file());
+    fs::remove_dir(user_root.join("g/002")).unwrap();
+
+    fs::write(user_root.join("g/99"), b"not-a-dir").unwrap();
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join("store/sha256").join(&h_orphan).is_file());
+    fs::remove_file(user_root.join("g/99")).unwrap();
+
+    // 3. Unexpected 64-hex directory in `store/sha256/` fails closed BEFORE unlinking any blob!
+    let bogus_hex = "f".repeat(64);
+    fs::create_dir(user_root.join("store/sha256").join(&bogus_hex)).unwrap();
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join("store/sha256").join(&h_orphan).is_file());
+    fs::remove_dir(user_root.join("store/sha256").join(&bogus_hex)).unwrap();
+
+    // 4. Symlinked `imported/manifest.tsv` fails closed BEFORE mutating anything!
+    fs::create_dir_all(user_root.join("imported")).unwrap();
+    symlink(&fpath, user_root.join("imported/manifest.tsv")).unwrap();
+    assert!(store.gc(&cat, None, false).is_err());
+    assert!(user_root.join("store/sha256").join(&h_orphan).is_file());
+    fs::remove_file(user_root.join("imported/manifest.tsv")).unwrap();
+
+    // 5. Clean GC sweeps ONLY orphan while preserving g1 AND both standalone apps!
+    let dry = store.gc(&cat, None, true).unwrap();
+    let live = store.gc(&cat, None, false).unwrap();
+    assert_eq!(dry.reclaimed_blobs, live.reclaimed_blobs);
+    assert_eq!(dry.reclaimed_bytes, live.reclaimed_bytes);
+    assert_eq!(live.reclaimed_blobs, 1);
+    assert_eq!(live.kept_blobs, 3); // nano@9.3 + standalone-desktop + standalone-dev-default
+    store
+        .verify_generation(&cat, g1, &[String::from("nano@9.3")])
+        .unwrap();
+
+    let pal = LinuxPal::default();
+    let ds = DataStore::open(&pal, user_root.to_str().unwrap(), MAX_FLUSH_INTERVAL_NS).unwrap();
+    let mgr = AppManager::open(&pal, ds).unwrap();
+    mgr.verify_app(&pal, "standalone-desktop").unwrap();
+    mgr.verify_app(&pal, "standalone-dev-default").unwrap();
+
+    let _ = fs::remove_dir_all(&tmp);
+}

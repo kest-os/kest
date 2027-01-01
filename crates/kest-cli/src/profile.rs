@@ -9,9 +9,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kest_apps::{AppBundleFile, AppInstallSpec, AppKind, AppManager};
+use kest_apps::{
+    AppBundleFile, AppInstallSpec, AppKind, AppManager, AppPermissions, parse_sha256_hex,
+};
 use kest_pal::{LinuxPal, Storage};
-use kest_store::{DataStore, MAX_FLUSH_INTERVAL_NS, sha256_digest};
+use kest_store::{DataStore, MAX_FLUSH_INTERVAL_NS, SHA256_LEN, sha256_digest};
 
 pub const EMPTY_PROFILE: &str = "empty";
 pub const DEFAULT_CATALOG_DIR: &str = "/system/usr/share/kest/catalog";
@@ -339,12 +341,19 @@ pub fn lock_root(root: &Path) -> CliResult<File> {
 
 pub fn current_generation(root: &Path) -> CliResult<u64> {
     match fs::read_link(root.join("current")) {
-        Ok(link) => link
-            .to_str()
-            .and_then(|s| s.strip_prefix("g/"))
-            .ok_or_else(|| String::from("invalid profile link"))?
-            .parse::<u64>()
-            .map_err(|_| String::from("invalid generation id")),
+        Ok(link) => {
+            let raw = link
+                .to_str()
+                .and_then(|s| s.strip_prefix("g/"))
+                .ok_or_else(|| String::from("invalid profile link"))?;
+            let id = raw
+                .parse::<u64>()
+                .map_err(|_| String::from("invalid generation id"))?;
+            if id == 0 || id.to_string() != raw {
+                return Err(String::from("invalid generation id"));
+            }
+            Ok(id)
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
         Err(e) => Err(format!("read current link: {e}")),
     }
@@ -393,6 +402,18 @@ pub fn list_history(root: &Path, catalog: &Catalog, mut id: u64) -> CliResult<Ve
         }
         id = generation_parent(root, id)?;
     }
+}
+
+/// Summary returned by [`ProfileStore::gc`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProfileGcReport {
+    pub kept_generations: usize,
+    pub reclaimed_generations: usize,
+    pub total_blobs: usize,
+    pub kept_blobs: usize,
+    pub reclaimed_blobs: usize,
+    pub reclaimed_bytes: u64,
+    pub dry_run: bool,
 }
 
 /// Content-addressed user registry backed by `kest-apps` + `kest-store`.
@@ -704,6 +725,249 @@ impl ProfileStore {
         Ok(next)
     }
 
+    /// Safe mark-and-sweep garbage collection over generations, `apps.idx`, `imported/manifest.tsv`,
+    /// and `store/sha256`, preserving the active generation and retained rollback generations.
+    ///
+    /// Fails closed before mutating anything if any retained generation is unreadable or references
+    /// an unknown release. When `dry_run == true`, reports exact reclaimable counts without writing.
+    pub fn gc(
+        &mut self,
+        catalog: &Catalog,
+        keep_generations: Option<usize>,
+        dry_run: bool,
+    ) -> CliResult<ProfileGcReport> {
+        if keep_generations == Some(0) {
+            return Err(String::from("--keep must be at least 1"));
+        }
+        let current = current_generation(&self.root)?;
+        let mut chain: Vec<u64> = Vec::new();
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        let mut gid = current;
+        while gid > 0 {
+            if !seen.insert(gid) {
+                return Err(String::from("cycle in generation history"));
+            }
+            chain.push(gid);
+            gid = generation_parent(&self.root, gid)?;
+        }
+
+        let retained_len = match keep_generations {
+            Some(n) => chain.len().min(n),
+            None => chain.len(),
+        };
+        let retained_chain = &chain[..retained_len];
+        let retained_set: BTreeSet<u64> = retained_chain.iter().copied().collect();
+
+        // Fail closed: verify every retained generation parses and every release resolves in catalog.
+        let mut keep_releases: BTreeSet<String> = BTreeSet::new();
+        let mut keep_app_ids: BTreeSet<String> = BTreeSet::new();
+        let mut keep_digests: BTreeSet<[u8; SHA256_LEN]> = BTreeSet::new();
+        for &id in retained_chain {
+            let prof = generation_profile(&self.root, catalog, id)?;
+            for rel in prof {
+                let pkg = catalog
+                    .get(&rel)
+                    .ok_or_else(|| format!("unknown release '{rel}' in generation {id}"))?;
+                for entry in &pkg.files {
+                    let digest = parse_sha256_hex(&entry.sha256)
+                        .map_err(|e| format!("invalid digest for {rel}: {e}"))?;
+                    keep_digests.insert(digest);
+                }
+                keep_app_ids.insert(Self::app_id(&rel));
+                keep_releases.insert(rel);
+            }
+        }
+
+        // Preserve any non-ProfileStore apps (desktop apps / standalone `kest dev` workspaces)
+        // sharing this store, AND union all layers of retained `apps.idx` entries into
+        // `keep_digests` BEFORE dry-run so dry-run and live sweep use the exact same keep set.
+        let default_perms = AppPermissions::default();
+        for app in self.apps.list() {
+            let owned_by_profile = app.manifest.kind == AppKind::DevWorkspace
+                && app.manifest.permissions == default_perms
+                && app.manifest.uid == 1000
+                && app.manifest.gid == 1000
+                && is_hashed_profile_app_id(&app.manifest.id);
+            if !owned_by_profile {
+                keep_app_ids.insert(app.manifest.id.clone());
+            }
+            if keep_app_ids.contains(&app.manifest.id) {
+                for layer in &app.manifest.layers {
+                    keep_digests.insert(layer.sha256);
+                }
+            }
+        }
+
+        // Pre-flight validation BEFORE mutating anything on disk:
+        // 1. Verify `g/` is a real directory (not a symlink) and every entry is a real canonical
+        //    generation directory (failing closed on symlinks, files, or non-canonical names).
+        let mut unreachable_gens: Vec<u64> = Vec::new();
+        let g_dir = self.root.join("g");
+        match fs::symlink_metadata(&g_dir) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                for entry in fs::read_dir(&g_dir).map_err(|e| format!("read g/: {e}"))? {
+                    let entry = entry.map_err(|e| format!("read g/ entry: {e}"))?;
+                    let ft = entry
+                        .file_type()
+                        .map_err(|e| format!("stat g/ entry: {e}"))?;
+                    if !ft.is_dir() {
+                        return Err(format!(
+                            "unexpected non-directory entry in g/: {}",
+                            entry.file_name().to_string_lossy()
+                        ));
+                    }
+                    let name = entry
+                        .file_name()
+                        .into_string()
+                        .map_err(|_| String::from("non-UTF8 generation dir name"))?;
+                    let id = name
+                        .parse::<u64>()
+                        .map_err(|_| format!("invalid generation dir name '{name}'"))?;
+                    if id == 0 || id.to_string() != name {
+                        return Err(format!("non-canonical generation dir name '{name}'"));
+                    }
+                    if !retained_set.contains(&id) {
+                        unreachable_gens.push(id);
+                    }
+                }
+            }
+            Ok(_) => return Err(String::from("g/ is not a real directory")),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("stat g/: {e}")),
+        }
+        unreachable_gens.sort_unstable();
+        unreachable_gens.dedup();
+
+        // 2. Pre-validate `imported/manifest.tsv` via LinuxPal (rejecting symlinks/unreadable)
+        //    and prepare any pruned content before any disk mutation.
+        let pruned_manifest = self.plan_pruned_imported_manifest(&keep_releases)?;
+
+        // 3. Pre-validate candidate store blobs (rejecting symlinks/dirs/FIFOs in `store/sha256`)
+        //    before mutating anything. On `--dry-run`, return this exact report immediately.
+        let preflight_sweep = self
+            .apps
+            .data_store()
+            .sweep_blobs(&mut self.pal, &keep_digests, true)
+            .map_err(|e| format!("gc preflight sweep: {e}"))?;
+        if dry_run {
+            return Ok(ProfileGcReport {
+                kept_generations: retained_chain.len(),
+                reclaimed_generations: unreachable_gens.len(),
+                total_blobs: preflight_sweep.total_blobs,
+                kept_blobs: preflight_sweep.kept_blobs,
+                reclaimed_blobs: preflight_sweep.reclaimed_blobs,
+                reclaimed_bytes: preflight_sweep.reclaimed_bytes,
+                dry_run: true,
+            });
+        }
+
+        let root_str = self
+            .root
+            .to_str()
+            .ok_or_else(|| String::from("non-UTF8 profile root"))?;
+
+        // Crash-safe ordering:
+        // 1. Reparent oldest retained generation to 0 atomically BEFORE deleting older generations.
+        if retained_len > 0 && retained_len < chain.len() {
+            let oldest_kept = retained_chain[retained_len - 1];
+            let parent_path = self.root.join(format!("g/{oldest_kept}/parent"));
+            let parent_str = parent_path
+                .to_str()
+                .ok_or_else(|| String::from("non-UTF8 generation parent path"))?;
+            self.pal
+                .write_atomic(parent_str, b"0")
+                .map_err(|e| format!("reparent generation {oldest_kept}: {e}"))?;
+            self.pal
+                .sync_fs(root_str)
+                .map_err(|e| format!("sync_fs: {e}"))?;
+        }
+
+        // 2. Remove unreachable generation directories (releasing hard links to store blobs).
+        for id in &unreachable_gens {
+            let path = self.root.join(format!("g/{id}"));
+            if fs::symlink_metadata(&path).is_ok() {
+                fs::remove_dir_all(&path).map_err(|e| format!("remove generation {id}: {e}"))?;
+            }
+        }
+
+        // 3. Atomically prune unreachable ProfileStore entries from `apps.idx`.
+        let _ = self
+            .apps
+            .prune_except(&mut self.pal, &keep_app_ids)
+            .map_err(|e| format!("prune apps.idx: {e}"))?;
+
+        // 4. Atomically write pruned `imported/manifest.tsv` if any releases were dropped.
+        if let Some((manifest_str, rendered)) = pruned_manifest {
+            self.pal
+                .write_atomic(&manifest_str, rendered.as_bytes())
+                .map_err(|e| format!("write {manifest_str}: {e}"))?;
+        }
+
+        // 5. Mark-and-sweep unreferenced blobs from `store/sha256`.
+        let sweep = self
+            .apps
+            .collect_garbage(&mut self.pal, &keep_digests, false)
+            .map_err(|e| format!("gc sweep: {e}"))?;
+
+        // Ensure generation directory removals are durable even if 0 blobs were swept.
+        if !unreachable_gens.is_empty() && sweep.reclaimed_blobs == 0 {
+            self.pal
+                .sync_fs(root_str)
+                .map_err(|e| format!("sync_fs: {e}"))?;
+        }
+
+        Ok(ProfileGcReport {
+            kept_generations: retained_chain.len(),
+            reclaimed_generations: unreachable_gens.len(),
+            total_blobs: sweep.total_blobs,
+            kept_blobs: sweep.kept_blobs,
+            reclaimed_blobs: sweep.reclaimed_blobs,
+            reclaimed_bytes: sweep.reclaimed_bytes,
+            dry_run: false,
+        })
+    }
+
+    fn plan_pruned_imported_manifest(
+        &self,
+        keep_releases: &BTreeSet<String>,
+    ) -> CliResult<Option<(String, String)>> {
+        let manifest_path = self.root.join("imported/manifest.tsv");
+        let p = manifest_path
+            .to_str()
+            .ok_or_else(|| String::from("non-UTF8 imported manifest path"))?;
+        let bytes = match self.pal.read_file(p) {
+            Ok(b) => b,
+            Err(kest_proto::Error::NotFound) => return Ok(None),
+            Err(e) => return Err(format!("read {p}: {e}")),
+        };
+        let text = String::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in {p}"))?;
+        let mut kept_lines = Vec::new();
+        let mut dropped = false;
+        for raw_line in text.lines() {
+            let t = raw_line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.starts_with('#') {
+                kept_lines.push(raw_line);
+                continue;
+            }
+            let rel = t.split('\t').next().unwrap_or("");
+            if keep_releases.contains(rel) {
+                kept_lines.push(raw_line);
+            } else {
+                dropped = true;
+            }
+        }
+        if !dropped {
+            return Ok(None);
+        }
+        if kept_lines.is_empty() || !kept_lines[0].trim().starts_with('#') {
+            kept_lines.insert(0, "# release\tbin\trel_path\tsha256\texec");
+        }
+        Ok(Some((p.to_owned(), format!("{}\n", kept_lines.join("\n")))))
+    }
+
     /// Launch a verified tool from the active generation via `exec` (replaces current process).
     pub fn exec_tool(
         &self,
@@ -740,4 +1004,15 @@ impl ProfileStore {
         }
         Err(format!("exec {bin_name}: {}", cmd.exec()))
     }
+}
+
+fn is_hashed_profile_app_id(id: &str) -> bool {
+    let Some((prefix, hash)) = id.rsplit_once('-') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

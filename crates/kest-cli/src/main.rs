@@ -49,10 +49,47 @@ Transactional Tool Profiles (content-addressed generations):
   kest remove <pkg>                Remove tool from active profile (retains rollback blobs)
   kest rollback                    Roll back to previous generation (preserves /data & state)
   kest history                     Show generation ancestry chain
+  kest gc [--dry-run] [--keep N]   Reclaim unreferenced store blobs (keeps active & rollback)
   kest plan <FILE>                 Preview declarative profile transition
   kest apply <FILE>                Apply declarative profile atomically
   kest verify [pkg]                Verify SHA-256 hashes, execute bits, and launchers
 ";
+
+fn parse_gc_args(args: &[&str]) -> CliResult<(bool, Option<usize>)> {
+    let mut dry_run = false;
+    let mut keep: Option<usize> = None;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = args[idx];
+        if arg == "--dry-run" {
+            dry_run = true;
+            idx += 1;
+        } else if let Some(raw) = arg.strip_prefix("--keep=").or_else(|| {
+            if arg == "--keep" {
+                args.get(idx + 1).copied()
+            } else {
+                None
+            }
+        }) {
+            if keep.is_some() {
+                return Err(String::from("duplicate --keep flag"));
+            }
+            let n: usize = raw
+                .parse()
+                .map_err(|_| format!("invalid --keep count '{raw}'"))?;
+            if n == 0 {
+                return Err(String::from("--keep must be at least 1"));
+            }
+            keep = Some(n);
+            idx += if arg == "--keep" { 2 } else { 1 };
+        } else if arg == "--keep" {
+            return Err(String::from("usage: kest gc [--dry-run] [--keep N]"));
+        } else {
+            return Err(format!("unknown gc flag '{arg}'"));
+        }
+    }
+    Ok((dry_run, keep))
+}
 
 fn format_kv_lines(prefix: &str, reply: &str) -> String {
     let body = reply.strip_prefix(prefix).unwrap_or(reply).trim();
@@ -76,6 +113,37 @@ fn with_pkg_set(
 
 fn run_profile_command(words: &[&str]) -> CliResult<()> {
     let root = user_root();
+    // Parse `gc` flags before locking/creating directories so invalid flags or `--dry-run` on an
+    // uninitialized root never mutate disk.
+    if let ["gc", rest @ ..] = words {
+        let (dry_run, keep) = parse_gc_args(rest)?;
+        if dry_run && !root.exists() {
+            println!(
+                "gc dry-run: reclaimable_gens=0 reclaimable_blobs=0 reclaimable_bytes=0 kept_gens=0 kept_blobs=0"
+            );
+            return Ok(());
+        }
+        let _guard = lock_root(&root)?;
+        let catalog = Catalog::load_combined(&catalog_dir(), &root)?;
+        let mut store = ProfileStore::open(root.clone(), launcher_bin())?;
+        let rep = store.gc(&catalog, keep, dry_run)?;
+        let prefix = if rep.dry_run { "gc dry-run" } else { "gc" };
+        let verb = if rep.dry_run {
+            "reclaimable"
+        } else {
+            "reclaimed"
+        };
+        println!(
+            "{prefix}: {verb}_gens={} {verb}_blobs={} {verb}_bytes={} kept_gens={} kept_blobs={}",
+            rep.reclaimed_generations,
+            rep.reclaimed_blobs,
+            rep.reclaimed_bytes,
+            rep.kept_generations,
+            rep.kept_blobs
+        );
+        return Ok(());
+    }
+
     let _guard = lock_root(&root)?;
     let allow_recovery = matches!(
         words,

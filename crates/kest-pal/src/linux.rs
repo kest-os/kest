@@ -1097,6 +1097,16 @@ impl Storage for LinuxPal {
         }
     }
 
+    fn file_size(&self, path: &str) -> Result<u64> {
+        let fd = self.open_beneath(&Self::rel_path(path, false)?, sys::O_PATH, 0)?;
+        let (mode, size) = sys::fstat_mode_and_size(fd.as_raw_fd())?;
+        if (mode & sys::S_IFMT) == sys::S_IFREG {
+            Ok(size)
+        } else {
+            Err(Error::InvalidInput)
+        }
+    }
+
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>> {
         let dir_fd = self.open_dir_beneath(&Self::rel_path(prefix, true)?)?;
         let mut out = Vec::new();

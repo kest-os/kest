@@ -1193,6 +1193,23 @@ impl Storage for SimPal {
         Ok(present)
     }
 
+    fn file_size(&self, path: &str) -> Result<u64> {
+        let norm = self.prep_path(path, false, CapabilityKind::ReadPath, false, "fs.size.err")?;
+        if self.durable_dirs.contains(&norm) {
+            return self.fail_code("fs.size.err", &norm, Error::InvalidInput);
+        }
+        let Some(len) = self
+            .dirty_files
+            .get(&norm)
+            .map(|(d, _)| d.len() as u64)
+            .or_else(|| self.durable_files.get(&norm).map(|d| d.len() as u64))
+        else {
+            return self.fail_code("fs.size.err", &norm, Error::NotFound);
+        };
+        self.record("fs.size", format!("{norm} len={len}"));
+        Ok(len)
+    }
+
     fn list_dir(&self, prefix: &str) -> Result<Vec<String>> {
         let norm = self.prep_path(prefix, true, CapabilityKind::ReadPath, false, "fs.list.err")?;
         if self.file_exists_now(&norm) {
